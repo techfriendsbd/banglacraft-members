@@ -230,3 +230,17 @@ td a{display:inline-block;padding-block:3px}
 }
 @media(max-width:420px){.site-width{width:calc(100% - 30px)}.header-inner>.brand small{letter-spacing:.075em}.preferences{gap:0}.header-actions .icon-button{min-width:38px;padding:0 3px}.header-signin{padding:.5rem .62rem}.nav-toggle{min-width:38px}.fields{grid-template-columns:1fr}.service-grid{gap:9px}.service-card{padding:12px}.service-card h3{font-size:.97rem}.service-card p{font-size:.86rem}.hero .actions{gap:8px}.hero .btn{padding-inline:.85rem}.footer-bottom{flex-wrap:wrap}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.001ms!important;transition-duration:.001ms!important;scroll-behavior:auto!important}}
+
+.fee-effective{max-width:250px}
+.fee-band-help{margin-bottom:8px}
+.fee-band-scroll{max-height:clamp(240px,51vh,440px);overflow:auto;border:1px solid var(--line);border-radius:8px}
+.fee-band-table{table-layout:fixed;font-variant-numeric:tabular-nums}
+.fee-band-table thead th{position:sticky;z-index:1;top:0;background:var(--quiet);box-shadow:0 1px 0 var(--line)}
+.fee-band-table th:last-child{width:102px}
+.fee-band-table td{padding-block:5px}
+.fee-band-table tr:last-child td{border-bottom:0}
+.fee-band-actions{display:flex;justify-content:end;gap:2px}
+.fee-band-table td:last-child{padding-inline:4px}
+.fee-band-table input{text-align:right;scroll-margin-block:3rem .5rem}
+.fee-band-actions .icon-button:last-child:hover{color:var(--error);background:var(--error-bg)}
+@media(max-width:420px){.fee-band-table td,.fee-band-table th{padding-inline:7px}}

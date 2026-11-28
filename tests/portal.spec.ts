@@ -140,6 +140,33 @@ test("Super Admin manages staff accounts and is blocked from workflows and docum
   await user.close();
 });
 
+test("fee draft supports editable bands, insertion, removal and blank rows",async ({page}) => {
+  await staff(page,"STAFF002");
+  await page.getByRole("link",{name:"Fee schedule"}).click();
+  const editor = page.getByRole("table",{name:"Fee draft bands"});
+  await expect(editor.getByRole("columnheader",{name:"FOB ceiling (USD)"})).toBeVisible();
+  await expect(editor.getByRole("columnheader",{name:"Flat service charge (BDT)"})).toBeVisible();
+  await expect(editor.getByLabel("FOB ceiling (USD), row 1",{exact:true})).toHaveValue("1000");
+  await page.screenshot({path:"test-results/fee-editor.png",fullPage:true});
+  await editor.getByRole("button",{name:"Insert band after row 1",exact:true}).click();
+  const ceiling = editor.getByLabel("FOB ceiling (USD), row 2",{exact:true});
+  await expect(ceiling).toBeFocused();
+  await ceiling.fill("3000");
+  await page.getByRole("button",{name:"Add band",exact:true}).click();
+  await page.getByRole("button",{name:"Save draft"}).click();
+  await expect(page.getByRole("main").getByRole("alert")).toContainText("Complete both values in row 2");
+  await editor.getByLabel("Flat service charge (BDT), row 2",{exact:true}).fill("500");
+  await editor.getByRole("button",{name:"Remove row 3",exact:true}).click();
+  await page.getByRole("button",{name:"Save draft"}).click();
+  await expect(page.getByRole("status")).toContainText("Fee draft saved");
+  await page.getByText(/draft · 27 bands/).click();
+  const version = page.locator("details[open]").filter({hasText:"draft · 27 bands"});
+  await expect(version.getByRole("row").filter({hasText:"3,000"})).toContainText("500");
+  await expect(version.getByRole("cell",{name:"5,000",exact:true})).toHaveCount(0);
+  await page.setViewportSize({width:390,height:844});
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
+
 test("applicant submits membership, three cash stages, staff approvals, credential delivery and QR verification",async ({browser,page}) => {
   const email = `applicant-${Date.now()}@example.test`;
   await page.goto("/portal/register");

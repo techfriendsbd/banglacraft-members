@@ -19,9 +19,9 @@ export async function send(operation: string, data: object | FormData) {
 function Notice({ error }: {error:string}) {
   return error ? <div className="notice error" role="alert"><CircleAlert size={19}/>{error}</div> : null;
 }
-export function ActionForm({ operation, base, children, label, labelBn, secondary, multipart, className }: {
+export function ActionForm({ operation, base, children, label, labelBn, secondary, multipart, className, onSuccess }: {
   operation:string; base?:Record<string,string|number|boolean>; children?:ReactNode; label:string; labelBn?:string;
-  secondary?:boolean; multipart?:boolean; className?:string;
+  secondary?:boolean; multipart?:boolean; className?:string; onSuccess?:()=>void;
 }) {
   const router = useRouter();
   const [pending,setPending] = useState(false);
@@ -33,6 +33,10 @@ export function ActionForm({ operation, base, children, label, labelBn, secondar
     const form = event.currentTarget;
     if (operation === "member") Object.assign(clean,{verified:data.has("verified")});
     if (operation === "staff-accounts") Object.assign(clean,{ roles:data.getAll("roles"),enabled:data.has("enabled") });
+    if (operation === "fees" && data.has("ceiling")) {
+      const charges = data.getAll("charge");
+      Object.assign(clean,{ bands:data.getAll("ceiling").map((ceiling,index)=>[ceiling,charges[index]]) });
+    }
     if (multipart) Object.entries(base || {}).forEach(([key,value]) => data.set(key,String(value)));
     setPending(true);
     setError("");
@@ -42,6 +46,7 @@ export function ActionForm({ operation, base, children, label, labelBn, secondar
       if (result.path) router.push(result.path);
       router.refresh();
       if (operation === "fees" || operation === "historical" || operation === "member-signature") form.reset();
+      onSuccess?.();
     } catch (failure) { setError(failure instanceof Error ? failure.message : "Something went wrong."); }
     finally { setPending(false); }
   }

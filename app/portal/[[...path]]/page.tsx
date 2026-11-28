@@ -14,6 +14,7 @@ import { PublicFrame } from "../../ui/public";
 import { dateLabel, RecordView } from "../../ui/record";
 import { Workspace } from "../../ui/workspace";
 import { StaffAccounts } from "../../ui/staff-accounts";
+import { FeeDraftForm } from "../../ui/fee-draft";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title:"Member workspace",robots:{ index:false,follow:false } };
@@ -161,10 +162,10 @@ async function Fees({ account }: {account:Account}) {
   const versions = await feeVersions(account);
   return <><Heading title="Cash Incentive fee schedule" sub="Charges use the first inclusive USD ceiling that covers the verified net FOB."/>
     <section className="panel"><h2>Fee versions</h2>{versions.map(version=><details className="decision-options" key={version.id}><summary>{dateLabel(version.effective)} · {version.state} · {version.bands.length} bands</summary>
-      <div className="table-scroll"><table><thead><tr><th>Ceiling (USD)</th><th>Flat charge (BDT)</th></tr></thead><tbody>{version.bands.map(([limit,amount])=><tr key={limit}><td>{moneyLabel(limit)}</td><td>{moneyLabel(amount)}</td></tr>)}</tbody></table></div>
+      <div className="table-scroll"><table><thead><tr><th scope="col">FOB ceiling (USD)</th><th scope="col">Flat service charge (BDT)</th></tr></thead><tbody>{version.bands.map(([limit,amount])=><tr key={limit}><td>{moneyLabel(limit)}</td><td>{moneyLabel(amount)}</td></tr>)}</tbody></table></div>
       {account.office==="secretary" && hasRole(account,"approver") && version.state==="draft" && <ActionForm operation="fees" base={{id:version.id,action:"publish"}} label="Publish fee version"/>}</details>)}</section>
-    <section className="panel"><h2>Create a fee draft</h2><ActionForm operation="fees" label="Save draft"><Input name="effective" label="Effective date" type="date" initial={isoDate()}/>
-      <label className="field"><span>One USD ceiling and BDT charge per line, separated by a comma</span><textarea name="bands" rows={10} defaultValue={versions.find(item=>item.state==="published")?.bands.map(pair=>pair.join(",")).join("\n")} required/></label></ActionForm></section></>;
+    <section className="panel"><h2>Create a fee draft</h2><FeeDraftForm effective={isoDate()}
+      bands={versions.find(item=>item.state==="published")?.bands || []}/></section></>;
 }
 function History() {
   return <><Heading title="Historical records" sub="Add existing office receipts or membership certificates using their original dates."/>

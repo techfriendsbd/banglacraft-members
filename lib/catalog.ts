@@ -60,6 +60,7 @@ export const statuses: Record<string, string> = {
   corrections: "Needs Corrections", payment: "Awaiting Payment", issuing: "Under Review",
   issued: "Issued", completed: "Completed", declined: "Declined", refund: "Refund pending",
 };
+export const maximumFeeBands = 120;
 export const defaultTariff = [
   [1000,450],[5000,720],[10000,1080],[15000,1440],[20000,1800],[25000,2880],[35000,3600],[45000,4680],
   [55000,5760],[65000,7200],[75000,8640],[85000,10800],[95000,12960],[105000,15840],[115000,17280],

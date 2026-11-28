@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 import { hashPassword, mail, mailConfigured, temporaryPassword, validEmail } from "./auth";
-import { defaultTariff, documents, fiscalYear, forms, goodsFields, titles, type Field } from "./catalog";
+import { defaultTariff, documents, fiscalYear, forms, goodsFields, maximumFeeBands, titles, type Field } from "./catalog";
 import {
   type Account, type PortalRequest, appOrigin, check, hasRole, idString, isoDate, mayRead,
   query, reference, restricted, transaction,
@@ -307,15 +307,24 @@ export async function editFee(account: Account, body: Record<string, unknown>) {
   } else {
     const effective = String(body.effective || "");
     check(/^\d{4}-\d{2}-\d{2}$/.test(effective) && effective>=isoDate(),"Choose a current or future effective date.");
-    const lines = String(body.bands || "").trim().split(/\r?\n/);
-    check(lines.length >= 1 && lines.length <= 120,"Enter up to 120 fee bands.");
-    const bands = lines.map(line => line.trim().split(/\s*,\s*/));
-    check(bands.every((pair,index) => pair.length === 2 && pair.every(value => /^[0-9]{1,9}$/.test(value)) &&
-      Number(pair[0]) > (index ? Number(bands[index-1][0]) : 0) && Number(pair[1])>=10 && Number(pair[1])<=500000),
-      "Use increasing whole-number ceilings and BDT charges from 10 to 500,000.");
+    const rows = Array.isArray(body.bands) ? body.bands : typeof body.bands==="string" ?
+      body.bands.split(/\r?\n/).map(line=>line.trim() ? line.split(",") : ["",""]) : [];
+    const bands: number[][] = [];
+    rows.forEach((row,index) => {
+      check(Array.isArray(row) && row.length===2 && row.every(value=>typeof value==="string"),`Enter a ceiling and charge in row ${index+1}.`);
+      const [ceiling,charge] = row.map(value=>value.trim());
+      if (!ceiling && !charge) return;
+      check(ceiling && charge,`Complete both values in row ${index+1}, or leave the whole row blank.`);
+      check(/^[0-9]{1,9}$/.test(ceiling) && Number(ceiling)>(bands.at(-1)?.[0] ?? 0),
+        `Enter a whole-number USD ceiling greater than the previous band in row ${index+1}.`);
+      check(/^[0-9]{1,9}$/.test(charge) && Number(charge)>=10 && Number(charge)<=500000,
+        `Enter a whole-number BDT charge from 10 to 500,000 in row ${index+1}.`);
+      bands.push([Number(ceiling),Number(charge)]);
+    });
+    check(bands.length>=1 && bands.length<=maximumFeeBands,`Enter between 1 and ${maximumFeeBands} fee bands.`);
     await transaction(async client => {
       const { rows: [fee] } = await client.query("insert into fee_versions(effective,bands,state,actor) values($1,$2,'draft',$3) returning id",
-        [effective,JSON.stringify(bands.map(pair => pair.map(Number))),account.id]);
+        [effective,JSON.stringify(bands),account.id]);
       await client.query("insert into audit(actor,role,action,detail) values($1,$2,'Fee draft created',$3)",
         [account.id,account.office === "secretary" ? "secretary" : account.roles.includes("admin") ? "admin" : "vendor",JSON.stringify({ version:fee.id })]);
     });
