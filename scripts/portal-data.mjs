@@ -55,17 +55,17 @@ try {
   }
   for (const person of staff) {
     const email = person.email?.trim().toLowerCase();
-    const staffId = person.staff_id?.trim();
+    const staffUsername = person.staff_username?.trim() || null;
     const assignments = person.roles?.split("|") || [];
     const office = person.office?.trim().toLowerCase() || null;
     const password = test ? "TestStaff!12345" : person.temporary_password;
-    if (!staffId || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(staffId) || !person.name || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !assignments.length ||
+    if ((staffUsername && !/^[A-Za-z0-9][A-Za-z0-9._-]{7}$/.test(staffUsername)) || !person.name || !email || email.length>180 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !assignments.length ||
       assignments.some(role=>!roles.includes(role)) || ![null,"secretary","president"].includes(office) ||
       !password || password.length<12 || password.length>128) throw new Error("Check the staff roster fields.");
-    const result = await client.query(`insert into accounts(username,name,email,password,must_change,enabled,kind,roles,office,staff_id)
-      values($1,$2,$1,$3,$4,true,'staff',$5,$6,$7) on conflict(username) do update set staff_id=excluded.staff_id
-      where accounts.kind='staff' and accounts.staff_id is distinct from excluded.staff_id`,
-      [email,person.name,hash(password),!test,assignments,office,staffId]);
+    const result = await client.query(`insert into accounts(username,name,email,password,must_change,enabled,kind,roles,office,staff_username)
+      values($1,$2,$1,$3,$4,true,'staff',$5,$6,$7) on conflict(username) do update set staff_username=excluded.staff_username
+      where accounts.kind='staff' and excluded.staff_username is not null and accounts.staff_username is distinct from excluded.staff_username`,
+      [email,person.name,hash(password),!test,assignments,office,staffUsername]);
     roster += result.rowCount;
   }
   await client.query("commit");
@@ -73,4 +73,4 @@ try {
   await client.query("rollback");
   throw error;
 } finally { await client.end(); }
-console.log(`Imported ${imported} member records and ${roster} staff IDs and accounts.`);
+console.log(`Imported ${imported} member records and ${roster} staff accounts or usernames.`);

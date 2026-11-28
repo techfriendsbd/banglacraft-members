@@ -22,9 +22,9 @@ async function code(email:string) {
   if (!message) throw new Error("Synthetic mailbox did not receive the OTP.");
   return message.body.match(/\d{6}/)[0] as string;
 }
-async function staff(page:Page, id:string) {
+async function staff(page:Page, identity:string) {
   await page.goto("/backoffice");
-  await page.getByLabel("Staff or vendor ID").fill(id);
+  await page.getByLabel("Email address or username").fill(identity);
   await page.getByLabel("Password").fill("TestStaff!12345");
   await page.getByRole("button",{name:"Sign in to Back Office"}).click();
   await expect(page.getByRole("heading",{name:"Work queue"})).toBeVisible();
@@ -67,18 +67,25 @@ test("landing page, services, localization, dark mode and mobile navigation",asy
   await expect(page.getByRole("heading",{name:"Certificate of Origin"})).toBeVisible();
 });
 
-test("back office accepts vendor IDs and keeps member credentials on the member sign-in",async ({page}) => {
+test("back office accepts work emails and eight-character usernames, and rejects member IDs",async ({page}) => {
   await page.goto("/portal/office");
   await expect(page).toHaveURL(/\/backoffice$/);
   await expect(page.getByRole("heading",{name:"Back Office sign-in"})).toBeVisible();
-  const rejected = await api(page.request,"backoffice-sign-in",{username:"0001",password:"TestMember!12345"},401);
-  expect(rejected.error).toContain("staff or vendor ID");
-  await staff(page,"vendor-001");
+  for (const username of ["0001","VEND001","VEND00001"]) {
+    const rejected = await api(page.request,"backoffice-sign-in",{username,password:"TestStaff!12345"},401);
+    expect(rejected.error).toContain("eight-character username");
+  }
+  await api(page.request,"sign-in",{username:"vendor@example.test",password:"TestStaff!12345"},401);
+  await staff(page,"vend0001");
   await expect(page.getByText("Synthetic Vendor")).toBeVisible();
   await expect(page.getByRole("link",{name:"Fee schedule"})).toBeVisible();
   await expect(page.getByRole("link",{name:"Historical records"})).toHaveCount(0);
   await page.goto("/backoffice");
   await expect(page).toHaveURL(/\/portal\/office$/);
+  await page.getByRole("button",{name:"Sign out",exact:true}).click();
+  await expect(page).toHaveURL(/\/$/);
+  await staff(page,"VENDOR@example.test");
+  await expect(page.getByText("Synthetic Vendor")).toBeVisible();
 });
 
 test("applicant submits membership, three cash stages, staff approvals, credential delivery and QR verification",async ({browser,page}) => {
@@ -104,14 +111,14 @@ test("applicant submits membership, three cash stages, staff approvals, credenti
   await page.getByRole("button",{name:"Submit request",exact:true}).click();
   await expect(page.getByText("Payment due",{exact:true})).toBeVisible();
   const office = await browser.newPage({ baseURL:base });
-  await staff(office,"STAFF-001");
+  await staff(office,"STAFF001");
   await office.goto(request);
   await office.getByLabel("Receipt reference").fill("CASH-"+Date.now());
   await office.getByRole("button",{name:"Send receipt for review"}).click();
   await expect(office.getByText("recorded",{exact:false}).first()).toBeVisible();
   await api(office.request,"decision",{id,action:"advance"},403);
   await office.getByRole("button",{name:"Sign out",exact:true}).click();
-  await staff(office,"STAFF-002");
+  await staff(office,"STAFF002");
   await office.goto(request);
   await office.getByRole("button",{name:"Verify receipt"}).click();
   await office.getByRole("button",{name:"Confirm receipt"}).click();
@@ -137,7 +144,7 @@ test("applicant submits membership, three cash stages, staff approvals, credenti
 test("Cash Incentive redacts all attachments and identities for a President with overlapping roles",async ({browser,page}) => {
   await member(page,"0001","loom@example.test");
   const operator = await browser.newPage({ baseURL:base });
-  await staff(operator,"STAFF-001");
+  await staff(operator,"STAFF001");
   const profileImage = await operator.request.post(base+"/api/portal/member-signature",{headers:{origin:base},multipart:{
     serial:"0001",file:{name:"synthetic.png",mimeType:"image/png",buffer:png},
   }});
@@ -161,10 +168,10 @@ test("Cash Incentive redacts all attachments and identities for a President with
   expect(preview.status(),await preview.text().then(s=>s.slice(0,100))).toBe(200);
   await api(operator.request,"decision",{id,action:"advance",fob:"263.49"});
   const reviewer = await browser.newPage({ baseURL:base });
-  await staff(reviewer,"STAFF-002");
+  await staff(reviewer,"STAFF002");
   await api(reviewer.request,"decision",{id,action:"advance"});
   const president = await browser.newPage({ baseURL:base });
-  await staff(president,"STAFF-003");
+  await staff(president,"STAFF003");
   await president.goto(request);
   await expect(president.getByRole("heading",{name:"Approval summary"})).toBeVisible();
   await expect(president.getByText("USD 263.49")).toBeVisible();

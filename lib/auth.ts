@@ -87,18 +87,22 @@ async function challenge(account: Account, kind: "login" | "recovery") {
   (await cookies()).set(challengeCookie, raw, { ...cookie, maxAge: 600 });
 }
 export async function signIn(body: Record<string, unknown>, address: string, staffOnly = false) {
-  const username = String(body.username || "").trim().toLowerCase().slice(0, 180);
+  const identity = String(body.username || "").trim().toLowerCase();
   const password = String(body.password || "").slice(0, 129);
   await rateLimit("login-ip", address, 50);
-  await rateLimit(staffOnly ? "login-staff-id" : "login-user", username, 10);
-  const identity = staffOnly ? "a.kind='staff' and lower(a.staff_id)=$1" : "a.username=$1";
+  await rateLimit(staffOnly ? "login-staff" : "login-user", identity.slice(0,180), 10);
+  const emailLogin = staffOnly && validEmail(identity);
+  check(!staffOnly || emailLogin || /^[a-z0-9][a-z0-9._-]{7}$/.test(identity),
+    "Enter your work email address or eight-character username.", 401);
+  const lookup = !staffOnly ? "a.kind<>'staff' and a.username=$1" : emailLogin
+    ? "a.kind='staff' and a.username=$1" : "a.kind='staff' and lower(a.staff_username)=$1";
   const [account] = await query<Account & { password: string }>(
-    `select ${columns},a.password from accounts a where ${identity} and a.enabled`, [username]);
+    `select ${columns},a.password from accounts a where ${lookup} and a.enabled`, [identity.slice(0,180)]);
   const valid = matches(password, account?.password);
   check(account && valid && (!staffOnly || account.roles.length > 0),
-    staffOnly ? "The staff or vendor ID or password is incorrect." : "The username or password is incorrect.", 401);
-  check(!pilot() || account.kind === "staff", "Member sign-in will open when the portal launches.", 403);
-  if (account.kind === "staff") return startSession(account);
+    staffOnly ? "The email address or username and password did not match." : "The username or password is incorrect.", 401);
+  if (staffOnly) return startSession(account);
+  check(!pilot(), "Member sign-in will open when the portal launches.", 403);
   check(account.kind === "applicant" || account.email_verified, "Contact Banglacraft to verify your registered email.", 403);
   await challenge(account, "login");
   return { path: "/portal/code" };

@@ -29,12 +29,12 @@ function AuthPage({ screen,reset }: {screen:string;reset:boolean}) {
   const label = screen==="code" ? reset ? "Reset password and sign in" : "Verify and sign in" : screen==="recover" ? "Send verification code" : titles[screen];
   return <PublicFrame><div className="site-width auth-layout"><div className="auth-copy">
     <p className="eyebrow"><LockKeyhole size={18}/> <T en="Secure access" bn="নিরাপদ প্রবেশ"/></p><h1>{titles[screen]}</h1>
-    <p>{isSignIn ? "Use your four-digit member ID, applicant email, or staff username." :
+    <p>{isSignIn ? "Use your four-digit member ID or applicant email address." :
       screen==="code" ? "If the account is eligible, the portal sends a six-digit code to its registered email." :
       screen==="password" ? "Use at least 12 characters for your new password." : screen==="recover" ? "Enter your member ID or applicant email." : "Verify your email before starting your membership application."}</p>
     <p className="muted">Need help? <a className="text-link" href="mailto:info@banglacraft.org">Contact the Secretariat</a>.</p>
   </div><div className="panel auth-panel">
-    {pilot() && isSignIn && <p className="notice">Staff sign-in is available. Member and applicant access will open when the portal launches.</p>}
+    {pilot() && isSignIn && <p className="notice">Member and applicant access will open when the portal launches.</p>}
     {pilot() && ["register","recover"].includes(screen) ? <div className="notice">This service will open when the portal launches.</div> :
       <ActionForm operation={screen} label={label}>
         {["sign-in","recover"].includes(screen) && <Input name="username" label="Username or member ID" autoComplete="username"/>}

@@ -31,6 +31,10 @@ export function migrate() {
       alter table accounts add column if not exists staff_id text;
       create unique index if not exists unique_staff_id on accounts(lower(staff_id))
         where kind='staff' and staff_id is not null;
+      alter table accounts add column if not exists staff_username text
+        check (staff_username ~ '^[A-Za-z0-9][A-Za-z0-9._-]{7}$');
+      create unique index if not exists unique_staff_username on accounts(lower(staff_username))
+        where kind='staff' and staff_username is not null;
       create unique index if not exists active_account_email on accounts(lower(email))
         where email_verified and enabled and email is not null;
       create table if not exists sessions (
