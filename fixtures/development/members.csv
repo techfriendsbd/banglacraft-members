@@ -1,0 +1,4 @@
+member_id,representative_source,organization_source,enrolled_on_source,phone_source,contact_email,contact_email_state,email_candidates,email_source,website_source,product_line_source,membership_category,membership_status,paid_through_year
+0001,Sample Representative One,Sample Loom Studio,2021-07-01,,loom@example.test,unverified,loom@example.test,loom@example.test,,Handwoven textiles,ordinary,active,2026-27
+0002,Sample Representative Two,Sample Cane Workshop,2022-07-01,,noemail@banglacraft.org,missing,,,,Cane baskets,associate,active,2025-26
+0003,Sample Representative Three,Sample Clay Studio,2023-07-01,,clay@example.test,unverified,clay@example.test,clay@example.test,,Ceramics,ordinary,inactive,2024-25

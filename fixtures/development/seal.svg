@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 220" role="img" aria-labelledby="title">
+  <title id="title">Synthetic development seal</title>
+  <g fill="none" stroke="#56616d" stroke-width="3">
+    <circle cx="110" cy="110" r="99"/>
+    <circle cx="110" cy="110" r="87" stroke-dasharray="3 5"/>
+    <path d="M45 87h130M45 133h130"/>
+  </g>
+  <g fill="#56616d" text-anchor="middle" font-family="sans-serif">
+    <text x="110" y="75" font-size="13">DEVELOPMENT ONLY</text>
+    <text x="110" y="115" font-size="21" font-weight="bold">SAMPLE</text>
+    <text x="110" y="154" font-size="13">SYNTHETIC SEAL</text>
+  </g>
+</svg>

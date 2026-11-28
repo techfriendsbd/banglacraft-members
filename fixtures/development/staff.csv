@@ -1,0 +1,4 @@
+name,email,roles,office
+Synthetic Operator,operator@example.test,operator,
+Synthetic Reviewer,reviewer@example.test,operator|reviewer|approver,secretary
+Synthetic President,president@example.test,operator|reviewer|approver,president
