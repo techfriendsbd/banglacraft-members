@@ -32,6 +32,7 @@ The public landing page links to **View Services**, **Become a Member**, and **S
 - Roles are **Vendor, Admin, Operator, Reviewer, Approver**. Vendor and Admin have the same permissions. Accounts can have multiple roles. Secretary and President are offices and signing designations independent of role assignment.
 - Staff pick work from a shared queue for any role they hold. Track who acted, in which role, when, and what changed. Staff can act at multiple workflow stages subject to account-specific confidentiality rules.
 - Authorized staff can update member data. The Secretary approves registered-email or representative changes. Staff-assisted recovery for members who lose inbox access was proposed and needs confirmation.
+- Each member profile has an **Authorized Signature** image linked to the company and its signing representative. Members can upload it through **Update Profile**, and authorized back-office staff can upload it on the member's behalf. Store the asset privately and record uploads and replacements in the audit history.
 
 ## Membership and dues
 
