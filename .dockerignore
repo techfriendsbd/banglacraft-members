@@ -1,0 +1,11 @@
+.git
+.github
+.env
+.env.*
+credentials.md
+node_modules
+.next
+next-env.d.ts
+output
+test-results
+*.tsbuildinfo
