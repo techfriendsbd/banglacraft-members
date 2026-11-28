@@ -56,16 +56,20 @@ try {
   for (const person of staff) {
     const email = person.email?.trim().toLowerCase();
     const staffUsername = person.staff_username?.trim() || null;
+    const phone = person.phone?.trim() || null;
     const assignments = person.roles?.split("|") || [];
     const office = person.office?.trim().toLowerCase() || null;
     const password = test ? "TestStaff!12345" : person.temporary_password;
-    if ((staffUsername && !/^[A-Za-z0-9][A-Za-z0-9._-]{7}$/.test(staffUsername)) || !person.name || !email || email.length>180 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !assignments.length ||
+    if ((staffUsername && !/^[A-Za-z0-9][A-Za-z0-9._-]{7,63}$/.test(staffUsername)) || !person.name || !email || email.length>180 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !assignments.length ||
       assignments.some(role=>!roles.includes(role)) || ![null,"secretary","president"].includes(office) ||
-      !password || password.length<12 || password.length>128) throw new Error("Check the staff roster fields.");
-    const result = await client.query(`insert into accounts(username,name,email,password,must_change,enabled,kind,roles,office,staff_username)
-      values($1,$2,$1,$3,$4,true,'staff',$5,$6,$7) on conflict(username) do update set staff_username=excluded.staff_username
-      where accounts.kind='staff' and excluded.staff_username is not null and accounts.staff_username is distinct from excluded.staff_username`,
-      [email,person.name,hash(password),!test,assignments,office,staffUsername]);
+      (phone && !/^\+?[0-9][0-9 ()-]{5,24}$/.test(phone)) || !password || password.length<8 || password.length>128) throw new Error("Check the staff roster fields.");
+    const result = await client.query(`insert into accounts(username,name,email,password,must_change,enabled,kind,roles,office,staff_username,phone)
+      values($1,$2,$1,$3,$4,true,'staff',$5,$6,$7,$8) on conflict(username) do update
+      set staff_username=coalesce(excluded.staff_username,accounts.staff_username), phone=coalesce(excluded.phone,accounts.phone)
+      where accounts.kind='staff' and (
+        (excluded.staff_username is not null and accounts.staff_username is distinct from excluded.staff_username)
+        or (excluded.phone is not null and accounts.phone is distinct from excluded.phone))`,
+      [email,person.name,hash(password),!test,assignments,office,staffUsername,phone]);
     roster += result.rowCount;
   }
   await client.query("commit");
@@ -73,4 +77,4 @@ try {
   await client.query("rollback");
   throw error;
 } finally { await client.end(); }
-console.log(`Imported ${imported} member records and ${roster} staff accounts or usernames.`);
+console.log(`Imported ${imported} member records and ${roster} staff records.`);

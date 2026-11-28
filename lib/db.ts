@@ -31,8 +31,16 @@ export function migrate() {
       alter table accounts add column if not exists staff_id text;
       create unique index if not exists unique_staff_id on accounts(lower(staff_id))
         where kind='staff' and staff_id is not null;
-      alter table accounts add column if not exists staff_username text
-        check (staff_username ~ '^[A-Za-z0-9][A-Za-z0-9._-]{7}$');
+      alter table accounts add column if not exists staff_username text;
+      alter table accounts add column if not exists phone text;
+      do $$
+      begin
+        if not exists (select 1 from pg_constraint where conrelid='accounts'::regclass and conname='accounts_staff_username_format_check') then
+          alter table accounts drop constraint if exists accounts_staff_username_check;
+          alter table accounts add constraint accounts_staff_username_format_check
+            check (staff_username ~ '^[A-Za-z0-9][A-Za-z0-9._-]{7,63}$');
+        end if;
+      end $$;
       create unique index if not exists unique_staff_username on accounts(lower(staff_username))
         where kind='staff' and staff_username is not null;
       create unique index if not exists active_account_email on accounts(lower(email))

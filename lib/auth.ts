@@ -92,8 +92,8 @@ export async function signIn(body: Record<string, unknown>, address: string, sta
   await rateLimit("login-ip", address, 50);
   await rateLimit(staffOnly ? "login-staff" : "login-user", identity.slice(0,180), 10);
   const emailLogin = staffOnly && validEmail(identity);
-  check(!staffOnly || emailLogin || /^[a-z0-9][a-z0-9._-]{7}$/.test(identity),
-    "Enter your work email address or eight-character username.", 401);
+  check(!staffOnly || emailLogin || /^[a-z0-9][a-z0-9._-]{7,63}$/.test(identity),
+    "Enter your work email address or a username of at least eight characters.", 401);
   const lookup = !staffOnly ? "a.kind<>'staff' and a.username=$1" : emailLogin
     ? "a.kind='staff' and a.username=$1" : "a.kind='staff' and lower(a.staff_username)=$1";
   const [account] = await query<Account & { password: string }>(

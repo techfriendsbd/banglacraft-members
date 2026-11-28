@@ -18,7 +18,7 @@ export default async function BackOfficeEntry() {
       <div className="auth-copy">
         <p className="eyebrow"><LockKeyhole size={18}/><T en="Staff and vendor access" bn="কর্মী ও ভেন্ডর প্রবেশ"/></p>
         <h1><T en="Back Office sign-in" bn="ব্যাক অফিসে প্রবেশ করুন"/></h1>
-        <p><T en="Sign in with your work email address or the eight-character username issued by the Banglacraft Secretariat." bn="কর্মস্থলের ইমেইল ঠিকানা বা বাংলাক্রাফট সচিবালয়ের দেওয়া আট অক্ষরের ব্যবহারকারী নাম দিয়ে প্রবেশ করুন।"/></p>
+        <p><T en="Sign in with your work email address or the username issued by the Banglacraft Secretariat. Usernames have at least eight characters." bn="কর্মস্থলের ইমেইল ঠিকানা বা বাংলাক্রাফট সচিবালয়ের দেওয়া ব্যবহারকারী নাম দিয়ে প্রবেশ করুন। ব্যবহারকারী নামে অন্তত আটটি অক্ষর থাকতে হবে।"/></p>
         <p><a className="text-link" href="mailto:info@banglacraft.org"><T en="Contact the Secretariat for access" bn="প্রবেশের জন্য সচিবালয়ে যোগাযোগ করুন"/></a></p>
       </div>
       <div className="panel auth-panel">

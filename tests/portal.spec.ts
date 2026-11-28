@@ -67,16 +67,16 @@ test("landing page, services, localization, dark mode and mobile navigation",asy
   await expect(page.getByRole("heading",{name:"Certificate of Origin"})).toBeVisible();
 });
 
-test("back office accepts work emails and eight-character usernames, and rejects member IDs",async ({page}) => {
+test("back office accepts work emails and usernames of at least eight characters, and rejects member IDs",async ({page}) => {
   await page.goto("/portal/office");
   await expect(page).toHaveURL(/\/backoffice$/);
   await expect(page.getByRole("heading",{name:"Back Office sign-in"})).toBeVisible();
-  for (const username of ["0001","VEND001","VEND00001"]) {
+  for (const username of ["0001","VEND001"]) {
     const rejected = await api(page.request,"backoffice-sign-in",{username,password:"TestStaff!12345"},401);
-    expect(rejected.error).toContain("eight-character username");
+    expect(rejected.error).toContain("at least eight characters");
   }
   await api(page.request,"sign-in",{username:"vendor@example.test",password:"TestStaff!12345"},401);
-  await staff(page,"vend0001");
+  await staff(page,"vendor0001");
   await expect(page.getByText("Synthetic Vendor")).toBeVisible();
   await expect(page.getByRole("link",{name:"Fee schedule"})).toBeVisible();
   await expect(page.getByRole("link",{name:"Historical records"})).toHaveCount(0);
