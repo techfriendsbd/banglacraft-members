@@ -130,7 +130,7 @@ SSLCommerz supplied the live Store ID and Store Password for the BANGLACRAFT mer
 | Transaction session, HTTP POST | `https://sandbox.sslcommerz.com/gwprocess/v4/api.php` | `https://securepay.sslcommerz.com/gwprocess/v4/api.php` |
 | REST validation | `https://sandbox.sslcommerz.com/validator/api/validationserverAPI.php` | `https://securepay.sslcommerz.com/validator/api/validationserverAPI.php` |
 
-Use separate testbox and live credentials. Complete a testbox checkout with a matching IPN and validation response before switching to live. Obtain the testbox Store ID and Store Password, and confirm the registered testbox URL. If it needs changing for the test endpoint, ask SSLCommerz to update the testbox registration. [SSLCommerz API guide](https://developer.sslcommerz.com/doc/v4/)
+Use separate testbox and live credentials. The public `testbox` credential pair in SSLCommerz's API examples was verified by creating a sandbox session with synthetic customer data and HTTPS return URLs on `members.banglacraft.org`. The API returned `SUCCESS` and a sandbox `GatewayPageURL`. This verifies session creation. Complete a testbox payment with matching IPN and validation results once the portal endpoints are ready. If that test requires a dedicated testbox store or a registered testbox URL change, coordinate it with SSLCommerz. [SSLCommerz API guide](https://developer.sslcommerz.com/doc/v4/)
 
 1. **Create a transaction session.** POST from the server using the selected store credentials, a unique transaction ID, the expected BDT amount, and the success, failure, cancellation, and IPN URLs. Persist the payment attempt and session key and redirect the member to `GatewayPageURL`.
 2. **Receive and validate the IPN.** Create an HTTPS POST endpoint and register it under **My Store → IPN Settings** for the relevant environment. Use the notification's `val_id` with the SSLCommerz REST Validation API to verify the transaction ID, amount, currency, and payment status. Accept successful validated transactions once, even if IPNs or callbacks are repeated. Hold transactions with `risk_level = 1` for customer verification before crediting payment or releasing a certificate.
@@ -141,7 +141,7 @@ See [SSLCommerz's IPN and callback overview](https://developer.sslcommerz.com/) 
 ## Production inputs still open
 
 - Real staff roster with work emails, role assignments, and office designations. Authoritative member category, status, and paid-through data are still needed for activation and reporting.
-- SSLCommerz testbox Store ID, Store Password, and registered URL confirmation. Verify testbox end to end and confirm the live registration covers the portal subdomain before enabling live collections.
+- Complete the SSLCommerz testbox payment, IPN, and validation checks. Confirm the live registration covers the portal subdomain before enabling live collections.
 - Approved mail service and production sender. Use the already selected development sender through local config. Confirm WhatsApp launch scope.
 - Official issuing-office seal forthcoming. The Secretary's and President's signature JPEGs are in the owner's private reference folder. The repo has a development-only synthetic seal.
 - Confirm the business-rule gaps noted under each module. Use synthetic records and test payments during development.
