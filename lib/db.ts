@@ -28,6 +28,9 @@ export function migrate() {
         kind text not null, roles text[] not null default '{}', office text,
         company_id uuid references companies(id), created_at timestamptz not null default now()
       );
+      alter table accounts add column if not exists staff_id text;
+      create unique index if not exists unique_staff_id on accounts(lower(staff_id))
+        where kind='staff' and staff_id is not null;
       create unique index if not exists active_account_email on accounts(lower(email))
         where email_verified and enabled and email is not null;
       create table if not exists sessions (

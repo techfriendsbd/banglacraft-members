@@ -55,15 +55,17 @@ try {
   }
   for (const person of staff) {
     const email = person.email?.trim().toLowerCase();
+    const staffId = person.staff_id?.trim();
     const assignments = person.roles?.split("|") || [];
     const office = person.office?.trim().toLowerCase() || null;
     const password = test ? "TestStaff!12345" : person.temporary_password;
-    if (!person.name || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !assignments.length ||
+    if (!staffId || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(staffId) || !person.name || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !assignments.length ||
       assignments.some(role=>!roles.includes(role)) || ![null,"secretary","president"].includes(office) ||
       !password || password.length<12 || password.length>128) throw new Error("Check the staff roster fields.");
-    const result = await client.query(`insert into accounts(username,name,email,password,must_change,enabled,kind,roles,office)
-      values($1,$2,$1,$3,$4,true,'staff',$5,$6) on conflict(username) do nothing`,
-      [email,person.name,hash(password),!test,assignments,office]);
+    const result = await client.query(`insert into accounts(username,name,email,password,must_change,enabled,kind,roles,office,staff_id)
+      values($1,$2,$1,$3,$4,true,'staff',$5,$6,$7) on conflict(username) do update set staff_id=excluded.staff_id
+      where accounts.kind='staff' and accounts.staff_id is distinct from excluded.staff_id`,
+      [email,person.name,hash(password),!test,assignments,office,staffId]);
     roster += result.rowCount;
   }
   await client.query("commit");
@@ -71,4 +73,4 @@ try {
   await client.query("rollback");
   throw error;
 } finally { await client.end(); }
-console.log(`Imported ${imported} member records and ${roster} staff accounts.`);
+console.log(`Imported ${imported} member records and ${roster} staff IDs and accounts.`);

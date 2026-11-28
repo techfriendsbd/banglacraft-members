@@ -19,8 +19,8 @@ export async function send(operation: string, data: object | FormData) {
 function Notice({ error }: {error:string}) {
   return error ? <div className="notice error" role="alert"><CircleAlert size={19}/>{error}</div> : null;
 }
-export function ActionForm({ operation, base, children, label, secondary, multipart, className }: {
-  operation:string; base?:Record<string,string|number|boolean>; children?:ReactNode; label:string;
+export function ActionForm({ operation, base, children, label, labelBn, secondary, multipart, className }: {
+  operation:string; base?:Record<string,string|number|boolean>; children?:ReactNode; label:string; labelBn?:string;
   secondary?:boolean; multipart?:boolean; className?:string;
 }) {
   const router = useRouter();
@@ -45,7 +45,7 @@ export function ActionForm({ operation, base, children, label, secondary, multip
     finally { setPending(false); }
   }
   return <form onSubmit={submit} className={className || "action-form"} aria-busy={pending}>
-    {children}<Notice error={error}/><button className={secondary ? "btn btn-outline" : "btn"} type="submit" disabled={pending}>{pending && <LoaderCircle size={16} className="spin"/>}{label}</button>
+    {children}<Notice error={error}/><button className={secondary ? "btn btn-outline" : "btn"} type="submit" disabled={pending}>{pending && <LoaderCircle size={16} className="spin"/>}{labelBn ? <T en={label} bn={labelBn}/> : label}</button>
   </form>;
 }
 export function FieldInput({ field, initial, prefix = "", disabled = false }: {field:Field;initial?:string|boolean;prefix?:string;disabled?:boolean}) {

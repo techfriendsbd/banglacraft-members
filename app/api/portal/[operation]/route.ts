@@ -28,7 +28,9 @@ export async function POST(request: Request, context: { params: Promise<{ operat
     }
     const body = await request.json();
     check(body && typeof body === "object" && !Array.isArray(body),"Enter valid form details.");
-    if (operation === "sign-in") return Response.json(await signIn(body,ip));
+    if (operation === "sign-in" || operation === "backoffice-sign-in") {
+      return Response.json(await signIn(body,ip,operation === "backoffice-sign-in"));
+    }
     if (operation === "register") return Response.json(await register(body,ip));
     if (operation === "recover") return Response.json(await recovery(body,ip));
     if (operation === "code") return Response.json(await verifyCode(body,ip));

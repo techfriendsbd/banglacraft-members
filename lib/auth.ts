@@ -86,15 +86,17 @@ async function challenge(account: Account, kind: "login" | "recovery") {
   }
   (await cookies()).set(challengeCookie, raw, { ...cookie, maxAge: 600 });
 }
-export async function signIn(body: Record<string, unknown>, address: string) {
+export async function signIn(body: Record<string, unknown>, address: string, staffOnly = false) {
   const username = String(body.username || "").trim().toLowerCase().slice(0, 180);
   const password = String(body.password || "").slice(0, 129);
   await rateLimit("login-ip", address, 50);
-  await rateLimit("login-user", username, 10);
+  await rateLimit(staffOnly ? "login-staff-id" : "login-user", username, 10);
+  const identity = staffOnly ? "a.kind='staff' and lower(a.staff_id)=$1" : "a.username=$1";
   const [account] = await query<Account & { password: string }>(
-    `select ${columns},a.password from accounts a where a.username=$1 and a.enabled`, [username]);
+    `select ${columns},a.password from accounts a where ${identity} and a.enabled`, [username]);
   const valid = matches(password, account?.password);
-  check(account && valid, "The username or password is incorrect.", 401);
+  check(account && valid && (!staffOnly || account.roles.length > 0),
+    staffOnly ? "The staff or vendor ID or password is incorrect." : "The username or password is incorrect.", 401);
   check(!pilot() || account.kind === "staff", "Member sign-in will open when the portal launches.", 403);
   if (account.kind === "staff") return startSession(account);
   check(account.kind === "applicant" || account.email_verified, "Contact Banglacraft to verify your registered email.", 403);

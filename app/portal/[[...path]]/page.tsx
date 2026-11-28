@@ -44,6 +44,7 @@ function AuthPage({ screen,reset }: {screen:string;reset:boolean}) {
         {(screen==="sign-in" || screen==="register" || screen==="password" || (screen==="code" && reset)) && <Input name="password" label={screen==="password" || reset ? "New password" : "Password"} autoComplete={isSignIn ? "current-password" : "new-password"} type="password"/>}
       </ActionForm>}
     {isSignIn && !pilot() && <div className="form-links"><Link href="/portal/recover">Forgot password?</Link><Link href="/portal/register">New applicant?</Link></div>}
+    {isSignIn && <Link className="text-link" href="/backoffice"><T en="Staff and vendor sign-in" bn="কর্মী ও ভেন্ডর প্রবেশ"/></Link>}
     {!isSignIn && screen!=="password" && <Link className="text-link" href="/portal/sign-in">Back to sign in</Link>}
   </div></div></PublicFrame>;
 }
@@ -239,7 +240,7 @@ export default async function Portal({ params,searchParams }: {params:Promise<{p
     if (screen!=="password" && account) redirect(account.must_change ? "/portal/password" : account.kind==="staff" ? "/portal/office" : "/portal/home");
     return <AuthPage screen={screen} reset={search.reset==="1"}/>;
   }
-  if (!account) redirect("/portal/sign-in");
+  if (!account) redirect(["office","members","reports","fees","history"].includes(screen) ? "/backoffice" : "/portal/sign-in");
   if (account.must_change) redirect("/portal/password");
   if (pilot() && account.kind!=="staff") redirect("/portal/sign-in");
   let content;
