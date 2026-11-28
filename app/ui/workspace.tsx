@@ -23,6 +23,6 @@ export function Workspace({ account, section, children }: {account:Account;secti
     <Link className="settings-link" href="/portal/password"><Settings2 size={19}/><T en="Change password" bn="পাসওয়ার্ড পরিবর্তন"/></Link>
   </aside>
   <div className="workspace-main"><header className="workspace-header"><div><strong>{account.name}</strong><small>{superadmin ? "Super Admin" : staff ? account.office ? `${account.office} · ${account.roles.join(", ")}` : account.roles.join(", ") : account.kind==="member" ? `Member ${account.username}` : "Membership applicant"}</small></div>
-    <div className="header-actions"><Preferences/><ActionForm operation="sign-out" label="Sign out" secondary className="signout"/><LogOut size={17} className="logout-symbol" aria-hidden="true"/></div>
+    <div className="header-actions"><Preferences/><ActionForm operation="sign-out" base={{backOffice:staff}} label="Sign out" secondary className="signout"/><LogOut size={17} className="logout-symbol" aria-hidden="true"/></div>
   </header><main className="workspace-body" id="main">{children}</main></div></div>;
 }

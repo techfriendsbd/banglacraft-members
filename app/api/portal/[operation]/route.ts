@@ -36,7 +36,7 @@ export async function POST(request: Request, context: { params: Promise<{ operat
     if (operation === "recover") return Response.json(await recovery(body,ip));
     if (operation === "code") return Response.json(await verifyCode(body,ip));
     if (operation === "password") return Response.json(await changePassword(body));
-    if (operation === "sign-out") return Response.json(await signOut());
+    if (operation === "sign-out") return Response.json(await signOut(body.backOffice===true));
     if (operation === "staff-accounts") return Response.json(await saveStaffAccount(await requireAccount("staff-accounts"),body));
     const account = await requireAccount();
     if (operation === "save") return Response.json(await save(account,body));

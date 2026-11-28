@@ -84,7 +84,7 @@ test("back office accepts work emails and usernames of at least eight characters
   await page.goto("/backoffice");
   await expect(page).toHaveURL(/\/portal\/office$/);
   await page.getByRole("button",{name:"Sign out",exact:true}).click();
-  await expect(page).toHaveURL(/\/$/);
+  await expect(page).toHaveURL(/\/backoffice$/);
   await staff(page,"VENDOR@example.test");
   await expect(page.getByText("Synthetic Vendor")).toBeVisible();
   await page.goto("/portal/password");
@@ -97,8 +97,12 @@ test("back office accepts work emails and usernames of at least eight characters
   await page.getByRole("button",{name:"Change your password"}).click();
   await expect(page.getByRole("heading",{name:"Work queue"})).toBeVisible();
   await page.getByRole("button",{name:"Sign out",exact:true}).click();
-  await expect(page).toHaveURL(/\/$/);
+  await expect(page).toHaveURL(/\/backoffice$/);
   await staff(page,"vendor0001","NewPwd!8");
+  const signedOut = await api(page.request,"sign-out",{});
+  expect(signedOut.path).toBe("/backoffice");
+  await page.goto("/portal/office");
+  await expect(page.getByRole("heading",{name:"Back Office sign-in"})).toBeVisible();
 });
 
 test("Super Admin manages staff accounts and is blocked from workflows and documents",async ({page,browser}) => {
@@ -264,5 +268,7 @@ test("Cash Incentive redacts all attachments and identities for a President with
   const { rows:[requestRow] } = await db.query("select state,signature from requests where id=$1",[id]);
   expect(requestRow.state).toBe("payment");
   expect(requestRow.signature).toBeTruthy();
+  await page.getByRole("button",{name:"Sign out",exact:true}).click();
+  await expect(page).toHaveURL(base+"/");
   await operator.close(); await reviewer.close(); await president.close();
 });

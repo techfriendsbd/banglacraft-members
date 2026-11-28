@@ -179,11 +179,14 @@ export async function changePassword(body: Record<string, unknown>) {
   });
   return startSession({ ...account, must_change: false });
 }
-export async function signOut() {
+export async function signOut(backOffice = false) {
   const jar = await cookies();
   const value = jar.get(sessionCookie)?.value;
-  if (value) await query("delete from sessions where token=$1", [digest(value)]);
+  const [account] = value ? await query<{ kind:Account["kind"] }>(
+    "delete from sessions s using accounts a where s.token=$1 and s.account_id=a.id returning a.kind",
+    [digest(value)],
+  ) : [];
   jar.delete(sessionCookie);
   jar.delete(challengeCookie);
-  return { path: "/" };
+  return { path: backOffice || account?.kind==="staff" ? "/backoffice" : "/" };
 }
