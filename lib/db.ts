@@ -1,0 +1,160 @@
+import { drizzle } from "drizzle-orm/node-postgres";
+import { sql } from "drizzle-orm";
+import { Pool, type PoolClient, type QueryResultRow } from "pg";
+
+const globalDb = globalThis as typeof globalThis & { banglacraftPool?: Pool };
+const pool = globalDb.banglacraftPool ??= new Pool({ max: 12, connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 5000 });
+const db = drizzle(pool);
+let ready: Promise<void> | undefined;
+
+export function migrate() {
+  return ready ??= db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(41723061)`);
+    await tx.execute(sql`
+      create table if not exists companies (
+        id uuid primary key default gen_random_uuid(), name text not null,
+        profile jsonb not null default '{}', signature uuid
+      );
+      create table if not exists memberships (
+        serial text primary key check (serial ~ '^[0-9]{4}$'),
+        company_id uuid not null unique references companies(id),
+        category text, status text not null default 'unverified', paid_through integer,
+        enrolled_on date
+      );
+      create table if not exists accounts (
+        id uuid primary key default gen_random_uuid(), username text not null unique,
+        name text not null, email text, email_verified boolean not null default false,
+        password text, must_change boolean not null default true, enabled boolean not null default false,
+        kind text not null, roles text[] not null default '{}', office text,
+        company_id uuid references companies(id), created_at timestamptz not null default now()
+      );
+      create unique index if not exists active_account_email on accounts(lower(email))
+        where email_verified and enabled and email is not null;
+      create table if not exists sessions (
+        token text primary key, account_id uuid not null references accounts(id),
+        expires timestamptz not null
+      );
+      create table if not exists challenges (
+        token text primary key, account_id uuid not null references accounts(id),
+        kind text not null, proof text not null, attempts int not null default 0, expires timestamptz not null
+      );
+      create table if not exists throttle (
+        id text primary key, attempts int not null, until_at timestamptz not null
+      );
+      create table if not exists requests (
+        id uuid primary key default gen_random_uuid(), kind text not null, state text not null default 'draft',
+        account_id uuid not null references accounts(id), company_id uuid references companies(id),
+        data jsonb not null default '{}', summary jsonb not null default '{}', signature uuid,
+        amount integer not null default 0, year integer not null,
+        created_at timestamptz not null default now(), updated_at timestamptz not null default now()
+      );
+      create index if not exists request_queue on requests(state,updated_at);
+      create index if not exists request_owner on requests(account_id,created_at);
+      create unique index if not exists open_renewal on requests(company_id,year)
+        where kind='renewal' and state not in ('declined','draft','corrections');
+      create index if not exists request_company on requests(company_id,created_at);
+      create table if not exists assets (
+        id uuid primary key default gen_random_uuid(), request_id uuid references requests(id),
+        company_id uuid references companies(id), category text not null, name text not null,
+        mime text not null, content bytea not null, created_at timestamptz not null default now()
+      );
+      create index if not exists asset_requests on assets(request_id);
+      create table if not exists payments (
+        id uuid primary key default gen_random_uuid(), request_id uuid not null references requests(id),
+        channel text not null, stage text not null, amount integer not null,
+        reference text, gateway_id text unique, receipt_date date, actors jsonb not null default '{}',
+        created_at timestamptz not null default now(), settled_at timestamptz, refunded_at timestamptz
+      );
+      create unique index if not exists cash_reference on payments(lower(reference)) where channel='cash';
+      create unique index if not exists one_credited_payment on payments(request_id) where stage='credited';
+      create index if not exists payment_requests on payments(request_id);
+      create table if not exists certificates (
+        id uuid primary key default gen_random_uuid(), request_id uuid unique references requests(id),
+        company_id uuid not null references companies(id), kind text not null, company_name text not null,
+        serial text not null, issued_on date not null, expires_on date, historical boolean not null default false,
+        document bytea not null
+      );
+      create index if not exists certificate_company on certificates(company_id);
+      create table if not exists audit (
+        id bigint generated always as identity primary key, request_id uuid references requests(id),
+        company_id uuid references companies(id), actor uuid references accounts(id),
+        role text not null, action text not null, detail jsonb not null default '{}',
+        created_at timestamptz not null default now()
+      );
+      create index if not exists audit_requests on audit(request_id,id);
+      create index if not exists audit_company on audit(company_id,id);
+      create table if not exists notifications (
+        id bigint generated always as identity primary key, account_id uuid not null references accounts(id),
+        message text not null, request_id uuid references requests(id), created_at timestamptz not null default now(),
+        read_at timestamptz
+      );
+      create index if not exists notification_account on notifications(account_id,id);
+      create table if not exists fee_versions (
+        id uuid primary key default gen_random_uuid(), effective date not null, bands jsonb not null,
+        state text not null, actor uuid references accounts(id), created_at timestamptz not null default now()
+      );
+      create unique index if not exists unique_published_fee on fee_versions(effective) where state='published';
+      create table if not exists historical_receipts (
+        id uuid primary key default gen_random_uuid(), company_id uuid not null references companies(id),
+        reference text not null unique, year int not null, amount int not null, receipt_date date not null
+      );
+      create table if not exists dev_mail (
+        id bigint generated always as identity primary key, recipient text not null,
+        subject text not null, body text not null, created_at timestamptz not null default now()
+      );
+    `);
+  }).catch((error) => { ready = undefined; throw error; });
+}
+export async function query<T extends QueryResultRow = QueryResultRow>(statement: string, params: unknown[] = []) {
+  await migrate();
+  return (await pool.query<T>(statement, params)).rows;
+}
+export async function transaction<T>(work: (client: PoolClient) => Promise<T>) {
+  await migrate();
+  const client = await pool.connect();
+  try {
+    await client.query("begin");
+    const result = await work(client);
+    await client.query("commit");
+    return result;
+  } catch (error) {
+    await client.query("rollback");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export type Role = "vendor" | "admin" | "operator" | "reviewer" | "approver";
+export type Account = {
+  id: string; username: string; name: string; email: string | null; email_verified: boolean;
+  kind: "member" | "applicant" | "staff"; roles: Role[]; office: string | null;
+  company_id: string | null; must_change: boolean; enabled: boolean;
+};
+export type PortalRequest = {
+  id: string; kind: string; state: string; account_id: string; company_id: string | null;
+  data: Record<string, string | boolean | Record<string, string>[]>; summary: Record<string, string | number>;
+  signature: string | null; amount: number; year: number; created_at: Date; updated_at: Date;
+};
+export const hasRole = (account: Account, ...roles: Role[]) => account.kind === "staff" && roles.some(role => account.roles.includes(role));
+export const restricted = (account: Account, kind: string) => kind === "cash-incentive" && account.office === "president";
+export function mayRead(account: Account, request: PortalRequest) {
+  return account.kind === "staff" ? request.state !== "draft" :
+    request.account_id === account.id || (account.company_id !== null && account.company_id === request.company_id);
+}
+export function reference(id: string) { return `BC-${id.slice(0, 8).toUpperCase()}`; }
+export function isoDate(date = new Date()) {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Dhaka", year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
+}
+export class InputError extends Error {
+  constructor(message: string, public status = 400) { super(message); }
+}
+export function check(condition: unknown, message: string, status = 400): asserts condition {
+  if (!condition) throw new InputError(message, status);
+}
+export function idString(value: unknown) {
+  check(typeof value === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value), "Record not found.", 404);
+  return value;
+}
+export function appOrigin() { return process.env.APP_ORIGIN || "http://127.0.0.1:3000"; }
+export const pilot = () => process.env.PORTAL_OPEN !== "1" && process.env.PORTAL_TEST !== "1";

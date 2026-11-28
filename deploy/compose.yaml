@@ -4,6 +4,11 @@ services:
   app:
     image: ${APP_IMAGE:?Set APP_IMAGE to a prebuilt image}
     restart: unless-stopped
+    env_file:
+      - path: .portal.env
+        required: false
+    volumes:
+      - ./private:/run/banglacraft:ro
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       APP_ORIGIN: https://${PUBLIC_DOMAIN}

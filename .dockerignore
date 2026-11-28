@@ -9,3 +9,8 @@ next-env.d.ts
 output
 test-results
 *.tsbuildinfo
+
+.portal.env
+deploy/.portal.env
+deploy/private
+playwright-report

@@ -1,0 +1,22 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { documents, forms, services } from "../../../lib/catalog";
+import { ServiceIcon, T } from "../../ui/common";
+import { PublicFrame } from "../../ui/public";
+export function generateStaticParams() { return services.map(service => ({kind:service.key})); }
+export default async function ServicePage({ params }: {params:Promise<{kind:string}>}) {
+  const { kind } = await params;
+  const item = services.find(service => service.key === kind);
+  if (!item) notFound();
+  return <PublicFrame><div className="site-width page-body">
+    <Link className="text-link" href="/#services"><T en="All member services" bn="সব সদস্যসেবা"/></Link>
+    <div className="detail-title"><span className="service-icon"><ServiceIcon name={item.icon}/></span><h1><T en={item.name} bn={item.bn}/></h1></div>
+    <p className="lead">{item.description}</p>
+    <div className="content-grid"><section className="panel"><h2>What you’ll need</h2><ul className="checklist">{forms[kind].map(section=><li key={section.title}>{section.title}</li>)}</ul>
+    {documents[kind]?.length ? <><h3>Supporting documents</h3><ul className="checklist">{documents[kind].map(doc=><li key={doc.key}>{doc.label}</li>)}</ul></> : null}</section>
+    <aside className="panel"><h2>Before you start</h2><p>Sign in with an active Banglacraft membership and keep your annual dues current.</p>
+      {kind === "cash-incentive" && <p>Upload your authorized signature through Update Profile. Banglacraft verifies the net FOB amount before requesting payment.</p>}
+      {(kind === "letter" || kind === "noc") && <p>This service is free for members whose dues are current.</p>}
+      <Link className="btn" href={`/portal/new/${kind}`}>Sign in to request</Link></aside></div>
+  </div></PublicFrame>;
+}

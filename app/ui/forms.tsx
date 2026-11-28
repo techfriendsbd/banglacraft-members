@@ -1,0 +1,167 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { CircleAlert, LoaderCircle, Plus, Trash2, UploadCloud } from "lucide-react";
+import { documents, forms, goodsFields, type Field } from "../../lib/catalog";
+import type { PortalRequest } from "../../lib/db";
+import { T } from "./common";
+
+export async function send(operation: string, data: object | FormData) {
+  const multipart = data instanceof FormData;
+  const response = await fetch("/api/portal/"+operation, { method:"POST",
+    headers:multipart ? undefined : { "Content-Type":"application/json" },
+    body:multipart ? data : JSON.stringify(data) });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.error || "The submission failed. Please try again.");
+  return result;
+}
+function Notice({ error }: {error:string}) {
+  return error ? <div className="notice error" role="alert"><CircleAlert size={19}/>{error}</div> : null;
+}
+export function ActionForm({ operation, base, children, label, secondary, multipart, className }: {
+  operation:string; base?:Record<string,string|number|boolean>; children?:ReactNode; label:string;
+  secondary?:boolean; multipart?:boolean; className?:string;
+}) {
+  const router = useRouter();
+  const [pending,setPending] = useState(false);
+  const [error,setError] = useState("");
+  async function submit(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const clean = Object.fromEntries(data.entries());
+    const form = event.currentTarget;
+    if (operation === "member") Object.assign(clean,{verified:data.has("verified")});
+    if (multipart) Object.entries(base || {}).forEach(([key,value]) => data.set(key,String(value)));
+    setPending(true);
+    setError("");
+    try {
+      const result = await send(operation,multipart ? data : { ...base,...clean });
+      if (typeof result.path === "string" && result.path.startsWith("https://")) return window.location.assign(result.path);
+      if (result.path) router.push(result.path);
+      router.refresh();
+      if (operation === "fees" || operation === "historical" || operation === "member-signature") form.reset();
+    } catch (failure) { setError(failure instanceof Error ? failure.message : "Something went wrong."); }
+    finally { setPending(false); }
+  }
+  return <form onSubmit={submit} className={className || "action-form"} aria-busy={pending}>
+    {children}<Notice error={error}/><button className={secondary ? "btn btn-outline" : "btn"} type="submit" disabled={pending}>{pending && <LoaderCircle size={16} className="spin"/>}{label}</button>
+  </form>;
+}
+export function FieldInput({ field, initial, prefix = "", disabled = false }: {field:Field;initial?:string|boolean;prefix?:string;disabled?:boolean}) {
+  const { key,label,type,options,optional } = field;
+  const name = prefix+key;
+  const value = typeof initial === "string" ? initial : "";
+  if (type === "checkbox") return <label className="check-field"><input name={name} type="checkbox" defaultChecked={initial===true} disabled={disabled}/><span>{label}</span></label>;
+  return <label className={type === "textarea" ? "field field-wide" : "field"}><span>{label}{optional && <small>Optional</small>}</span>
+    {options ? <select name={name} defaultValue={value} disabled={disabled}><option value="">Select</option>{options.map(item=><option key={item}>{item}</option>)}</select> :
+      type === "textarea" ? <textarea name={name} rows={3} defaultValue={value} maxLength={4000} disabled={disabled}/> :
+      <input name={name} type={type === "decimal" || type === "integer" ? "text" : (type || "text")} defaultValue={value}
+        maxLength={300} inputMode={type === "decimal" ? "decimal" : type === "integer" ? "numeric" : undefined} disabled={disabled}/>}
+  </label>;
+}
+export function VerifyForm() {
+  const router = useRouter();
+  const [error,setError] = useState("");
+  function submit(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const value = String(new FormData(event.currentTarget).get("code") || "").trim();
+    const id = value.replace(/\/$/,"").split("/").at(-1);
+    if (!id || !/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(id)) return setError("Enter a verification code or a certificate QR link.");
+    router.push("/verify/"+id);
+  }
+  return <form className="action-form" onSubmit={submit}><label className="field"><span><T en="Verification code or QR link" bn="যাচাই কোড বা কিউআর লিংক"/></span><input required name="code" autoComplete="off"/></label>
+    <Notice error={error}/><button className="btn"><T en="Verify certificate" bn="সনদ যাচাই করুন"/></button></form>;
+}
+export function RequestForm({ kind, id, initial, assets = [], staff = false, correction = false }: {
+  kind:string; id?:string; initial:PortalRequest["data"]; assets?:{id:string;name:string;category:string}[]; staff?:boolean; correction?:boolean;
+}) {
+  const router = useRouter();
+  const [files,setFiles] = useState(assets);
+  const [pending,setPending] = useState("");
+  const [error,setError] = useState("");
+  const [saved,setSaved] = useState("");
+  const [goods,setGoods] = useState(() => Array.isArray(initial.lines) && initial.lines.length ?
+    initial.lines.map((data,index) => ({ key:index,data })) : [{ key:0,data:{} as Record<string,string> }]);
+  const lineKey = useRef(goods.length);
+  const savedId = useRef(id);
+  const fieldDefinitions = forms[kind].flatMap(section => section.fields);
+  async function submit(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    const mode = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") || "submit";
+    const data:Record<string,unknown> = Object.fromEntries(fieldDefinitions.map(field => [field.key,
+      field.type === "checkbox" ? values.has(field.key) : String(values.get(field.key) || "")]));
+    if (kind === "noc") data.lines = goods.map(({ key }) => Object.fromEntries(goodsFields.map(field => [field.key,String(values.get(`line-${key}-${field.key}`) || "")])));
+    setPending(staff || mode === "submit" ? "Saving and checking…" : "Saving draft…");
+    setError(""); setSaved("");
+    try {
+      if (staff) {
+        await send("decision",{ action:"edit",id,data });
+        setSaved("Request details saved.");
+        router.refresh();
+        return;
+      }
+      const result = await send("save",{id:savedId.current,kind,data});
+      savedId.current = result.id;
+      for (const doc of documents[kind] || []) {
+        const input = form.elements.namedItem("file-"+doc.key) as HTMLInputElement;
+        const selected = Array.from(input.files || []);
+        for (const [index,file] of selected.entries()) {
+          setPending(`Uploading ${file.name}…`);
+          const upload = new FormData();
+          upload.append("id",result.id); upload.append("category",doc.key); upload.append("file",file);
+          const asset = await send("upload",upload);
+          setFiles(current => [...current,asset]);
+          // Keep files still awaiting upload if a later request fails.
+          const remaining = new DataTransfer();
+          selected.slice(index+1).forEach(value => remaining.items.add(value));
+          input.files = remaining.files;
+        }
+      }
+      if (mode === "submit") {
+        setPending("Submitting request…");
+        const submitted = await send("submit",{id:result.id});
+        router.push(submitted.path);
+        router.refresh();
+      } else if (!id || !correction) {
+        router.replace(`/portal/request/${result.id}/edit`);
+        router.refresh();
+      } else setSaved("Draft saved.");
+    } catch (failure) { setError(failure instanceof Error ? failure.message : "Unable to save the request."); }
+    finally { setPending(""); }
+  }
+  return <form className="request-form" onSubmit={submit} noValidate aria-busy={!!pending}>
+    {forms[kind].map(section => <section className="panel" key={section.title}><h2>{section.title}</h2><div className="fields">{section.fields.map(field =>
+      <FieldInput key={field.key} field={field} initial={typeof initial[field.key] !== "object" ? initial[field.key] as string|boolean : undefined}/>)}</div></section>)}
+    {kind === "noc" && <section className="panel"><h2>Goods lines</h2>
+      {goods.map(({ key,data },index)=><fieldset className="goods-group" key={key}><legend>Goods line {index+1}</legend><div className="fields">
+        {goodsFields.map(field=><FieldInput key={field.key} field={field} initial={data[field.key]} prefix={`line-${key}-`}/>)}</div>
+        {goods.length>1 && <button type="button" className="text-link" onClick={() => setGoods(goods.filter(item=>item.key!==key))}><Trash2 size={16}/>Remove goods line {index+1}</button>}</fieldset>)}
+      <button type="button" className="btn btn-outline" disabled={goods.length>=25} onClick={() => setGoods([...goods,{key:lineKey.current++,data:{}}])}><Plus size={18}/>Add goods line</button>
+    </section>}
+    {!staff && documents[kind] && <section className="panel"><div className="section-heading"><div><h2><UploadCloud size={21}/>Supporting documents</h2><p>PDF, JPEG or PNG, up to 35 MB each. Signature images must be under 5 MB.</p></div></div>
+      <div className="fields">{documents[kind].map(doc => <div key={doc.key} className="upload-field"><label className="field"><span>{doc.label}{doc.optional && <small>{doc.key==="memorandum" ? "For limited companies" : "Optional"}</small>}</span>
+        <input name={"file-"+doc.key} type="file" accept={doc.key==="signature" ? ".png,.jpg,.jpeg" : ".pdf,.png,.jpg,.jpeg"} multiple={doc.key!=="signature"}/></label>
+        {files.filter(asset=>asset.category===doc.key).map(asset=><a className="file-link" key={asset.id} href={`/api/files/${asset.id}`}>{asset.name}</a>)}
+      </div>)}</div></section>}
+    {kind === "renewal" && <div className="panel"><h2>Annual membership dues</h2><p>৳5,000 for the current July–June membership year.</p></div>}
+    <Notice error={error}/>{saved && <div className="notice" role="status">{saved}</div>}
+    {savedId.current && !id && error && <p><a className="text-link" href={`/portal/request/${savedId.current}/edit`}>Reopen saved draft</a></p>}
+    <div className="actions form-actions">
+      <button className="btn" disabled={!!pending} value="submit">{pending && <LoaderCircle size={17} className="spin"/>}{pending || (staff ? "Save staff changes" : correction ? "Resubmit request" : kind==="renewal" ? "Continue to payment" : "Submit request")}</button>
+      {!staff && kind!=="renewal" && <button className="btn btn-outline" value="draft" disabled={!!pending}>Save draft</button>}
+    </div>
+  </form>;
+}
+
+export function AwaitIssuance() {
+  const router = useRouter();
+  useEffect(() => {
+    const refresh = window.setInterval(() => { if (document.visibilityState==="visible") router.refresh(); },3500);
+    const stop = window.setTimeout(() => window.clearInterval(refresh),30000);
+    return () => { window.clearInterval(refresh); window.clearTimeout(stop); };
+  },[router]);
+  return null;
+}

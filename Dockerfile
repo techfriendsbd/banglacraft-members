@@ -1,7 +1,10 @@
 # syntax=docker/dockerfile:1
-FROM node:24-bookworm-slim AS development
+FROM node:24-bookworm-slim AS browser
 WORKDIR /app
-ENV NEXT_TELEMETRY_DISABLED=1
+RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-noto-core && rm -rf /var/lib/apt/lists/*
+ENV NEXT_TELEMETRY_DISABLED=1 CHROMIUM_PATH=/usr/bin/chromium
+
+FROM browser AS development
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .
@@ -11,12 +14,14 @@ CMD ["npm", "run", "dev"]
 FROM development AS build
 RUN mkdir -p public && npm run build
 
-FROM node:24-bookworm-slim AS runtime
-WORKDIR /app
-ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=0.0.0.0 PORT=3000
+FROM browser AS runtime
+ENV NODE_ENV=production HOSTNAME=0.0.0.0 PORT=3000
 COPY --from=build --chown=node:node /app/.next/standalone ./
 COPY --from=build --chown=node:node /app/.next/static ./.next/static
 COPY --from=build --chown=node:node /app/public ./public
+COPY --from=build --chown=node:node /app/scripts/portal-data.mjs ./scripts/portal-data.mjs
+COPY --from=build --chown=node:node /app/node_modules/csv-parse ./node_modules/csv-parse
+COPY --from=build --chown=node:node /app/node_modules/playwright-core ./node_modules/playwright-core
 RUN mkdir -p .next/cache && chown node:node .next/cache
 USER node
 EXPOSE 3000

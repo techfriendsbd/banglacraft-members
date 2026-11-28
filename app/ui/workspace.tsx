@@ -1,0 +1,27 @@
+import Link from "next/link";
+import { Bell, ClipboardList, Files, House, LayoutDashboard, LogOut, Receipt, Settings2, UsersRound, ChartNoAxesCombined, Banknote } from "lucide-react";
+import { type Account } from "../../lib/db";
+import { Brand, T } from "./common";
+import { ActionForm } from "./forms";
+import { Preferences } from "./preferences";
+
+export function Workspace({ account, section, children }: {account:Account;section:string;children:React.ReactNode}) {
+  const staff = account.kind === "staff";
+  const routes = staff ? [
+    ["office","Work queue","কাজের তালিকা",LayoutDashboard],["members","Member register","সদস্য তালিকা",UsersRound],
+    ["reports","Reports","প্রতিবেদন",ChartNoAxesCombined],["notifications","Notifications","বিজ্ঞপ্তি",Bell],
+    ...(account.office==="secretary" || account.roles.some(role=>["vendor","admin"].includes(role)) ? [["fees","Fee schedule","ফি তালিকা",Banknote] as const] : []),
+    ...(account.roles.includes("operator") ? [["history","Historical records","পুরোনো রেকর্ড",Receipt] as const] : []),
+  ] as const : [
+    ["home","Overview","সংক্ষিপ্ত বিবরণ",House],["requests","My requests","আমার আবেদন",ClipboardList],
+    ...(account.kind==="member" ? [["certificates","Certificates","সনদসমূহ",Files] as const] : []),
+    ["notifications","Notifications","বিজ্ঞপ্তি",Bell],
+  ] as const;
+  return <div className="workspace"><aside className="sidebar"><Brand caption={staff ? "Back Office" : "Member Portal"}/>
+    <nav aria-label={staff ? "Back office" : "Member portal"}>{routes.map(([key,en,bn,Icon])=><Link href={`/portal/${key}`} key={key} aria-current={key===section ? "page" : undefined}><Icon size={19}/><T en={en} bn={bn}/></Link>)}</nav>
+    <Link className="settings-link" href="/portal/password"><Settings2 size={19}/><T en="Change password" bn="পাসওয়ার্ড পরিবর্তন"/></Link>
+  </aside>
+  <div className="workspace-main"><header className="workspace-header"><div><strong>{account.name}</strong><small>{staff ? account.office ? `${account.office} · ${account.roles.join(", ")}` : account.roles.join(", ") : account.kind==="member" ? `Member ${account.username}` : "Membership applicant"}</small></div>
+    <div className="header-actions"><Preferences/><ActionForm operation="sign-out" label="Sign out" secondary className="signout"/><LogOut size={17} className="logout-symbol" aria-hidden="true"/></div>
+  </header><main className="workspace-body" id="main">{children}</main></div></div>;
+}

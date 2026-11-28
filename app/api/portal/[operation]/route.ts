@@ -1,0 +1,57 @@
+import { after } from "next/server";
+import { changePassword, recovery, register, requireAccount, signIn, signOut, verifyCode } from "../../../../lib/auth";
+import { appOrigin, check, InputError } from "../../../../lib/db";
+import { cashAction, startPayment } from "../../../../lib/payments";
+import { issue } from "../../../../lib/certificates";
+import { editFee, markRead, save, submit, updateRequest, upload, uploadLimit } from "../../../../lib/workflow";
+import { historical, memberSignature, updateMember } from "../../../../lib/register";
+
+export async function POST(request: Request, context: { params: Promise<{ operation: string }> }) {
+  try {
+    const { operation } = await context.params;
+    check(request.headers.get("origin") === appOrigin(), "This form must be submitted from the portal.",403);
+    const ip = request.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() || "local";
+    const maxBytes = ["upload","historical","member-signature"].includes(operation) ? uploadLimit+256*1024 : 160000;
+    const length = Number(request.headers.get("content-length"));
+    check(length > 0 && length <= maxBytes,"This submission exceeds the allowed size.",413);
+    if (operation === "upload") {
+      const account = await requireAccount();
+      const form = await request.formData();
+      const file = form.get("file");
+      check(file instanceof File,"Choose a file to upload.");
+      return Response.json(await upload(account,form.get("id"),String(form.get("category")),file));
+    }
+    if (operation === "historical" || operation === "member-signature") {
+      const account = await requireAccount();
+      const form = await request.formData();
+      return Response.json(await (operation === "historical" ? historical : memberSignature)(account,form));
+    }
+    const body = await request.json();
+    check(body && typeof body === "object" && !Array.isArray(body),"Enter valid form details.");
+    if (operation === "sign-in") return Response.json(await signIn(body,ip));
+    if (operation === "register") return Response.json(await register(body,ip));
+    if (operation === "recover") return Response.json(await recovery(body,ip));
+    if (operation === "code") return Response.json(await verifyCode(body,ip));
+    if (operation === "password") return Response.json(await changePassword(body));
+    if (operation === "sign-out") return Response.json(await signOut());
+    const account = await requireAccount();
+    if (operation === "save") return Response.json(await save(account,body));
+    if (operation === "submit") return Response.json(await submit(account,body));
+    if (operation === "checkout") return Response.json(await startPayment(account,body));
+    if (operation === "read") return Response.json(await markRead(account));
+    if (operation === "fees") return Response.json(await editFee(account,body));
+    if (operation === "member") return Response.json(await updateMember(account,body));
+    if (operation === "cash" || operation === "decision") {
+      const result = await (operation === "cash" ? cashAction : updateRequest)(account,body);
+      if (result.issuing) after(() => issue(result.id).catch(error => console.error("Certificate issuance requires retry",error)));
+      return Response.json({ path:`/portal/request/${result.id}`, issuing:result.issuing });
+    }
+    throw new InputError("This operation is unavailable.",404);
+  } catch (error) {
+    if (error instanceof InputError) return Response.json({ error:error.message },{ status:error.status });
+    if (error instanceof Error && "code" in error && error.code === "23505") return Response.json({ error:"This value already belongs to an existing record." },{ status:409 });
+    if (error instanceof Error && "code" in error && ["22007","22008"].includes(String(error.code))) return Response.json({ error:"Enter a valid calendar date." },{ status:400 });
+    console.error("Portal operation failed",error);
+    return Response.json({ error:"The request could not be saved. Please try again." },{ status:500 });
+  }
+}

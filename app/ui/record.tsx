@@ -1,0 +1,80 @@
+import Link from "next/link";
+import { Download, FileText, ShieldCheck } from "lucide-react";
+import { certificateName } from "../../lib/certificates";
+import { documents, forms, moneyLabel, titles } from "../../lib/catalog";
+import { hasRole, isoDate, reference, type Account } from "../../lib/db";
+import { onlinePayments } from "../../lib/payments";
+import { requestDetails } from "../../lib/read-model";
+import { stageFor } from "../../lib/workflow";
+import { Status } from "./common";
+import { ActionForm, AwaitIssuance } from "./forms";
+
+export function dateLabel(value: string | Date) {
+  if (!value) return "—";
+  return new Intl.DateTimeFormat("en-GB",{ dateStyle:"medium",timeZone:"Asia/Dhaka" }).format(new Date(value));
+}
+export function RecordView({ details, account }: {details:Awaited<ReturnType<typeof requestDetails>>;account:Account}) {
+  const { row,assets,timeline,payments,certificate,limited } = details;
+  const staff = account.kind==="staff";
+  const allowed = stageFor(account,row);
+  const memberEdit = !staff && ["draft","corrections"].includes(row.state);
+  const recordCash = staff && hasRole(account,"operator") && !limited && row.state==="payment" &&
+    !payments.some(p=>["recorded","reviewed","risk review","credited"].includes(p.stage));
+  return <><Link href={staff ? "/portal/office" : "/portal/requests"} className="text-link">All {staff ? "work items" : "requests"}</Link>
+    <div className="workspace-title"><div><p className="eyebrow">{reference(row.id)}</p><h1>{titles[row.kind]}</h1></div><Status value={row.state}/></div>
+    {certificate && <article className="notice success"><ShieldCheck size={22}/><div><strong>Certificate ready to download</strong><p><a className="text-link" href={`/api/files/${certificate.id}?type=certificate`}><Download size={17}/>Download {certificateName(certificate.kind)}</a></p></div></article>}
+    {row.state==="issuing" && <div className="notice"><AwaitIssuance/>Approval is recorded. The certificate will appear here when it is ready.
+      {(!staff || hasRole(account,"operator","approver")) && <ActionForm operation="decision" base={{id:row.id,action:"retry"}} label="Retry issuance" secondary/>}</div>}
+    {row.state==="payment" && <div className="panel payment-panel"><div><h2>Payment due</h2><p className="amount">৳{moneyLabel(row.amount)}</p><p className="muted">Membership year ending June {row.year}</p></div>
+      {!staff && (onlinePayments() ? <ActionForm operation="checkout" base={{id:row.id}} label="Pay with SSLCommerz"/> : <p className="muted">Contact the Secretariat to pay at the Banglacraft office.</p>)}</div>}
+    {(row.summary.fob || limited) && <section className="panel"><h2>Approval summary</h2><dl className="fee-list">
+      <div><dt>Request reference</dt><dd>{reference(row.id)}</dd></div>
+      <div><dt>Verified net FOB</dt><dd>{row.summary.fob ? `USD ${moneyLabel(Number(row.summary.fob))}` : "—"}</dd></div>
+      <div><dt>Service charge</dt><dd>৳{moneyLabel(row.amount)}</dd></div>
+      <div><dt>Review outcome</dt><dd>{row.summary.review || "Pending review"}</dd></div></dl></section>}
+    {memberEdit && <div className="notice"><Link className="btn" href={`/portal/request/${row.id}/edit`}>{row.state==="draft" ? "Continue draft" : "Make corrections"}</Link></div>}
+    {allowed && <section className="panel decision-panel"><div className="section-heading"><div><h2>Review and decide</h2><p>Current stage · {row.state}</p></div>
+      {!limited && row.state!=="approver" && <Link className="btn btn-outline" href={`/portal/request/${row.id}/edit`}>Edit request details</Link>}</div>
+      <ActionForm operation="decision" base={{id:row.id,action:"advance"}} label={row.state==="approver" ? "Approve" : row.state==="operator" ? "Send to Reviewer" : "Send to Approver"}>
+        {row.kind==="cash-incentive" && row.state==="operator" && <label className="field"><span>Verified net FOB (USD)</span><input required name="fob" inputMode="decimal" defaultValue={String(row.summary.fob || row.data.fob || "")}/></label>}
+        {row.kind==="letter" && row.state!=="approver" && <>
+          <label className="field"><span>Reference number</span><input name="reference" required defaultValue={String(row.summary.reference || "")}/></label>
+          <label className="field"><span>English letter draft</span><textarea rows={6} name="prose" maxLength={6000} defaultValue={String(row.summary.prose || "")} key={String(row.summary.prose || "")} required/></label></>}
+      </ActionForm>
+      {row.kind==="letter" && row.state!=="approver" && process.env.OLLAMA_URL && <ActionForm operation="decision" base={{id:row.id,action:"draft-letter"}} label="Generate draft with Ollama" secondary/>}
+      <details className="decision-options"><summary>Request corrections</summary><ActionForm operation="decision" label="Send correction request" base={{id:row.id,action:"correct"}} secondary>
+        <label className="field"><span>Reason</span><textarea name="note" maxLength={2000} rows={3} required/></label></ActionForm></details>
+      {row.state==="approver" && <details className="decision-options"><summary>Decline request</summary><ActionForm operation="decision" label="Decline request" base={{id:row.id,action:"decline"}} secondary>
+        <label className="field"><span>Reason</span><textarea name="note" maxLength={2000} rows={3} required/></label></ActionForm></details>}
+    </section>}
+    {recordCash && <section className="panel"><h2>Record office cash</h2><ActionForm operation="cash" base={{id:row.id,action:"record"}} label="Send receipt for review">
+      <div className="fields"><label className="field"><span>Receipt reference</span><input name="reference" required/></label><label className="field"><span>Amount received (BDT)</span><input inputMode="numeric" name="amount" defaultValue={row.amount} required/></label>
+      <label className="field"><span>Receipt date</span><input name="date" type="date" max={isoDate()} defaultValue={isoDate()} required/></label></div>
+    </ActionForm></section>}
+    {payments.length>0 && <section className="panel"><h2>Payments</h2><div className="stack">{payments.map(p=><div className="payment-row" key={p.id}>
+      <div><strong>{p.channel==="cash" ? "Office cash" : "Online payment"} · ৳{moneyLabel(p.amount)}</strong><p className="muted">{p.stage}{p.reference && ` · ${p.reference}`}{p.receipt_date && ` · ${dateLabel(p.receipt_date)}`}</p></div>
+      {row.state==="payment" && !limited && p.stage==="recorded" && hasRole(account,"reviewer") && <ActionForm operation="cash" base={{id:row.id,payment:p.id,action:"review"}} label="Verify receipt" secondary/>}
+      {row.state==="payment" && p.stage==="reviewed" && hasRole(account,"approver") && <ActionForm operation="cash" base={{id:row.id,payment:p.id,action:"confirm"}} label="Confirm receipt"/>}
+      {row.state==="payment" && p.stage==="risk review" && hasRole(account,"approver") && <ActionForm operation="cash" base={{id:row.id,payment:p.id,action:"clear-risk"}} label="Confirm customer verification"><label className="field"><span>Customer verification evidence</span><textarea name="note" required minLength={10}/></label></ActionForm>}
+      {p.stage==="refund due" && hasRole(account,"approver") && <ActionForm operation="cash" base={{id:row.id,payment:p.id,action:"refund"}} label="Record completed refund">
+        <label className="field"><span>Refund receipt reference</span><input name="reference" required/></label></ActionForm>}
+    </div>)}</div></section>}
+    {!limited && <div className="content-grid record-grid">
+      <section className="panel"><h2>Submitted details</h2>
+        {forms[row.kind].map(section=><div key={section.title} className="record-section"><h3>{section.title}</h3><dl className="fee-list">
+          {section.fields.filter(field=>row.data[field.key]!==undefined && row.data[field.key]!=="").map(field=><div key={field.key}><dt>{field.label}</dt><dd>{typeof row.data[field.key]==="boolean" ? row.data[field.key] ? "Yes" : "No" : String(row.data[field.key])}</dd></div>)}</dl></div>)}
+        {Array.isArray(row.data.lines) && <><h3>Goods lines</h3><ul>{row.data.lines.map((line,index)=><li key={index}>{[line.description,line.hs,line.quantity,line.unit,line.unitValue].join(" · ")}</li>)}</ul>{row.data.rounding && <div className="notice">Goods line total {String(row.data.rounding)} differs from the invoice total.</div>}</>}
+        {row.kind==="letter" && row.summary.prose && <><h3>Letter draft · {row.summary.reference}</h3><p className="pre-line">{row.summary.prose}</p></>}
+        {row.kind==="renewal" && <p>Annual membership dues for the year ending June {row.year}.</p>}
+        {(assets.length>0 || row.signature) && <><h3>Supporting documents</h3><ul className="file-list">
+          {assets.map(asset=><li key={asset.id}><FileText size={17}/><a href={`/api/files/${asset.id}`}>{asset.name}</a><small>{documents[row.kind]?.find(doc=>doc.key===asset.category)?.label}</small></li>)}
+          {row.signature && <li><FileText size={17}/><a href={`/api/files/${row.id}?type=preview`}>Cash Incentive review PDF</a></li>}</ul></>}
+      </section>
+      <section className="panel"><h2>{staff ? "Audit history" : "Request timeline"}</h2><ol className="timeline">
+        {timeline.map((entry,index)=><li key={index}><time>{dateLabel(entry.created_at)}</time><strong>{entry.action}</strong>
+          {entry.actor && <small>{entry.actor} · {entry.role}</small>}{entry.detail?.note && <p>{entry.detail.note}</p>}
+          {staff && entry.action==="Request details edited" && entry.detail?.fields?.length>0 && <p>Changed {entry.detail.fields.join(", ")}</p>}</li>)}
+      </ol></section>
+    </div>}
+  </>;
+}
