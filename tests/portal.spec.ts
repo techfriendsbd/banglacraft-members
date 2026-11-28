@@ -22,10 +22,10 @@ async function code(email:string) {
   if (!message) throw new Error("Synthetic mailbox did not receive the OTP.");
   return message.body.match(/\d{6}/)[0] as string;
 }
-async function staff(page:Page, identity:string) {
+async function staff(page:Page, identity:string, password = "TestStaff!12345") {
   await page.goto("/backoffice");
   await page.getByLabel("Email address or username").fill(identity);
-  await page.getByLabel("Password").fill("TestStaff!12345");
+  await page.getByLabel("Password").fill(password);
   await page.getByRole("button",{name:"Sign in to Back Office"}).click();
   await expect(page.getByRole("heading",{name:"Work queue"})).toBeVisible();
 }
@@ -39,6 +39,7 @@ async function member(page:Page, id:string, email:string) {
   await page.getByRole("button",{name:"Verify and sign in"}).click();
   await expect(page.getByRole("heading",{name:"Change your password"})).toBeVisible();
   await page.getByLabel("Current password").fill("TestMember!12345");
+  await expect(page.getByLabel("New password")).toHaveAttribute("minlength","12");
   await page.getByLabel("New password").fill("UpdatedMember!12345");
   await page.getByRole("button",{name:"Change your password"}).click();
   await expect(page.getByRole("heading",{name:"Member overview"})).toBeVisible();
@@ -86,6 +87,18 @@ test("back office accepts work emails and usernames of at least eight characters
   await expect(page).toHaveURL(/\/$/);
   await staff(page,"VENDOR@example.test");
   await expect(page.getByText("Synthetic Vendor")).toBeVisible();
+  await page.goto("/portal/password");
+  const passwordField = page.getByLabel("New password");
+  await expect(passwordField).toHaveAttribute("minlength","8");
+  const shortPassword = await api(page.request,"password",{current:"TestStaff!12345",password:"NewPwd!"},400);
+  expect(shortPassword.error).toContain("8 and 128 characters");
+  await page.getByLabel("Current password").fill("TestStaff!12345");
+  await passwordField.fill("NewPwd!8");
+  await page.getByRole("button",{name:"Change your password"}).click();
+  await expect(page.getByRole("heading",{name:"Work queue"})).toBeVisible();
+  await page.getByRole("button",{name:"Sign out",exact:true}).click();
+  await expect(page).toHaveURL(/\/$/);
+  await staff(page,"vendor0001","NewPwd!8");
 });
 
 test("applicant submits membership, three cash stages, staff approvals, credential delivery and QR verification",async ({browser,page}) => {

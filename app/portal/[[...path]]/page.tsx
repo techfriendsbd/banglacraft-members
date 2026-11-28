@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { Bell, Building2, ClipboardList, Download, FileCheck2, HandCoins, Layers3, LockKeyhole, Search, ShieldCheck, UsersRound } from "lucide-react";
-import { currentAccount } from "../../../lib/auth";
+import { currentAccount, minimumPasswordLength } from "../../../lib/auth";
 import { certificateName } from "../../../lib/certificates";
 import { fiscalYear, forms, moneyLabel, titles } from "../../../lib/catalog";
 import { hasRole, InputError, isoDate, pilot, query, reference, type Account, type PortalRequest } from "../../../lib/db";
@@ -18,12 +18,12 @@ export const dynamic = "force-dynamic";
 export const metadata = { title:"Member workspace",robots:{ index:false,follow:false } };
 type SearchParams = Record<string,string | string[] | undefined>;
 
-function Input({ name,label,type="text",initial,required=true,autoComplete }: {name:string;label:string;type?:string;initial?:string;required?:boolean;autoComplete?:string}) {
+function Input({ name,label,type="text",initial,required=true,autoComplete,minLength }: {name:string;label:string;type?:string;initial?:string;required?:boolean;autoComplete?:string;minLength?:number}) {
   return <label className="field"><span>{label}</span><input name={name} type={type} defaultValue={initial} required={required}
-    autoComplete={autoComplete} minLength={name==="password" && autoComplete==="new-password" ? 12 : undefined}
+    autoComplete={autoComplete} minLength={minLength}
     maxLength={type==="password" ? 128 : 180} inputMode={name==="code" ? "numeric" : undefined}/></label>;
 }
-function AuthPage({ screen,reset }: {screen:string;reset:boolean}) {
+function AuthPage({ screen,reset,passwordMinimum }: {screen:string;reset:boolean;passwordMinimum:number}) {
   const titles:Record<string,string> = {"sign-in":"Sign in","register":"Create an applicant account","recover":"Recover your password","password":"Change your password","code":"Enter your verification code"};
   const isSignIn = screen==="sign-in";
   const label = screen==="code" ? reset ? "Reset password and sign in" : "Verify and sign in" : screen==="recover" ? "Send verification code" : titles[screen];
@@ -31,7 +31,7 @@ function AuthPage({ screen,reset }: {screen:string;reset:boolean}) {
     <p className="eyebrow"><LockKeyhole size={18}/> <T en="Secure access" bn="নিরাপদ প্রবেশ"/></p><h1>{titles[screen]}</h1>
     <p>{isSignIn ? "Use your four-digit member ID or applicant email address." :
       screen==="code" ? "If the account is eligible, the portal sends a six-digit code to its registered email." :
-      screen==="password" ? "Use at least 12 characters for your new password." : screen==="recover" ? "Enter your member ID or applicant email." : "Verify your email before starting your membership application."}</p>
+      screen==="password" ? `Use at least ${passwordMinimum} characters for your new password.` : screen==="recover" ? "Enter your member ID or applicant email." : "Verify your email before starting your membership application."}</p>
     <p className="muted">Need help? <a className="text-link" href="mailto:info@banglacraft.org">Contact the Secretariat</a>.</p>
   </div><div className="panel auth-panel">
     {pilot() && isSignIn && <p className="notice">Member and applicant access will open when the portal launches.</p>}
@@ -41,7 +41,7 @@ function AuthPage({ screen,reset }: {screen:string;reset:boolean}) {
         {screen==="register" && <><Input name="name" label="Your name" autoComplete="name"/><Input name="email" label="Email address" autoComplete="email" type="email"/></>}
         {screen==="code" && <Input name="code" label="Verification code" autoComplete="one-time-code"/>}
         {screen==="password" && <Input name="current" label="Current password" autoComplete="current-password" type="password"/>}
-        {(screen==="sign-in" || screen==="register" || screen==="password" || (screen==="code" && reset)) && <Input name="password" label={screen==="password" || reset ? "New password" : "Password"} autoComplete={isSignIn ? "current-password" : "new-password"} type="password"/>}
+        {(screen==="sign-in" || screen==="register" || screen==="password" || (screen==="code" && reset)) && <Input name="password" label={screen==="password" || reset ? "New password" : "Password"} autoComplete={isSignIn ? "current-password" : "new-password"} minLength={isSignIn ? undefined : passwordMinimum} type="password"/>}
       </ActionForm>}
     {isSignIn && !pilot() && <div className="form-links"><Link href="/portal/recover">Forgot password?</Link><Link href="/portal/register">New applicant?</Link></div>}
     {isSignIn && <Link className="text-link" href="/backoffice"><T en="Staff and vendor sign-in" bn="কর্মী ও ভেন্ডর প্রবেশ"/></Link>}
@@ -238,7 +238,7 @@ export default async function Portal({ params,searchParams }: {params:Promise<{p
   if (["sign-in","register","recover","code","password"].includes(screen)) {
     if (screen==="password" && !account) redirect("/portal/sign-in");
     if (screen!=="password" && account) redirect(account.must_change ? "/portal/password" : account.kind==="staff" ? "/portal/office" : "/portal/home");
-    return <AuthPage screen={screen} reset={search.reset==="1"}/>;
+    return <AuthPage screen={screen} reset={search.reset==="1"} passwordMinimum={minimumPasswordLength(account?.kind)}/>;
   }
   if (!account) redirect(["office","members","reports","fees","history"].includes(screen) ? "/backoffice" : "/portal/sign-in");
   if (account.must_change) redirect("/portal/password");

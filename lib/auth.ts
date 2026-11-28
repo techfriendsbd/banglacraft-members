@@ -22,8 +22,12 @@ function matches(password: string, hash: string | null) {
   const candidate = scryptSync(password, salt, 32);
   return Boolean(expected && /^[a-f0-9]{64}$/.test(expected) && timingSafeEqual(candidate, Buffer.from(expected, "hex")));
 }
-export function newPassword(value: unknown) {
-  check(typeof value === "string" && value.length >= 12 && value.length <= 128, "Use a password between 12 and 128 characters.");
+export function minimumPasswordLength(kind?: Account["kind"]) {
+  return kind === "staff" ? 8 : 12;
+}
+export function newPassword(value: unknown, minimum = minimumPasswordLength()) {
+  check(typeof value === "string" && value.length >= minimum && value.length <= 128,
+    `Use a password between ${minimum} and 128 characters.`);
   return value;
 }
 export const temporaryPassword = () => randomBytes(18).toString("base64url");
@@ -159,7 +163,7 @@ export async function verifyCode(body: Record<string, unknown>, address: string)
 export async function changePassword(body: Record<string, unknown>) {
   const account = await currentAccount();
   check(account, "Please sign in.", 401);
-  const value = newPassword(body.password);
+  const value = newPassword(body.password,minimumPasswordLength(account.kind));
   const old = String(body.current || "").slice(0, 128);
   const [record] = await query<{ password: string }>("select password from accounts where id=$1", [account.id]);
   check(matches(old, record.password) && old !== value, "Enter the current password and choose a different new password.");
