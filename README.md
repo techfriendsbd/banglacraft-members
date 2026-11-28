@@ -16,4 +16,4 @@ GitHub Actions builds and smoke-tests the production image. On `main`, it publis
 
 The server uses root-owned copies of `deploy/compose.yaml` and `deploy/Caddyfile` in `/opt/banglacraft-members`, plus a private `.env` in the same directory. The SSH forced command is installed at `/usr/local/sbin/banglacraft-members-deploy`. The GitHub repository uses `VPS_HOST` and `VPS_KNOWN_HOST` as variables and `VPS_SSH_KEY` as a secret.
 
-The app port binds to the VPS loopback interface. When DNS points `members.banglacraft.org` to the production VPS, set `COMPOSE_PROFILES=public` in the server environment file to enable Caddy. The next release starts the HTTPS proxy.
+The app port binds to the VPS loopback interface. When DNS points `members.banglacraft.org` to the production VPS, set `COMPOSE_PROFILES=public` in the server environment file to enable Caddy. The next release starts the HTTPS proxy. Caddy obtains and renews the Let's Encrypt certificate through ACME, using the persistent `caddy-data` volume.
