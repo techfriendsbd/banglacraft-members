@@ -94,6 +94,13 @@ test("back office accepts work emails and usernames of at least eight characters
   expect(shortPassword.error).toContain("8 and 128 characters");
   await page.getByLabel("Current password").fill("TestStaff!12345");
   await passwordField.fill("NewPwd!8");
+  await expect(passwordField).toHaveAttribute("type","password");
+  await page.getByRole("button",{name:"Show password"}).click();
+  await expect(passwordField).toHaveAttribute("type","text");
+  await expect(passwordField).toHaveValue("NewPwd!8");
+  await page.getByRole("button",{name:"Hide password"}).press("Space");
+  await expect(passwordField).toHaveAttribute("type","password");
+  await expect(page).toHaveURL(/\/portal\/password$/);
   await page.getByRole("button",{name:"Change your password"}).click();
   await expect(page.getByRole("heading",{name:"Work queue"})).toBeVisible();
   await page.getByRole("button",{name:"Sign out",exact:true}).click();

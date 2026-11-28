@@ -1,8 +1,8 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { CircleAlert, LoaderCircle, Plus, Trash2, UploadCloud } from "lucide-react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { CircleAlert, Eye, EyeOff, LoaderCircle, Plus, Trash2, UploadCloud } from "lucide-react";
 import { documents, forms, goodsFields, type Field } from "../../lib/catalog";
 import type { PortalRequest } from "../../lib/db";
 import { T } from "./common";
@@ -54,6 +54,23 @@ export function ActionForm({ operation, base, children, label, labelBn, secondar
     {children}<Notice error={error}/><button className={secondary ? "btn btn-outline" : "btn"} type="submit" disabled={pending}>{pending && <LoaderCircle size={16} className="spin"/>}{labelBn ? <T en={label} bn={labelBn}/> : label}</button>
   </form>;
 }
+export function NewPasswordInput({ label,minimum }: {label:string;minimum:number}) {
+  const id = useId();
+  const [visible,setVisible] = useState(false);
+  const toggleLabel = visible ? "Hide password" : "Show password";
+  return <div className="field">
+    <label htmlFor={id}>{label}</label>
+    <div className="password-control">
+      <input id={id} name="password" type={visible ? "text" : "password"} autoComplete="new-password"
+        autoCapitalize="none" autoCorrect="off" spellCheck={false} minLength={minimum} maxLength={128} required/>
+      <button type="button" className="icon-button" aria-controls={id} aria-label={toggleLabel}
+        title={toggleLabel} onClick={()=>setVisible(current=>!current)}>
+        {visible ? <EyeOff size={19} aria-hidden="true"/> : <Eye size={19} aria-hidden="true"/>}
+      </button>
+    </div>
+  </div>;
+}
+
 export function FieldInput({ field, initial, prefix = "", disabled = false }: {field:Field;initial?:string|boolean;prefix?:string;disabled?:boolean}) {
   const { key,label,type,options,optional } = field;
   const name = prefix+key;

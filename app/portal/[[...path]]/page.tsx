@@ -9,7 +9,7 @@ import { certificates, notifications, officeQueue, recent, report, requestDetail
 import { memberRecord, members } from "../../../lib/register";
 import { feeVersions, stageFor } from "../../../lib/workflow";
 import { officeAddress, ServiceCards, Status, T } from "../../ui/common";
-import { ActionForm, RequestForm } from "../../ui/forms";
+import { ActionForm, NewPasswordInput, RequestForm } from "../../ui/forms";
 import { PublicFrame } from "../../ui/public";
 import { dateLabel, RecordView } from "../../ui/record";
 import { Workspace } from "../../ui/workspace";
@@ -20,9 +20,9 @@ export const dynamic = "force-dynamic";
 export const metadata = { title:"Member workspace",robots:{ index:false,follow:false } };
 type SearchParams = Record<string,string | string[] | undefined>;
 
-function Input({ name,label,type="text",initial,required=true,autoComplete,minLength }: {name:string;label:string;type?:string;initial?:string;required?:boolean;autoComplete?:string;minLength?:number}) {
+function Input({ name,label,type="text",initial,required=true,autoComplete }: {name:string;label:string;type?:string;initial?:string;required?:boolean;autoComplete?:string}) {
   return <label className="field"><span>{label}</span><input name={name} type={type} defaultValue={initial} required={required}
-    autoComplete={autoComplete} minLength={minLength}
+    autoComplete={autoComplete}
     maxLength={type==="password" ? 128 : 180} inputMode={name==="code" ? "numeric" : undefined}/></label>;
 }
 function AuthPage({ screen,reset,passwordMinimum }: {screen:string;reset:boolean;passwordMinimum:number}) {
@@ -43,7 +43,9 @@ function AuthPage({ screen,reset,passwordMinimum }: {screen:string;reset:boolean
         {screen==="register" && <><Input name="name" label="Your name" autoComplete="name"/><Input name="email" label="Email address" autoComplete="email" type="email"/></>}
         {screen==="code" && <Input name="code" label="Verification code" autoComplete="one-time-code"/>}
         {screen==="password" && <Input name="current" label="Current password" autoComplete="current-password" type="password"/>}
-        {(screen==="sign-in" || screen==="register" || screen==="password" || (screen==="code" && reset)) && <Input name="password" label={screen==="password" || reset ? "New password" : "Password"} autoComplete={isSignIn ? "current-password" : "new-password"} minLength={isSignIn ? undefined : passwordMinimum} type="password"/>}
+        {isSignIn && <Input name="password" label="Password" autoComplete="current-password" type="password"/>}
+        {(screen==="register" || screen==="password" || (screen==="code" && reset)) &&
+          <NewPasswordInput label={screen==="register" ? "Password" : "New password"} minimum={passwordMinimum}/>}
       </ActionForm>}
     {isSignIn && !pilot() && <div className="form-links"><Link href="/portal/recover">Forgot password?</Link><Link href="/portal/register">New applicant?</Link></div>}
     {isSignIn && <Link className="text-link" href="/backoffice"><T en="Staff and vendor sign-in" bn="কর্মী ও ভেন্ডর প্রবেশ"/></Link>}
