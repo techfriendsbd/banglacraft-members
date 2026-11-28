@@ -1,10 +1,10 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { Bell, Building2, ClipboardList, Download, FileCheck2, HandCoins, Layers3, LockKeyhole, Search, ShieldCheck, UsersRound } from "lucide-react";
-import { currentAccount, minimumPasswordLength } from "../../../lib/auth";
+import { accountHome, currentAccount, minimumPasswordLength } from "../../../lib/auth";
 import { certificateName } from "../../../lib/certificates";
 import { fiscalYear, forms, moneyLabel, titles } from "../../../lib/catalog";
-import { hasRole, InputError, isoDate, pilot, query, reference, type Account, type PortalRequest } from "../../../lib/db";
+import { hasRole, InputError, isSuperAdmin, isoDate, pilot, query, reference, type Account, type PortalRequest } from "../../../lib/db";
 import { certificates, notifications, officeQueue, recent, report, requestDetails } from "../../../lib/read-model";
 import { memberRecord, members } from "../../../lib/register";
 import { feeVersions, stageFor } from "../../../lib/workflow";
@@ -13,6 +13,7 @@ import { ActionForm, RequestForm } from "../../ui/forms";
 import { PublicFrame } from "../../ui/public";
 import { dateLabel, RecordView } from "../../ui/record";
 import { Workspace } from "../../ui/workspace";
+import { StaffAccounts } from "../../ui/staff-accounts";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title:"Member workspace",robots:{ index:false,follow:false } };
@@ -176,6 +177,10 @@ function History() {
 async function getContent(account:Account,path:string[],search:SearchParams) {
   const [screen,id,action] = path;
   const staff = account.kind==="staff";
+  if (isSuperAdmin(account)) {
+    if (screen==="staff" && !action) return <StaffAccounts account={account} target={id}/>;
+    notFound();
+  }
   if (screen==="home" && !id && !staff) return <Home account={account}/>;
   if (screen==="office" && !id && staff) return <Office account={account} search={search}/>;
   if (screen==="reports" && !id && staff) return <Reports search={search}/>;
@@ -234,13 +239,13 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
 export default async function Portal({ params,searchParams }: {params:Promise<{path?:string[]}>;searchParams:Promise<SearchParams>}) {
   const [{ path = [] },search,account] = await Promise.all([params,searchParams,currentAccount()]);
   const [screen] = path;
-  if (!screen) redirect(account ? account.kind==="staff" ? "/portal/office" : "/portal/home" : "/portal/sign-in");
+  if (!screen) redirect(account ? accountHome(account) : "/portal/sign-in");
   if (["sign-in","register","recover","code","password"].includes(screen)) {
     if (screen==="password" && !account) redirect("/portal/sign-in");
-    if (screen!=="password" && account) redirect(account.must_change ? "/portal/password" : account.kind==="staff" ? "/portal/office" : "/portal/home");
+    if (screen!=="password" && account) redirect(accountHome(account));
     return <AuthPage screen={screen} reset={search.reset==="1"} passwordMinimum={minimumPasswordLength(account?.kind)}/>;
   }
-  if (!account) redirect(["office","members","reports","fees","history"].includes(screen) ? "/backoffice" : "/portal/sign-in");
+  if (!account) redirect(["office","members","reports","fees","history","staff"].includes(screen) ? "/backoffice" : "/portal/sign-in");
   if (account.must_change) redirect("/portal/password");
   if (pilot() && account.kind!=="staff") redirect("/portal/sign-in");
   let content;

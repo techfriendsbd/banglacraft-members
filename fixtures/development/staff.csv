@@ -3,3 +3,4 @@ STAFF001,Synthetic Operator,operator@example.test,operator,
 STAFF002,Synthetic Reviewer,reviewer@example.test,operator|reviewer|approver,secretary
 STAFF003,Synthetic President,president@example.test,operator|reviewer|approver,president
 VENDOR0001,Synthetic Vendor,vendor@example.test,vendor,
+superadm,Synthetic Super Admin,superadmin@example.test,superadmin,

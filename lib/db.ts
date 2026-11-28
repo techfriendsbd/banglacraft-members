@@ -40,6 +40,10 @@ export function migrate() {
           alter table accounts add constraint accounts_staff_username_format_check
             check (staff_username ~ '^[A-Za-z0-9][A-Za-z0-9._-]{7,63}$');
         end if;
+        if not exists (select 1 from pg_constraint where conrelid='accounts'::regclass and conname='accounts_superadmin_exclusive_check') then
+          alter table accounts add constraint accounts_superadmin_exclusive_check
+            check (not ('superadmin'=any(roles)) or (kind='staff' and roles=array['superadmin']::text[] and office is null));
+        end if;
       end $$;
       create unique index if not exists unique_staff_username on accounts(lower(staff_username))
         where kind='staff' and staff_username is not null;
@@ -140,7 +144,8 @@ export async function transaction<T>(work: (client: PoolClient) => Promise<T>) {
   }
 }
 
-export type Role = "vendor" | "admin" | "operator" | "reviewer" | "approver";
+export const staffingRoles = ["vendor","admin","operator","reviewer","approver"] as const;
+export type Role = (typeof staffingRoles)[number] | "superadmin";
 export type Account = {
   id: string; username: string; name: string; email: string | null; email_verified: boolean;
   kind: "member" | "applicant" | "staff"; roles: Role[]; office: string | null;
@@ -152,9 +157,10 @@ export type PortalRequest = {
   signature: string | null; amount: number; year: number; created_at: Date; updated_at: Date;
 };
 export const hasRole = (account: Account, ...roles: Role[]) => account.kind === "staff" && roles.some(role => account.roles.includes(role));
+export const isSuperAdmin = (account: Account) => hasRole(account,"superadmin");
 export const restricted = (account: Account, kind: string) => kind === "cash-incentive" && account.office === "president";
 export function mayRead(account: Account, request: PortalRequest) {
-  return account.kind === "staff" ? request.state !== "draft" :
+  return account.kind === "staff" ? !isSuperAdmin(account) && request.state !== "draft" :
     request.account_id === account.id || (account.company_id !== null && account.company_id === request.company_id);
 }
 export function reference(id: string) { return `BC-${id.slice(0, 8).toUpperCase()}`; }

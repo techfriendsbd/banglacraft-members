@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from 
 import { cookies } from "next/headers";
 import nodemailer from "nodemailer";
 import type SMTPTransport from "nodemailer/lib/smtp-transport";
-import { type Account, appOrigin, check, InputError, pilot, query, transaction } from "./db";
+import { type Account, appOrigin, check, InputError, isSuperAdmin, pilot, query, transaction } from "./db";
 
 const sessionCookie = "bc_session";
 const challengeCookie = "bc_challenge";
@@ -56,12 +56,18 @@ export async function currentAccount() {
   return (await query<Account>(`select ${columns} from sessions s join accounts a on a.id=s.account_id
     where s.token=$1 and s.expires>now() and a.enabled`, [digest(value)]))[0];
 }
-export async function requireAccount() {
+export async function requireAccount(scope: "portal" | "staff-accounts" = "portal") {
   const account = await currentAccount();
   check(account, "Please sign in to continue.", 401);
   check((account.kind!=="staff" && !pilot()) || (account.kind==="staff" && account.roles.length>0), "This account cannot use the portal.",403);
   check(!account.must_change, "Change your temporary password before continuing.", 403);
+  check(isSuperAdmin(account) === (scope === "staff-accounts"), "You do not have access to this area.",403);
   return account;
+}
+export function accountHome(account: Account) {
+  if (account.must_change) return "/portal/password";
+  if (isSuperAdmin(account)) return "/portal/staff";
+  return account.kind === "staff" ? "/portal/office" : "/portal/home";
 }
 async function startSession(account: Account) {
   const raw = token();
@@ -74,7 +80,7 @@ async function startSession(account: Account) {
   });
   jar.set(sessionCookie, raw, { ...cookie, maxAge: 43200 });
   jar.delete(challengeCookie);
-  return { path: account.must_change ? "/portal/password" : account.kind === "staff" ? "/portal/office" : "/portal/home" };
+  return { path:accountHome(account) };
 }
 async function challenge(account: Account, kind: "login" | "recovery") {
   check(account.email, "Contact Banglacraft to verify your registered email.", 403);

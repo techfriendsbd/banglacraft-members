@@ -32,6 +32,7 @@ export function ActionForm({ operation, base, children, label, labelBn, secondar
     const clean = Object.fromEntries(data.entries());
     const form = event.currentTarget;
     if (operation === "member") Object.assign(clean,{verified:data.has("verified")});
+    if (operation === "staff-accounts") Object.assign(clean,{ roles:data.getAll("roles"),enabled:data.has("enabled") });
     if (multipart) Object.entries(base || {}).forEach(([key,value]) => data.set(key,String(value)));
     setPending(true);
     setError("");

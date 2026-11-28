@@ -101,6 +101,45 @@ test("back office accepts work emails and usernames of at least eight characters
   await staff(page,"vendor0001","NewPwd!8");
 });
 
+test("Super Admin manages staff accounts and is blocked from workflows and documents",async ({page,browser}) => {
+  const operator = await browser.newPage({baseURL:base});
+  await staff(operator,"STAFF001");
+  await api(operator.request,"staff-accounts",{name:"Unauthorized Staff"},403);
+  await operator.close();
+  await page.goto("/backoffice");
+  await page.getByLabel("Email address or username").fill("superadmin@example.test");
+  await page.getByLabel("Password").fill("TestStaff!12345");
+  await page.getByRole("button",{name:"Sign in to Back Office"}).click();
+  await expect(page.getByRole("heading",{name:"Staff accounts"})).toBeVisible();
+  await expect(page.getByRole("link",{name:"Work queue"})).toHaveCount(0);
+  const workflow = await page.goto("/portal/office");
+  expect(workflow?.status()).toBe(404);
+  const sampleId = "00000000-0000-0000-0000-000000000000";
+  await api(page.request,"decision",{id:sampleId,action:"advance"},403);
+  expect((await page.request.get("/api/files/"+sampleId)).status()).toBe(403);
+  await api(page.request,"staff-accounts",{
+    name:"Combined test role",email:"combined@example.test",roles:["superadmin","operator"],password:"Synthetic!123",
+  },400);
+  await page.goto("/portal/staff");
+  await page.getByRole("link",{name:"Add staff account"}).click();
+  const email = `staff-${Date.now()}@example.test`;
+  await page.getByLabel("Full name").fill("Synthetic Staff Account");
+  await page.getByLabel("Work email address").fill(email);
+  await page.getByLabel("Temporary password").fill("TempPw!8");
+  await page.getByRole("checkbox",{name:"Operator",exact:true}).check();
+  await page.getByRole("checkbox",{name:"Reviewer",exact:true}).check();
+  await page.getByRole("button",{name:"Create staff account"}).click();
+  const row = page.getByRole("row",{name:/Synthetic Staff Account/});
+  await expect(row).toContainText("Operator, Reviewer");
+  await row.getByRole("link",{name:"Synthetic Staff Account"}).click();
+  await page.getByRole("checkbox",{name:"Enable sign-in"}).uncheck();
+  await page.getByRole("button",{name:"Save staff account"}).click();
+  await expect(row).toContainText("Disabled");
+  const user = await browser.newPage({baseURL:base});
+  await api(user.request,"backoffice-sign-in",{username:email,password:"TempPw!8"},401);
+  await user.close();
+});
+
 test("applicant submits membership, three cash stages, staff approvals, credential delivery and QR verification",async ({browser,page}) => {
   const email = `applicant-${Date.now()}@example.test`;
   await page.goto("/portal/register");

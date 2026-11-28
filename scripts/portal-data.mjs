@@ -19,7 +19,7 @@ const hash = (password) => {
   const salt = randomBytes(16).toString("hex");
   return salt+":"+scryptSync(password,salt,32).toString("hex");
 };
-const roles = ["vendor","admin","operator","reviewer","approver"];
+const roles = ["vendor","admin","operator","reviewer","approver","superadmin"];
 const test = command === "fixtures";
 const register = command === "register" ? csv(await input()) : test ? csv(await readFile("fixtures/development/members.csv","utf8")) : [];
 const staff = command === "staff" ? csv(await input()) : test ? csv(await readFile("fixtures/development/staff.csv","utf8")) : [];
@@ -60,6 +60,9 @@ try {
     const assignments = person.roles?.split("|") || [];
     const office = person.office?.trim().toLowerCase() || null;
     const password = test ? "TestStaff!12345" : person.temporary_password;
+    if (assignments.includes("superadmin") && (assignments.length!==1 || office)) {
+      throw new Error("Super Admin must be the only role and cannot hold a signing office.");
+    }
     if ((staffUsername && !/^[A-Za-z0-9][A-Za-z0-9._-]{7,63}$/.test(staffUsername)) || !person.name || !email || email.length>180 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !assignments.length ||
       assignments.some(role=>!roles.includes(role)) || ![null,"secretary","president"].includes(office) ||
       (phone && !/^\+?[0-9][0-9 ()-]{5,24}$/.test(phone)) || !password || password.length<8 || password.length>128) throw new Error("Check the staff roster fields.");

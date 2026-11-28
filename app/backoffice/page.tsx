@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { LockKeyhole } from "lucide-react";
-import { currentAccount } from "../../lib/auth";
+import { accountHome, currentAccount } from "../../lib/auth";
 import { T } from "../ui/common";
 import { ActionForm } from "../ui/forms";
 import { PublicFrame } from "../ui/public";
@@ -11,7 +11,7 @@ export const metadata = { title:"Back Office sign-in", robots:{ index:false,foll
 export default async function BackOfficeEntry() {
   const account = await currentAccount();
   if (account?.kind === "staff" && account.roles.length > 0) {
-    redirect(account.must_change ? "/portal/password" : "/portal/office");
+    redirect(accountHome(account));
   }
   return <PublicFrame>
     <div className="site-width auth-layout">

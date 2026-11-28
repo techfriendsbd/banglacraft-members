@@ -1,3 +1,4 @@
+import { saveStaffAccount } from "../../../../lib/staff";
 import { after } from "next/server";
 import { changePassword, recovery, register, requireAccount, signIn, signOut, verifyCode } from "../../../../lib/auth";
 import { appOrigin, check, InputError } from "../../../../lib/db";
@@ -36,6 +37,7 @@ export async function POST(request: Request, context: { params: Promise<{ operat
     if (operation === "code") return Response.json(await verifyCode(body,ip));
     if (operation === "password") return Response.json(await changePassword(body));
     if (operation === "sign-out") return Response.json(await signOut());
+    if (operation === "staff-accounts") return Response.json(await saveStaffAccount(await requireAccount("staff-accounts"),body));
     const account = await requireAccount();
     if (operation === "save") return Response.json(await save(account,body));
     if (operation === "submit") return Response.json(await submit(account,body));
