@@ -28,6 +28,8 @@ The app port binds to the VPS loopback interface. When DNS points `members.bangl
 
 The public site and staff sign-in are available in the default deployment. In production, put runtime settings in the VPS's private `/opt/banglacraft-members/.portal.env` file. Restart the app service after changing it.
 
+Members sign in with their four-digit ID and password. Member password recovery uses a code sent to the verified email address. Applicants verify their email with a code when signing in.
+
 | Setting | Purpose |
 | --- | --- |
 | `PORTAL_OPEN=1` | Enable member sign-in and applicant registration after activation checks. |

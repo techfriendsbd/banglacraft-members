@@ -33,15 +33,13 @@ async function staff(page:Page, identity:string, password = "TestStaff!12345") {
   await page.getByRole("button",{name:"Sign in to Back Office"}).click();
   await expect(page.getByRole("heading",{name:"Work queue"})).toBeVisible();
 }
-async function member(page:Page, id:string, email:string) {
+async function member(page:Page, id:string) {
   const cashOnly = process.env.PORTAL_CASH_INCENTIVE === "1";
   await page.goto("/portal/sign-in");
   await page.getByLabel(cashOnly ? "Member ID" : "Username or member ID",{exact:true}).fill(id);
   await page.getByLabel("Password",{exact:true}).fill("TestMember!12345");
   await page.getByRole("button",{name:"Sign in",exact:true}).click();
-  await expect(page.getByRole("heading",{name:"Enter your verification code"})).toBeVisible();
-  await page.getByLabel("Verification code").fill(await code(email));
-  await page.getByRole("button",{name:"Verify and sign in"}).click();
+  await expect(page).toHaveURL(base+"/portal/password");
   await expect(page.getByRole("heading",{name:"Change your password"})).toBeVisible();
   await page.getByLabel("Current password").fill("TestMember!12345");
   await expect(page.getByLabel("New password")).toHaveAttribute("minlength","12");
@@ -53,7 +51,8 @@ test.afterAll(() => db.end());
 
 test("Cash Incentive-only launch closes unrelated member services and applicant registration",async ({page,browser}) => {
   test.skip(process.env.PORTAL_CASH_INCENTIVE!=="1","Requires the Cash Incentive launch configuration.");
-  await member(page,"0003","clay@example.test");
+  await db.query("update accounts set email_verified=false where username='0003'");
+  await member(page,"0003");
   await expect(page.getByRole("link",{name:"View Cash Incentive cart"})).toBeVisible();
   await expect(page.getByRole("link",{name:"Update profile or authorized signature"})).toBeVisible();
   await expect(page.getByRole("link",{name:"Renew membership"})).toHaveCount(0);
@@ -70,21 +69,9 @@ test("Cash Incentive-only launch closes unrelated member services and applicant 
   await applicant.close();
 });
 
-test("manual test portal shows the OTP and advances renewal only after payment confirmation",async ({page}) => {
+test("manual test portal supports password-only member sign-in, recovery, and renewal payment confirmation",async ({page}) => {
   test.skip(process.env.PORTAL_MANUAL_TEST!=="1","Requires the isolated manual test portal.");
-  await page.goto("/portal/sign-in");
-  await page.getByLabel("Username or member ID").fill("0002");
-  await page.getByLabel("Password",{exact:true}).fill("TestMember!12345");
-  await page.getByRole("button",{name:"Sign in",exact:true}).click();
-  const otp = page.getByRole("dialog",{name:"Your test verification code"});
-  await expect(otp).toBeVisible();
-  const verification = (await otp.innerText()).match(/\b\d{6}\b/)![0];
-  await otp.getByRole("button",{name:"Continue"}).click();
-  await page.getByLabel("Verification code",{exact:true}).fill(verification);
-  await page.getByRole("button",{name:"Verify and sign in"}).click();
-  await page.getByLabel("Current password").fill("TestMember!12345");
-  await page.getByLabel("New password").fill("UpdatedMember!12345");
-  await page.getByRole("button",{name:"Change your password"}).click();
+  await member(page,"0002");
   await page.getByRole("link",{name:"Renew membership"}).click();
   await page.getByRole("button",{name:"Continue to payment"}).click();
   await expect(page.getByRole("heading",{name:"Payment due"})).toBeVisible();
@@ -102,8 +89,23 @@ test("manual test portal shows the OTP and advances renewal only after payment c
   await expect(page.getByRole("link",{name:"Download Membership Certificate"})).toBeVisible({timeout:15000});
   const {rows:[payment]} = await db.query("select channel,stage,amount,gateway_id from payments where request_id=$1",[requestId]);
   expect(payment).toEqual({channel:"test",stage:"credited",amount:5000,gateway_id:null});
-  const {rows:[mail]} = await db.query("select count(*)::int as total from dev_mail where recipient='cane@example.test' and subject='Banglacraft verification code'");
-  expect(mail.total).toBe(0);
+  const {rows:[challenges]} = await db.query(`select count(*)::int as total from challenges c
+    join accounts a on a.id=c.account_id where a.username='0002'`);
+  expect(challenges.total).toBe(0);
+
+  await page.getByRole("button",{name:"Sign out",exact:true}).click();
+  await expect(page).toHaveURL(base+"/");
+  await page.goto("/portal/recover");
+  await page.getByLabel("Username or member ID").fill("0002");
+  await page.getByRole("button",{name:"Send verification code"}).click();
+  const otp = page.getByRole("dialog",{name:"Your test verification code"});
+  await expect(otp).toBeVisible();
+  const verification = (await otp.innerText()).match(/\b\d{6}\b/)![0];
+  await otp.getByRole("button",{name:"Continue"}).click();
+  await page.getByLabel("Verification code",{exact:true}).fill(verification);
+  await page.getByLabel("New password").fill("RecoveredMember!12345");
+  await page.getByRole("button",{name:"Reset password and sign in"}).click();
+  await expect(page.getByRole("heading",{name:"Member overview"})).toBeVisible();
 });
 
 test("landing page, services, localization, dark mode and mobile navigation",async ({page}) => {
@@ -292,7 +294,7 @@ test("applicant submits membership, three cash stages, staff approvals, credenti
 });
 
 test("Cash Incentive keeps applications private and credits two approved charges in one checkout",async ({browser,page}) => {
-  await member(page,"0001","loom@example.test");
+  await member(page,"0001");
   const operator = await browser.newPage({ baseURL:base });
   await staff(operator,"STAFF001");
   const profileImage = await operator.request.post(base+"/api/portal/member-signature",{headers:{origin:base},multipart:{

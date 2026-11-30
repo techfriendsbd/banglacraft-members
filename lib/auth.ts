@@ -124,7 +124,7 @@ export async function signIn(body: Record<string, unknown>, address: string, sta
     staffOnly ? "The email address or username and password did not match." : "The username or password is incorrect.", 401);
   if (staffOnly) return startSession(account);
   check(portalAccountAllowed(account), "Sign-in for this account is currently unavailable.", 403);
-  check(account.kind === "applicant" || account.email_verified, "Contact Banglacraft to verify your registered email.", 403);
+  if (account.kind === "member") return startSession(account);
   await challenge(account, "login");
   return { path: "/portal/code" };
 }
@@ -162,6 +162,7 @@ export async function verifyCode(body: Record<string, unknown>, address: string)
     if (!attempt || attempt.proof !== digest(raw+code)) return undefined;
     const { rows: [account] } = await client.query<Account>(`select ${columns} from accounts a where id=$1 and enabled for update`, [attempt.account_id]);
     if (!account || !portalAccountAllowed(account)) return undefined;
+    if (account.kind === "member" && attempt.kind !== "recovery") return undefined;
     if (attempt.kind === "recovery") {
       const password = newPassword(body.password);
       await client.query("update accounts set password=$2,must_change=false where id=$1", [account.id,hashPassword(password)]);

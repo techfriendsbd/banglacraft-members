@@ -36,7 +36,7 @@ function AuthPage({ screen,reset,passwordMinimum,testCode }: {screen:string;rese
   const label = screen==="code" ? reset ? "Reset password and sign in" : "Verify and sign in" : screen==="recover" ? "Send verification code" : titles[screen];
   return <PublicFrame><div className="site-width auth-layout"><div className="auth-copy">
     <p className="eyebrow"><LockKeyhole size={18}/> <T en="Secure access" bn="নিরাপদ প্রবেশ"/></p><h1>{titles[screen]}</h1>
-    <p>{isSignIn ? mode==="cash-incentive" ? "Use your four-digit member ID to access Cash Incentive." : "Use your four-digit member ID or applicant email address." :
+    <p>{isSignIn ? mode==="cash-incentive" ? "Use your four-digit member ID and password to access Cash Incentive." : "Use your four-digit member ID or applicant email address and your password." :
       screen==="code" ? manualTesting() ? "Use the six-digit test code shown in this browser." : "If the account is eligible, the portal sends a six-digit code to its registered email." :
       screen==="password" ? `Use at least ${passwordMinimum} characters for your new password.` : screen==="recover" ? mode==="cash-incentive" ? "Enter your member ID." : "Enter your member ID or applicant email." : "Verify your email before starting your membership application."}</p>
     <p className="muted">Need help? <a className="text-link" href="mailto:info@banglacraft.org">Contact the Secretariat</a>.</p>
