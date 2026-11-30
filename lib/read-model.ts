@@ -53,7 +53,8 @@ export async function officeQueue(account: Account, mode: string, page: number) 
 }
 export async function requestDetails(account: Account, value: string) {
   const id = idString(value);
-  const [row] = await query<PortalRequest>("select * from requests where id=$1",[id]);
+  const [row] = await query<PortalRequest>(`select r.*, exists(select 1 from accounts a where a.id=r.account_id and a.kind='guest') as guest_application
+    from requests r where r.id=$1`,[id]);
   check(row && mayRead(account,row),"Request not found.",404);
   if (restricted(account,row.kind)) {
     check(hasRole(account,"approver") && ["approver","payment","issuing","issued","declined"].includes(row.state),"Request not found.",404);

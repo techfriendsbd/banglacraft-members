@@ -59,7 +59,7 @@ Ordinary and Associate companies can apply online. Collect company, business, an
 6. Limited-company document called Article of Memorandum in the checklist.
 7. Company bank statements covering one year.
 
-The digital equivalents of the paper application and two printed photo copies still need confirmation. Applicant email verification and draft saving are implemented. Applicants can reopen requests when staff ask for corrections. Email delivery requires the configured production sender.
+The digital equivalents of the paper application and two printed photo copies still need confirmation. The public form at `/portal/application` accepts applications and supports reopening drafts, submissions, and corrections in the same browser. At final approval, staff confirm the public applicant's email address for credential delivery. Email delivery requires the configured production sender.
 
 - Online application fee is Tk 0. Lifetime admission is Tk 15,000 and first-year dues are Tk 5,000. Total joining payment is **Tk 20,000** for either category.
 - After the applicant submits the form and uploads, show **Awaiting Payment**. Verified full payment triggers the **New Member Application** notification to all five back-office roles and puts the application into **Operator → Reviewer → Approver**.

@@ -177,7 +177,7 @@ export const staffingRoles = ["vendor","admin","operator","reviewer","approver"]
 export type Role = (typeof staffingRoles)[number] | "superadmin";
 export type Account = {
   id: string; username: string; name: string; email: string | null; email_verified: boolean;
-  kind: "member" | "applicant" | "staff"; roles: Role[]; office: string | null;
+  kind: "member" | "applicant" | "staff" | "guest"; roles: Role[]; office: string | null;
   company_id: string | null; must_change: boolean; enabled: boolean;
 };
 export type PortalRequest = {
@@ -185,6 +185,7 @@ export type PortalRequest = {
   data: Record<string, string | boolean | Record<string, string>[]>; summary: Record<string, string | number>;
   signature: string | null; amount: number; year: number; created_at: Date; updated_at: Date;
   submitted_at?: Date | null; submitted_data?: PortalRequest["data"] | null;
+  guest_application?: boolean;
 };
 export const hasRole = (account: Account, ...roles: Role[]) => account.kind === "staff" && roles.some(role => account.roles.includes(role));
 export const isSuperAdmin = (account: Account) => hasRole(account,"superadmin");
@@ -217,12 +218,13 @@ export function portalMode() {
 }
 export function portalAccountAllowed(account: Account) {
   if (account.kind === "staff") return account.roles.length > 0;
+  if (account.kind === "guest") return false;
   const mode = portalMode();
   return account.kind === "applicant" ? mode === "full" : mode !== "closed";
 }
 export function requestOpen(kind: string) {
   const mode = portalMode();
-  return mode === "full" || (mode === "cash-incentive" && (kind === "cash-incentive" || kind === "profile"));
+  return kind === "membership" || mode === "full" || (mode === "cash-incentive" && (kind === "cash-incentive" || kind === "profile"));
 }
 export const manualTesting = () => process.env.PORTAL_TEST === "1" && process.env.PORTAL_MANUAL_TEST === "1" &&
   /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(appOrigin());

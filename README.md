@@ -28,7 +28,7 @@ The app port binds to the VPS loopback interface. When DNS points `members.bangl
 
 The public site and staff sign-in are available in the default deployment. In production, put runtime settings in the VPS's private `/opt/banglacraft-members/.portal.env` file. Restart the app service after changing it.
 
-Members sign in with their four-digit ID and password. Member password recovery uses a code sent to the verified email address. Applicants verify their email with a code when signing in.
+Members sign in with their four-digit ID and password. Member password recovery uses a code sent to the verified email address. Visitors can submit a membership application from **Become a member** and reopen it in the same browser. Before approving a public application, Back Office staff confirm the applicant's email for credential delivery.
 
 | Setting | Purpose |
 | --- | --- |
@@ -89,7 +89,7 @@ Open [member sign-in](http://127.0.0.1:3215/portal/sign-in) or [Back Office sign
 | Vendor | `VENDOR0001` | `TestStaff!12345` |
 | Super Admin | `superadm` | `TestStaff!12345` |
 
-For a new membership, use [applicant registration](http://127.0.0.1:3215/portal/register) and an address ending in `@example.test`. The verification page opens a popup with the current OTP. After staff approve a new membership, the Secretary can find the assigned member ID and temporary password under **Test email inbox**. Use sample documents and data. Certificates issued in this environment carry a synthetic test watermark.
+For a new membership, use the [public application form](http://127.0.0.1:3215/portal/application) and an address ending in `@example.test`. After staff confirm the address and approve the application, the Secretary can find the assigned member ID and temporary password under **Test email inbox**. Use sample documents and data. Certificates issued in this environment carry a synthetic test watermark.
 
 Choose **Pay with test confirmation** and accept the popup to exercise payment and certificate release. Confirmations appear in collections as `test`. Office cash still has its own three-stage workflow. To use SSLCommerz testbox instead, set `SSL_MODE=sandbox`, `SSL_TEST_STORE`, and `SSL_TEST_PASSWORD` in the local environment and recreate the app container. Testbox IPNs require a callback address the gateway can reach.
 

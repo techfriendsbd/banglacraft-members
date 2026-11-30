@@ -16,33 +16,38 @@ export function dateLabel(value: string | Date) {
 export function RecordView({ details, account }: {details:Awaited<ReturnType<typeof requestDetails>>;account:Account}) {
   const { row,assets,timeline,payments,certificate,limited } = details;
   const staff = account.kind==="staff";
+  const publicApplication = account.kind==="guest";
+  const requestPath = publicApplication ? "/portal/application" : "/portal/request";
   const cashIncentive = row.kind==="cash-incentive";
   const method = checkoutMethod();
   const allowed = stageFor(account,row);
   const memberEdit = !staff && requestOpen(row.kind) && ["draft","corrections"].includes(row.state);
   const recordCash = staff && hasRole(account,"operator") && !limited && row.state==="payment" &&
     !payments.some(p=>["recorded","reviewed","risk review","credited"].includes(p.stage) || (cashIncentive && p.active_online));
-  return <><Link href={staff ? "/portal/office" : "/portal/requests"} className="text-link">All {staff ? "work items" : "requests"}</Link>
+  return <><Link href={publicApplication ? "/membership" : staff ? "/portal/office" : "/portal/requests"} className="text-link">{publicApplication ? "Become a member" : staff ? "All work items" : "All requests"}</Link>
     <div className="workspace-title"><div><p className="eyebrow">{reference(row.id)}</p><h1>{titles[row.kind]}</h1></div>
       <div className="actions"><Status value={row.state}/>{cashIncentive && !staff && row.state!=="payment" &&
         <Link className="btn btn-outline" href="/portal/cart">View Cash Incentive cart</Link>}</div></div>
     {certificate && <article className="notice success"><ShieldCheck size={22}/><div><strong>Certificate ready to download</strong><p><a className="text-link" href={`/api/files/${certificate.id}?type=certificate`}><Download size={17}/>Download {certificateName(certificate.kind)}</a></p></div></article>}
     {row.state==="issuing" && <div className="notice"><AwaitIssuance/>Approval is recorded. The certificate will appear here when it is ready.
-      {(!staff || hasRole(account,"operator","approver")) && <ActionForm operation="decision" base={{id:row.id,action:"retry"}} label="Retry issuance" secondary/>}</div>}
+      {!publicApplication && (!staff || hasRole(account,"operator","approver")) && <ActionForm operation="decision" base={{id:row.id,action:"retry"}} label="Retry issuance" secondary/>}</div>}
+    {publicApplication && row.state!=="draft" && <p className="notice">Application received. Keep your reference and use this browser to check its status.</p>}
     {row.state==="payment" && <div className="panel payment-panel"><div><h2>Payment due</h2><p className="amount">৳{moneyLabel(row.amount)}</p>
       {!cashIncentive && <p className="muted">Membership year ending June {row.year}</p>}</div>
       {!staff && requestOpen(row.kind) && (cashIncentive ? <Link className="btn" href="/portal/cart">View Cash Incentive cart</Link> : method ?
-        <CheckoutForm method={method} id={row.id} amount={row.amount}/> : <p className="muted">Contact the Secretariat to pay at the Banglacraft office.</p>)}</div>}
+        <CheckoutForm method={method} id={row.id} amount={row.amount} publicApplication={publicApplication}/> : <p className="muted">Contact the Secretariat to pay at the Banglacraft office.</p>)}</div>}
     {(row.summary.fob || limited) && <section className="panel"><h2>Approval summary</h2><dl className="fee-list">
       <div><dt>Request reference</dt><dd>{reference(row.id)}</dd></div>
       <div><dt>Verified net FOB</dt><dd>{row.summary.fob ? `USD ${moneyLabel(Number(row.summary.fob))}` : "—"}</dd></div>
       <div><dt>Service charge</dt><dd>৳{moneyLabel(row.amount)}</dd></div>
       <div><dt>Review outcome</dt><dd>{row.summary.review || "Pending review"}</dd></div></dl></section>}
-    {memberEdit && <div className="notice"><Link className="btn" href={`/portal/request/${row.id}/edit`}>{row.state==="draft" ? "Continue draft" : "Make corrections"}</Link></div>}
+    {memberEdit && <div className="notice"><Link className="btn" href={`${requestPath}/${row.id}/edit`}>{row.state==="draft" ? "Continue draft" : "Make corrections"}</Link></div>}
     {allowed && <section className="panel decision-panel"><div className="section-heading"><div><h2>Review and decide</h2><p>Current stage · {row.state}</p></div>
       {!limited && row.state!=="approver" && <Link className="btn btn-outline" href={`/portal/request/${row.id}/edit`}>Edit request details</Link>}</div>
       <ActionForm operation="decision" base={{id:row.id,action:"advance"}} label={row.state==="approver" ? "Approve" : row.state==="operator" ? "Send to Reviewer" : "Send to Approver"}>
         {row.kind==="cash-incentive" && row.state==="operator" && <label className="field"><span>Verified net FOB (USD)</span><input required name="fob" inputMode="decimal" defaultValue={String(row.summary.fob || row.data.fob || "")}/></label>}
+        {row.guest_application && row.state==="approver" && <label className="check-field"><input name="confirmEmail" type="checkbox" required/>
+          I confirmed the registered email address with the applicant.</label>}
         {row.kind==="letter" && row.state!=="approver" && <>
           <label className="field"><span>Reference number</span><input name="reference" required defaultValue={String(row.summary.reference || "")}/></label>
           <label className="field"><span>English letter draft</span><textarea rows={6} name="prose" maxLength={6000} defaultValue={String(row.summary.prose || "")} key={String(row.summary.prose || "")} required/></label></>}
@@ -83,7 +88,7 @@ export function RecordView({ details, account }: {details:Awaited<ReturnType<typ
               </ul></div>;
             })}
           </> : <ul className="file-list">
-            {assets.map(asset=><li key={asset.id}><FileText size={17}/><a href={`/api/files/${asset.id}`}>{asset.name}</a><small>{documents[row.kind]?.find(doc=>doc.key===asset.category)?.label}</small></li>)}
+            {assets.map(asset=><li key={asset.id}><FileText size={17}/><a href={`/api/files/${asset.id}${publicApplication ? "?application=1" : ""}`}>{asset.name}</a><small>{documents[row.kind]?.find(doc=>doc.key===asset.category)?.label}</small></li>)}
           </ul>}
         </>}
       </section>

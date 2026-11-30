@@ -450,3 +450,65 @@ async function verifyCashIncentiveCheckout(page:Page,first:string,second:string,
     }
   }
 }
+
+test("a public visitor can submit a membership application without an account", async ({page,browser}) => {
+  await page.goto("/membership");
+  await page.getByRole("link",{name:"Start application"}).click();
+  await expect(page.getByRole("heading",{name:"Membership application"})).toBeVisible();
+  const email = `public-applicant-${Date.now()}@example.test`;
+  const fields = {"Registered company name":"Synthetic Craft Workshop","Registered address":"Dhaka, Bangladesh",
+    "Business activities":"Handmade crafts","TIN":"003456","Trade licence number":"TRADE-456",
+    "Full name":"Synthetic Public Applicant","Designation":"Director","Email address":email,"Phone number":"01700000000"};
+  for (const [label,value] of Object.entries(fields)) await page.getByLabel(label,{exact:true}).fill(value);
+  await page.getByLabel("Membership category").selectOption("Associate");
+  for (const category of ["application","nid","photo","trade","tin","bank"]) {
+    await page.locator(`input[name="file-${category}"]`).setInputFiles({name:`${category}.pdf`,mimeType:"application/pdf",buffer:fakePdf});
+  }
+  await page.getByRole("button",{name:"Save draft"}).click();
+  await expect(page).toHaveURL(/\/portal\/application\/[a-f0-9-]+\/edit$/);
+  const id = page.url().split("/").at(-2)!;
+  const receipt = `/portal/application/${id}`;
+  await page.goto("/portal/application");
+  await expect(page).toHaveURL(base+receipt+"/edit");
+  await expect(page.getByLabel("Registered company name")).toHaveValue("Synthetic Craft Workshop");
+  const file = (await page.getByRole("link",{name:"nid.pdf"}).getAttribute("href"))!;
+  expect((await page.request.get(file)).status()).toBe(200);
+  await page.getByRole("button",{name:"Submit application"}).click();
+  await expect(page).toHaveURL(base+receipt);
+  await expect(page.getByText("Application received.",{exact:false})).toBeVisible();
+  await expect(page.getByText("৳20,000",{exact:true})).toBeVisible();
+  expect((await page.context().cookies()).some(cookie=>cookie.name==="bc_session"||cookie.name==="bc_challenge")).toBe(false);
+
+  const other = await browser.newPage({baseURL:base});
+  expect((await other.request.get(file)).status()).toBe(401);
+  expect((await other.request.get(receipt)).status()).toBe(404);
+  await api(other.request,"application-submit",{id},401);
+  await api(other.request,"application-save",{data:{company:"Separate Synthetic Draft"}});
+  expect((await other.request.get(file)).status()).toBe(404);
+  expect((await other.request.get(receipt)).status()).toBe(404);
+  await api(other.request,"application-submit",{id},403);
+  await other.close();
+
+  const office = await browser.newPage({baseURL:base});
+  await staff(office,"STAFF002");
+  await office.goto(`/portal/request/${id}`);
+  await expect(office.getByRole("heading",{name:"Record office cash"})).toBeVisible();
+  const {rows:[stored]} = await db.query(`select a.kind,a.email,a.email_verified,r.state from requests r join accounts a on a.id=r.account_id where r.id=$1`,[id]);
+  expect(stored).toEqual({kind:"guest",email,email_verified:false,state:"payment"});
+  if (process.env.PORTAL_TEST === "1") {
+    await api(office.request,"cash",{id,action:"record",reference:`PUBLIC-${id}`,amount:20000,date:new Date().toISOString().slice(0,10)});
+    const {rows:[payment]} = await db.query("select id from payments where request_id=$1",[id]);
+    await api(office.request,"cash",{id,payment:payment.id,action:"review"});
+    await api(office.request,"cash",{id,payment:payment.id,action:"confirm"});
+    await api(office.request,"decision",{id,action:"advance"});
+    await api(office.request,"decision",{id,action:"advance"});
+    await api(office.request,"decision",{id,action:"advance"},400);
+    await office.reload();
+    await office.getByRole("checkbox",{name:"I confirmed the registered email address with the applicant."}).check();
+    await office.getByRole("button",{name:"Approve",exact:true}).click();
+    await expect.poll(async() => (await db.query("select state from requests where id=$1",[id])).rows[0].state,{timeout:15000}).toBe("issued");
+    await expect.poll(async() => (await db.query("select count(*)::int as total from dev_mail where recipient=$1",[email])).rows[0].total).toBe(1);
+    expect((await page.request.get(file)).status()).toBe(401);
+  }
+  await office.close();
+});

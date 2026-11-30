@@ -93,12 +93,19 @@ export async function save(account: Account, body: Record<string, unknown>) {
   const kind = String(body.kind);
   check(Object.hasOwn(forms,kind), "Choose a service.", 404);
   check(requestOpen(kind),"This service is currently unavailable.",403);
-  check((kind === "membership" && account.kind === "applicant" && account.email_verified) ||
+  check((kind === "membership" && (account.kind === "guest" || (account.kind === "applicant" && account.email_verified))) ||
     (account.kind === "member" && kind !== "membership"), "This service is unavailable for this account.", 403);
   const data = clean(kind,body.data,false);
   return transaction(async client => {
-    if (body.id) {
-      const row = await lookup(client,body.id);
+    let id = body.id;
+    if (!id && account.kind === "guest") {
+      await client.query("select pg_advisory_xact_lock(hashtextextended($1,0))",[account.id]);
+      const {rows:[existing]} = await client.query("select id,state from requests where account_id=$1 and kind='membership' and state<>'declined' order by created_at desc limit 1",[account.id]);
+      check(!existing || existing.state === "draft","Open your existing application to continue.",409);
+      id = existing?.id;
+    }
+    if (id) {
+      const row = await lookup(client,id);
       check(row.kind === kind && mayRead(account,row) && ["draft","corrections"].includes(row.state), "This request cannot be edited.", 403);
       await client.query("update requests set data=$2,updated_at=now() where id=$1", [row.id,data]);
       await audit(client,row,account,account.kind,"Draft updated");
@@ -162,10 +169,13 @@ export async function submit(account: Account, body: Record<string, unknown>) {
     }
     if (row.kind === "enquiry") check(process.env.ENQUIRY_TO || process.env.PORTAL_TEST === "1", "The office inbox is currently unavailable.", 503);
     if (row.kind === "membership") {
-      check(account.kind === "applicant" && account.email_verified && get(data,"email").toLowerCase() === account.email, "Use your verified account email in the application.");
+      const email = get(data,"email").toLowerCase();
+      check(account.kind === "guest" || (account.kind === "applicant" && account.email_verified && email === account.email), "Use your verified account email in the application.");
       await client.query("select id from accounts where id=$1 for update", [account.id]);
       const { rows } = await client.query("select id from requests where account_id=$1 and kind='membership' and id<>$2 and state not in ('draft','declined')", [account.id,row.id]);
       check(!rows.length,"An application is already in progress.",409);
+      if (account.kind === "guest") await client.query("update accounts set name=$2,email=$3,email_verified=false where id=$1",
+        [account.id,get(data,"representative"),email]);
     }
     const year = row.kind === "membership" || row.kind === "renewal" ? fiscalYear() : row.year;
     const amount = row.kind === "membership" ? 20000 : row.kind === "renewal" ? 5000 : 0;
@@ -185,7 +195,7 @@ export async function submit(account: Account, body: Record<string, unknown>) {
     await mail(process.env.ENQUIRY_TO || "office@example.test", `Banglacraft enquiry ${reference(row.id)}`,
       `${get(row.data,"name")} wrote regarding ${get(row.data,"subject")}:\n\n${get(row.data,"message")}`,get(row.data,"email")).catch(console.error);
   }
-  return { path: `/portal/request/${row.id}` };
+  return { path: account.kind === "guest" ? `/portal/application/${row.id}` : `/portal/request/${row.id}` };
 }
 
 export async function updateRequest(account: Account, body: Record<string, unknown>) {
@@ -279,6 +289,14 @@ export async function updateRequest(account: Account, body: Record<string, unkno
     }
     if (row.kind === "membership" && row.state === "approver") {
       check(mailConfigured(),"Configure credential delivery before approving a new member.",503);
+      const {rows:[applicant]} = await client.query<{kind:Account["kind"]}>("select kind from accounts where id=$1 for update",[row.account_id]);
+      if (applicant.kind === "guest") {
+        check(body.confirmEmail === true || body.confirmEmail === "on","Confirm the registered email with the applicant before approving.");
+        const email = get(row.data,"email").toLowerCase();
+        check(validEmail(email),"Enter a valid email address for the applicant.");
+        await client.query("update accounts set name=$2,email=$3,email_verified=true where id=$1",[row.account_id,get(row.data,"representative"),email]);
+        await audit(client,row,account,role,"Applicant email confirmed");
+      }
     }
     await client.query("update requests set amount=$2,summary=$3 where id=$1",[row.id,amount,summary]);
     await transition(client,row,state,account,role,state === "payment" ? "Approved, payment requested" : row.state === "approver" ? "Approved" : "Forwarded",

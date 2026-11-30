@@ -28,6 +28,7 @@ async function selectCheckout(client: PoolClient, account: Account, body: Record
   check(cart ? account.kind === "member" && account.company_id : account.kind !== "staff","Payment is unavailable for this account.",403);
   const { rows } = await client.query<PortalRequest>("select * from requests where id=any($1::uuid[]) order by id for update",[ids]);
   check(rows.length === ids.length && rows.every(row => requestOpen(row.kind) && mayRead(account,row) &&
+    (account.kind !== "guest" || row.kind === "membership") &&
     (cart ? row.kind === "cash-incentive" && row.company_id === account.company_id : row.kind !== "cash-incentive")),
   "Payment is unavailable for this selection.",403);
   check(rows.every(row => row.state === "payment" && row.amount >= (test ? 1 : 10)),"Only approved applications with an outstanding charge can be paid.",409);
@@ -124,7 +125,7 @@ export async function confirmTestPayment(account: Account, body: Record<string, 
     const rows = selection.rows.map(row => ({ ...row,allocated:row.amount }));
     check(await payable(client,payment,rows),"This payment is already settled or under review.",409);
     const issuingIds = await credit(client,payment,rows,account);
-    const path = selection.cart ? `/portal/cart/payment/${payment.id}` : `/portal/request/${rows[0].id}`;
+    const path = selection.cart ? `/portal/cart/payment/${payment.id}` : `/portal/${account.kind === "guest" ? "application" : "request"}/${rows[0].id}`;
     return { path,issuingIds };
   });
 }
@@ -144,9 +145,12 @@ export async function gatewayNotification(event: string, form: FormData) {
   const tran = String(form.get("tran_id") || "");
   const validationId = String(form.get("val_id") || "");
   if (!/^BC[a-f0-9]{26}$/.test(tran)) return { path:"/portal/payment/status",issuingIds:[] };
-  const [attempt] = await query<Payment>("select * from payments where gateway_id=$1",[tran]);
+  const [attempt] = await query<Payment & {guest_application:boolean}>(`select p.*,exists (
+    select 1 from requests r join accounts a on a.id=r.account_id where r.id=p.request_id and a.kind='guest'
+  ) as guest_application from payments p where gateway_id=$1`,[tran]);
   if (!attempt) return { path:"/portal/payment/status",issuingIds:[] };
-  const path = attempt.checkout_company_id ? `/portal/cart/payment/${attempt.id}` : `/portal/payment/${attempt.request_id}`;
+  const path = attempt.checkout_company_id ? `/portal/cart/payment/${attempt.id}` :
+    `/portal/${attempt.guest_application ? "application" : "payment"}/${attempt.request_id}`;
   if (config && (event === "failure" || event === "cancel")) await checkFailedCheckout(config,attempt,tran);
   if (!config || !["success","ipn"].includes(event) || !/^[A-Za-z0-9_-]{5,100}$/.test(validationId)) {
     return { path,issuingIds:[] };

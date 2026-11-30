@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { Bell, Building2, ClipboardList, Download, FileCheck2, HandCoins, Layers3, LockKeyhole, Search, ShieldCheck, UsersRound } from "lucide-react";
-import { accountHome, currentAccount, manualVerificationCode, minimumPasswordLength } from "../../../lib/auth";
+import { accountHome, currentAccount, currentGuestAccount, manualVerificationCode, minimumPasswordLength } from "../../../lib/auth";
 import { certificateName } from "../../../lib/certificates";
 import { fiscalYear, forms, moneyLabel, titles } from "../../../lib/catalog";
 import { hasRole, InputError, isSuperAdmin, isoDate, manualTesting, portalAccountAllowed, portalMode, query, reference, requestOpen, type Account, type PortalRequest } from "../../../lib/db";
@@ -41,7 +41,7 @@ function AuthPage({ screen,reset,passwordMinimum,testCode }: {screen:string;rese
       screen==="password" ? `Use at least ${passwordMinimum} characters for your new password.` : screen==="recover" ? mode==="cash-incentive" ? "Enter your member ID." : "Enter your member ID or applicant email." : "Verify your email before starting your membership application."}</p>
     <p className="muted">Need help? <a className="text-link" href="mailto:info@banglacraft.org">Contact the Secretariat</a>.</p>
   </div><div className="panel auth-panel">
-    {mode==="closed" && isSignIn && <p className="notice">Member and applicant access will open when the portal launches.</p>}
+    {mode==="closed" && isSignIn && <p className="notice">Member sign-in will open when the portal launches.</p>}
     {unavailable ? <div className="notice">This service is currently unavailable.</div> :
       <ActionForm operation={screen} label={label}>
         {["sign-in","recover"].includes(screen) && <Input name="username" label={identity} autoComplete="username"/>}
@@ -53,7 +53,8 @@ function AuthPage({ screen,reset,passwordMinimum,testCode }: {screen:string;rese
           <NewPasswordInput label={screen==="register" ? "Password" : "New password"} minimum={passwordMinimum}/>}
       </ActionForm>}
     {testCode && <TestVerificationCode code={testCode}/>}
-    {isSignIn && mode!=="closed" && <div className="form-links"><Link href="/portal/recover">Forgot password?</Link>{mode==="full" && <Link href="/portal/register">New applicant?</Link>}</div>}
+    {isSignIn && <div className="form-links">{mode!=="closed" && <Link href="/portal/recover">Forgot password?</Link>}<Link href="/portal/application">Apply for membership</Link></div>}
+    {screen==="register" && unavailable && <Link className="text-link" href="/portal/application">Apply for membership</Link>}
     {isSignIn && <Link className="text-link" href="/backoffice"><T en="Staff and vendor sign-in" bn="কর্মী ও ভেন্ডর প্রবেশ"/></Link>}
     {!isSignIn && screen!=="password" && <Link className="text-link" href="/portal/sign-in">Back to sign in</Link>}
   </div></div></PublicFrame>;
@@ -228,6 +229,30 @@ async function TestInbox() {
       <p className="pre-line">{message.body}</p>
     </details>) : <Empty text="No test emails yet."/>}</section></>;
 }
+async function PublicApplication(path:string[]) {
+  const [,id,action] = path;
+  const account = await currentGuestAccount();
+  if (path.length>3 || (action && action!=="edit")) notFound();
+  if (!id) {
+    const [existing] = account ? await query<{id:string;state:string}>(`select id,state from requests
+      where account_id=$1 and kind='membership' and state<>'declined' order by created_at desc limit 1`,[account.id]) : [];
+    if (existing) redirect(`/portal/application/${existing.id}${existing.state==="draft" ? "/edit" : ""}`);
+    return <PublicFrame><div className="site-width page-body">
+      <Link className="text-link" href="/membership">Become a member</Link>
+      <Heading title="Membership application" sub="Complete the form and upload the supporting documents. You can save your draft and return on this browser."/>
+      <RequestForm kind="membership" initial={{}} publicApplication/>
+    </div></PublicFrame>;
+  }
+  if (!account) notFound();
+  const details = await requestDetails(account,id);
+  const {row,assets} = details;
+  if (row.kind!=="membership" || (action==="edit" && !["draft","corrections"].includes(row.state))) notFound();
+  return <PublicFrame><div className="site-width page-body">{action==="edit" ? <>
+    <Link className="text-link" href={`/portal/application/${row.id}`}>Back to application</Link>
+    <Heading title="Membership application" sub={reference(row.id)}/>
+    <RequestForm kind="membership" id={row.id} initial={row.data} assets={assets as {id:string;name:string;category:string}[]} correction={row.state==="corrections"} publicApplication/>
+  </> : <RecordView details={details} account={account}/>}</div></PublicFrame>;
+}
 async function getContent(account:Account,path:string[],search:SearchParams) {
   const [screen,id,action] = path;
   const staff = account.kind==="staff";
@@ -300,6 +325,10 @@ export default async function Portal({ params,searchParams }: {params:Promise<{p
   const [{ path = [] },search,session] = await Promise.all([params,searchParams,currentAccount()]);
   const account = session && portalAccountAllowed(session) ? session : undefined;
   const [screen] = path;
+  if (screen==="application") {
+    try { return await PublicApplication(path); }
+    catch(error) { if (error instanceof InputError && [403,404].includes(error.status)) notFound(); throw error; }
+  }
   if (!screen) redirect(account ? accountHome(account) : "/portal/sign-in");
   if (["sign-in","register","recover","code","password"].includes(screen)) {
     if (screen==="password" && !account) redirect("/portal/sign-in");

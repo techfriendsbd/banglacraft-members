@@ -1,6 +1,6 @@
 import { saveStaffAccount } from "../../../../lib/staff";
 import { after } from "next/server";
-import { changePassword, recovery, register, requireAccount, signIn, signOut, verifyCode } from "../../../../lib/auth";
+import { changePassword, currentGuestAccount, recovery, register, requireAccount, requireGuestAccount, signIn, signOut, startGuestApplication, verifyCode } from "../../../../lib/auth";
 import { appOrigin, check, InputError } from "../../../../lib/db";
 import { cashAction, confirmTestPayment, startPayment } from "../../../../lib/payments";
 import { issueRequests } from "../../../../lib/certificates";
@@ -12,11 +12,12 @@ export async function POST(request: Request, context: { params: Promise<{ operat
     const { operation } = await context.params;
     check(request.headers.get("origin") === appOrigin(), "This form must be submitted from the portal.",403);
     const ip = request.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() || "local";
-    const maxBytes = ["upload","historical","member-signature"].includes(operation) ? uploadLimit+256*1024 : 160000;
+    const uploading = operation === "upload" || operation === "application-upload";
+    const maxBytes = uploading || ["historical","member-signature"].includes(operation) ? uploadLimit+256*1024 : 160000;
     const length = Number(request.headers.get("content-length"));
     check(length > 0 && length <= maxBytes,"This submission exceeds the allowed size.",413);
-    if (operation === "upload") {
-      const account = await requireAccount();
+    if (uploading) {
+      const account = await (operation === "application-upload" ? requireGuestAccount() : requireAccount());
       const form = await request.formData();
       const file = form.get("file");
       check(file instanceof File,"Choose a file to upload.");
@@ -38,11 +39,16 @@ export async function POST(request: Request, context: { params: Promise<{ operat
     if (operation === "password") return Response.json(await changePassword(body));
     if (operation === "sign-out") return Response.json(await signOut(body.backOffice===true));
     if (operation === "staff-accounts") return Response.json(await saveStaffAccount(await requireAccount("staff-accounts"),body));
-    const account = await requireAccount();
+    if (operation === "application-save") {
+      const guest = await (body.id ? requireGuestAccount() : currentGuestAccount());
+      return Response.json(await save(guest || await startGuestApplication(ip),{ ...body,kind:"membership" }));
+    }
+    const guestOperation = ["application-submit","application-checkout","application-test-checkout"].includes(operation);
+    const account = await (guestOperation ? requireGuestAccount() : requireAccount());
     if (operation === "save") return Response.json(await save(account,body));
-    if (operation === "submit") return Response.json(await submit(account,body));
-    if (operation === "checkout") return Response.json(await startPayment(account,body));
-    if (operation === "test-checkout") {
+    if (operation === "submit" || operation === "application-submit") return Response.json(await submit(account,body));
+    if (operation === "checkout" || operation === "application-checkout") return Response.json(await startPayment(account,body));
+    if (operation === "test-checkout" || operation === "application-test-checkout") {
       const { path,issuingIds } = await confirmTestPayment(account,body);
       if (issuingIds.length) after(() => issueRequests(issuingIds));
       return Response.json({ path });

@@ -1,4 +1,4 @@
-import { requireAccount } from "../../../../lib/auth";
+import { requireAccount, requireGuestAccount } from "../../../../lib/auth";
 import { cashPreview, certificateName } from "../../../../lib/certificates";
 import { check, idString, InputError, mayRead, query, restricted, type PortalRequest } from "../../../../lib/db";
 
@@ -10,9 +10,12 @@ function file(bytes: Buffer, type: string, name: string) {
 }
 export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
   try {
-    const account = await requireAccount();
+    const search = new URL(request.url).searchParams;
+    const guest = search.get("application") === "1";
+    const account = await (guest ? requireGuestAccount() : requireAccount());
     const id = idString((await context.params).id);
-    const kind = new URL(request.url).searchParams.get("type");
+    const kind = search.get("type");
+    check(!guest || !kind,"Document not found.",404);
     if (kind === "preview") {
       const [row] = await query<PortalRequest>("select * from requests where id=$1",[id]);
       check(row && row.kind === "cash-incentive" && row.signature && mayRead(account,row) && !restricted(account,row.kind),"Document not found.",404);
@@ -27,6 +30,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     const [asset] = await query(`select a.company_id,a.name,a.mime,a.category,r.id,r.kind,r.state,r.account_id
       from assets a left join requests r on r.id=a.request_id where a.id=$1`,[id]);
     check(asset,"Document not found.",404);
+    check(!guest || (asset.kind === "membership" && asset.account_id === account.id),"Document not found.",404);
     if (asset.id) check(mayRead(account,asset as PortalRequest) && !restricted(account,asset.kind),"Document not found.",404);
     else check(account.kind === "staff" || account.company_id !== null && account.company_id === asset.company_id,"Document not found.",404);
     const [data] = await query("select content from assets where id=$1",[id]);

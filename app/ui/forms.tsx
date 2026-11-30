@@ -73,11 +73,12 @@ export function TestVerificationCode({ code }: {code:string}) {
     <button type="button" className="text-link" onClick={()=>dialog.current?.showModal()}>Show test code</button>
   </>;
 }
-export function CheckoutForm({ method, id, amount, disabled, children }: {
-  method:Exclude<CheckoutMethod,null>; id?:string; amount:number; disabled?:boolean; children?:ReactNode;
+export function CheckoutForm({ method, id, amount, disabled, children, publicApplication = false }: {
+  method:Exclude<CheckoutMethod,null>; id?:string; amount:number; disabled?:boolean; children?:ReactNode; publicApplication?:boolean;
 }) {
   const test = method === "test";
-  return <ActionForm operation={test ? "test-checkout" : "checkout"} base={{ ...(id ? {id} : {}), ...(test ? {confirmed:true} : {}) }}
+  const operation = (publicApplication ? "application-" : "") + (test ? "test-checkout" : "checkout");
+  return <ActionForm operation={operation} base={{ ...(id ? {id} : {}), ...(test ? {confirmed:true} : {}) }}
     label={test ? "Pay with test confirmation" : "Pay with SSLCommerz"} disabled={disabled}
     confirmation={test ? `Confirm a test payment of ৳${moneyLabel(amount)}? No money will be collected.` : undefined}>
     {children}
@@ -125,8 +126,9 @@ export function VerifyForm() {
   return <form className="action-form" onSubmit={submit}><label className="field"><span><T en="Verification code or QR link" bn="যাচাই কোড বা কিউআর লিংক"/></span><input required name="code" autoComplete="off"/></label>
     <Notice error={error}/><button className="btn"><T en="Verify certificate" bn="সনদ যাচাই করুন"/></button></form>;
 }
-export function RequestForm({ kind, id, initial, assets = [], staff = false, correction = false }: {
+export function RequestForm({ kind, id, initial, assets = [], staff = false, correction = false, publicApplication = false }: {
   kind:string; id?:string; initial:PortalRequest["data"]; assets?:{id:string;name:string;category:string}[]; staff?:boolean; correction?:boolean;
+  publicApplication?:boolean;
 }) {
   const router = useRouter();
   const [files,setFiles] = useState(assets);
@@ -137,6 +139,8 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
     initial.lines.map((data,index) => ({ key:index,data })) : [{ key:0,data:{} as Record<string,string> }]);
   const lineKey = useRef(goods.length);
   const savedId = useRef(id);
+  const operationPrefix = publicApplication ? "application-" : "";
+  const requestPath = publicApplication ? "/portal/application" : "/portal/request";
   const fieldDefinitions = forms[kind].flatMap(section => section.fields);
   async function submit(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -155,7 +159,7 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
         router.refresh();
         return;
       }
-      const result = await send("save",{id:savedId.current,kind,data});
+      const result = await send(operationPrefix+"save",{id:savedId.current,kind,data});
       savedId.current = result.id;
       for (const doc of documents[kind] || []) {
         const input = form.elements.namedItem("file-"+doc.key) as HTMLInputElement;
@@ -164,7 +168,7 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
           setPending(`Uploading ${file.name}…`);
           const upload = new FormData();
           upload.append("id",result.id); upload.append("category",doc.key); upload.append("file",file);
-          const asset = await send("upload",upload);
+          const asset = await send(operationPrefix+"upload",upload);
           setFiles(current => [...current,asset]);
           // Keep files still awaiting upload if a later request fails.
           const remaining = new DataTransfer();
@@ -174,11 +178,11 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
       }
       if (mode === "submit") {
         setPending("Submitting request…");
-        const submitted = await send("submit",{id:result.id});
+        const submitted = await send(operationPrefix+"submit",{id:result.id});
         router.push(submitted.path);
         router.refresh();
       } else if (!id || !correction) {
-        router.replace(`/portal/request/${result.id}/edit`);
+        router.replace(`${requestPath}/${result.id}/edit`);
         router.refresh();
       } else setSaved("Draft saved.");
     } catch (failure) { setError(failure instanceof Error ? failure.message : "Unable to save the request."); }
@@ -196,13 +200,13 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
     {!staff && documents[kind] && <section className="panel"><div className="section-heading"><div><h2><UploadCloud size={21}/>Supporting documents</h2><p>PDF, JPEG or PNG, up to 35 MB each. Signature images must be under 5 MB.</p></div></div>
       <div className="fields">{documents[kind].map(doc => <div key={doc.key} className="upload-field"><label className="field"><span>{doc.label}{doc.optional && <small>{doc.key==="memorandum" ? "For limited companies" : "Optional"}</small>}</span>
         <input name={"file-"+doc.key} type="file" accept={doc.key==="signature" ? ".png,.jpg,.jpeg" : ".pdf,.png,.jpg,.jpeg"} multiple={doc.key!=="signature"}/></label>
-        {files.filter(asset=>asset.category===doc.key).map(asset=><a className="file-link" key={asset.id} href={`/api/files/${asset.id}`}>{asset.name}</a>)}
+        {files.filter(asset=>asset.category===doc.key).map(asset=><a className="file-link" key={asset.id} href={`/api/files/${asset.id}${publicApplication ? "?application=1" : ""}`}>{asset.name}</a>)}
       </div>)}</div></section>}
     {kind === "renewal" && <div className="panel"><h2>Annual membership dues</h2><p>৳5,000 for the current July–June membership year.</p></div>}
     <Notice error={error}/>{saved && <div className="notice" role="status">{saved}</div>}
-    {savedId.current && !id && error && <p><a className="text-link" href={`/portal/request/${savedId.current}/edit`}>Reopen saved draft</a></p>}
+    {savedId.current && !id && error && <p><a className="text-link" href={`${requestPath}/${savedId.current}/edit`}>Reopen saved draft</a></p>}
     <div className="actions form-actions">
-      <button className="btn" disabled={!!pending} value="submit">{pending && <LoaderCircle size={17} className="spin"/>}{pending || (staff ? "Save staff changes" : correction ? "Resubmit request" : kind==="renewal" ? "Continue to payment" : "Submit request")}</button>
+      <button className="btn" disabled={!!pending} value="submit">{pending && <LoaderCircle size={17} className="spin"/>}{pending || (staff ? "Save staff changes" : correction ? "Resubmit request" : kind==="renewal" ? "Continue to payment" : publicApplication ? "Submit application" : "Submit request")}</button>
       {!staff && kind!=="renewal" && <button className="btn btn-outline" value="draft" disabled={!!pending}>Save draft</button>}
     </div>
   </form>;
