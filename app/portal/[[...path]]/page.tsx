@@ -237,7 +237,7 @@ async function PublicApplication(path:string[]) {
     const [existing] = account ? await query<{id:string;state:string}>(`select id,state from requests
       where account_id=$1 and kind='membership' and state<>'declined' order by created_at desc limit 1`,[account.id]) : [];
     if (existing) redirect(`/portal/application/${existing.id}${existing.state==="draft" ? "/edit" : ""}`);
-    return <PublicFrame><div className="site-width page-body">
+    return <PublicFrame><div className="site-width page-body membership-application">
       <Link className="text-link" href="/membership">Become a member</Link>
       <Heading title="Membership application" sub="Complete the form and upload the supporting documents. You can save your draft and return on this browser."/>
       <RequestForm kind="membership" initial={{}} publicApplication/>
@@ -247,10 +247,10 @@ async function PublicApplication(path:string[]) {
   const details = await requestDetails(account,id);
   const {row,assets} = details;
   if (row.kind!=="membership" || (action==="edit" && !["draft","corrections"].includes(row.state))) notFound();
-  return <PublicFrame><div className="site-width page-body">{action==="edit" ? <>
+  return <PublicFrame><div className="site-width page-body membership-application">{action==="edit" ? <>
     <Link className="text-link" href={`/portal/application/${row.id}`}>Back to application</Link>
     <Heading title="Membership application" sub={reference(row.id)}/>
-    <RequestForm kind="membership" id={row.id} initial={row.data} assets={assets as {id:string;name:string;category:string}[]} correction={row.state==="corrections"} publicApplication/>
+    <RequestForm kind="membership" id={row.id} initial={row.data} assets={assets} correction={row.state==="corrections"} publicApplication/>
   </> : <RecordView details={details} account={account}/>}</div></PublicFrame>;
 }
 async function getContent(account:Account,path:string[],search:SearchParams) {
@@ -309,7 +309,7 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
       const mayEdit = staff ? !limited && row.state!=="approver" && stageFor(account,row) : requestOpen(row.kind) && ["draft","corrections"].includes(row.state);
       if (!mayEdit) notFound();
       return <><Link className="text-link" href={`/portal/request/${row.id}`}>Back to request</Link><Heading title={titles[row.kind]} sub={reference(row.id)}/>
-        <RequestForm kind={row.kind} id={row.id} initial={row.data} assets={details.assets as {id:string;name:string;category:string}[]} staff={staff} correction={row.state==="corrections"}/></>;
+        <RequestForm kind={row.kind} id={row.id} initial={row.data} assets={details.assets} staff={staff} correction={row.state==="corrections"}/></>;
     }
     return <RecordView details={details} account={account}/>;
   }

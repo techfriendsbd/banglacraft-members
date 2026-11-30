@@ -2,9 +2,9 @@ import { requireAccount, requireGuestAccount } from "../../../../lib/auth";
 import { cashPreview, certificateName } from "../../../../lib/certificates";
 import { check, idString, InputError, mayRead, query, restricted, type PortalRequest } from "../../../../lib/db";
 
-function file(bytes: Buffer, type: string, name: string) {
+function file(bytes: Buffer, type: string, name: string, inline = false) {
   return new Response(new Uint8Array(bytes),{ headers:{
-    "Content-Type":type, "Content-Disposition":"attachment; filename*=UTF-8''"+encodeURIComponent(name.replace(/[\x00-\x1F\x7F]/g,"_")),
+    "Content-Type":type, "Content-Disposition":`${inline ? "inline" : "attachment"}; filename*=UTF-8''`+encodeURIComponent(name.replace(/[\x00-\x1F\x7F]/g,"_")),
     "Cache-Control":"private, no-store", "X-Content-Type-Options":"nosniff",
   } });
 }
@@ -34,7 +34,8 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     if (asset.id) check(mayRead(account,asset as PortalRequest) && !restricted(account,asset.kind),"Document not found.",404);
     else check(account.kind === "staff" || account.company_id !== null && account.company_id === asset.company_id,"Document not found.",404);
     const [data] = await query("select content from assets where id=$1",[id]);
-    return file(data.content,asset.mime,asset.name);
+    const portrait = asset.kind === "membership" && asset.category === "photo" && ["image/jpeg","image/png"].includes(asset.mime) && search.get("inline") === "1";
+    return file(data.content,asset.mime,asset.name,portrait);
   } catch (error) {
     if (error instanceof InputError) return new Response(error.message,{ status:error.status });
     console.error("Document download failed",error);

@@ -1,6 +1,9 @@
 import type { PoolClient } from "pg";
 import { hashPassword, mail, mailConfigured, temporaryPassword, validEmail } from "./auth";
-import { defaultTariff, documents, fiscalYear, forms, goodsFields, maximumFeeBands, titles, type Field } from "./catalog";
+import {
+  defaultTariff, documents, fiscalYear, forms, goodsFields, legacyMembershipFields, maximumFeeBands,
+  membershipActivities, membershipExports, membershipProducts, membershipStatus, titles, type Field,
+} from "./catalog";
 import {
   type Account, type PortalRequest, appOrigin, check, hasRole, idString, isoDate, mayRead,
   query, reference, requestOpen, restricted, transaction,
@@ -60,7 +63,9 @@ function sanitize(fields: Field[], candidate: Record<string, unknown>, final: bo
     }
     const date = /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(value + "T00:00:00Z") : null;
     const valid = options ? options.includes(value) : type === "decimal" ? positive.test(value) :
+      type === "capital" ? /^[0-9]{1,15}(\.[0-9]{1,2})?$/.test(value) :
       type === "integer" ? /^[0-9]{1,8}$/.test(value) : type === "tel" ? /^\+?[0-9][0-9 ()-]{5,24}$/.test(value) :
+      type === "year" ? /^[1-9][0-9]{3}$/.test(value) :
       type === "date" ? date && Number.isFinite(date.valueOf()) && date.toISOString().startsWith(value) :
       type === "email" ? validEmail(value) : true;
     check(valid, `Enter a valid value for ${label.toLowerCase()}.`);
@@ -68,10 +73,49 @@ function sanitize(fields: Field[], candidate: Record<string, unknown>, final: bo
   }
   return data;
 }
-function clean(kind: string, value: unknown, final: boolean) {
+const legacyMembershipRequired = new Set(["company","category","address","tin","representative","title","email","phone"]);
+
+function membershipHistory(data: Data) {
+  return Object.fromEntries(legacyMembershipFields.filter(field => Object.hasOwn(data,field.key)).map(field => [field.key,data[field.key]]));
+}
+
+function clean(kind: string, value: unknown, final: boolean, previous?: Data) {
   check(value && typeof value === "object" && !Array.isArray(value), "Enter request details.");
   const candidate = value as Record<string, unknown>;
-  const data = sanitize(forms[kind].flatMap(section => section.fields), candidate, final);
+  const fields = forms[kind].flatMap(section => section.fields);
+  const legacyStaffEdit = kind === "membership" && final && previous && previous.officialForm !== true;
+  const data = sanitize(legacyStaffEdit ? fields.map(field => ({...field,optional:!legacyMembershipRequired.has(field.key)})) : fields, candidate, final);
+  if (kind === "membership") {
+    const complete = final && !legacyStaffEdit;
+    for (const table of [membershipProducts,membershipExports]) {
+      const rows = candidate[table.key] ?? [];
+      check(Array.isArray(rows) && rows.length <= table.limit, `Enter up to ${table.limit} rows for ${table.label.toLowerCase()}.`);
+      const entries = rows.flatMap((row:unknown) => {
+        check(row && typeof row === "object" && !Array.isArray(row), `Enter a valid ${table.rowLabel.toLowerCase()}.`);
+        const values = row as Record<string,unknown>;
+        if (!table.fields.some(({ key }) => {
+          const value = values[key];
+          return value !== undefined && (typeof value !== "string" || value.trim() !== "");
+        })) return [];
+        return [sanitize(table.fields,values,complete) as Record<string,string>];
+      });
+      if (entries.length) data[table.key] = entries;
+    }
+    if (complete) {
+      check(data.firmStatus !== membershipStatus.options?.at(-1) || data.otherSociety,"Enter the other society’s name.");
+      check(membershipActivities.some(field => data[field.key]),"Select at least one option under Established as.");
+      check(!data.exporter || data.erc,"Enter the Export Registration Certificate number.");
+      check(data.products,"Enter at least one main product line.");
+      check(!data.manufacturer || data.productionUnit || data.secondProductionUnit,"Enter the name and address of a production unit.");
+      data.officialForm = true;
+    }
+    if (data.firmStatus !== "Other society") delete data.otherSociety;
+    if (!data.manufacturer) {
+      delete data.productionUnit;
+      delete data.secondProductionUnit;
+    }
+    if (previous) Object.assign(data,membershipHistory(previous));
+  }
   if (kind === "noc") {
     const goods = Array.isArray(candidate.lines) ? candidate.lines : [];
     check(goods.length <= 25 && (!final || goods.length > 0), "Add between 1 and 25 goods lines.");
@@ -107,7 +151,8 @@ export async function save(account: Account, body: Record<string, unknown>) {
     if (id) {
       const row = await lookup(client,id);
       check(row.kind === kind && mayRead(account,row) && ["draft","corrections"].includes(row.state), "This request cannot be edited.", 403);
-      await client.query("update requests set data=$2,updated_at=now() where id=$1", [row.id,data]);
+      const updated = kind === "membership" ? { ...membershipHistory(row.data),...data } : data;
+      await client.query("update requests set data=$2,updated_at=now() where id=$1", [row.id,updated]);
       await audit(client,row,account,account.kind,"Draft updated");
       return { id: row.id };
     }
@@ -124,8 +169,9 @@ export async function upload(account: Account, requestId: unknown, category: str
   const mime = buffer.subarray(0,5).toString() === "%PDF-" ? "application/pdf" :
     buffer.subarray(0,3).equals(Buffer.from([255,216,255])) ? "image/jpeg" :
     buffer.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])) ? "image/png" : "";
-  check(mime && (category !== "signature" || (mime !== "application/pdf" && file.size < 5*1024*1024)),
-    "Upload a PDF, JPEG, or PNG. Signatures must be a JPEG or PNG under 5 MB.");
+  check(mime,"Upload a PDF, JPEG, or PNG.");
+  if (category === "signature") check(mime !== "application/pdf" && file.size < 5*1024*1024,"Upload a JPEG or PNG signature under 5 MB.");
+  if (category === "photo") check(mime !== "application/pdf","Upload the photograph as a JPEG or PNG.");
   return transaction(async client => {
     const row = await lookup(client,requestId);
     const staffProfile = row.kind === "profile" && category === "signature" && stageFor(account,row);
@@ -135,21 +181,30 @@ export async function upload(account: Account, requestId: unknown, category: str
     const { rows: [usage] } = await client.query("select count(*)::int as count,coalesce(sum(octet_length(content)),0)::int as bytes from assets where request_id=$1", [row.id]);
     check(usage.count < 40 && usage.bytes + file.size <= 300*1024*1024, "This request has reached its upload limit.");
     const name = file.name.replace(/[\u0000-\u001f\\/]/g,"_").slice(0,180);
-    const { rows: [asset] } = await client.query("insert into assets(request_id,company_id,category,name,mime,content) values($1,$2,$3,$4,$5,$6) returning id,name,category",
+    const { rows: [asset] } = await client.query("insert into assets(request_id,company_id,category,name,mime,content) values($1,$2,$3,$4,$5,$6) returning id,name,category,mime",
       [row.id,row.company_id,category,name,mime,buffer]);
     await audit(client,row,account,staffProfile ? row.state : account.kind,"Document uploaded",{ category, asset: asset.id });
     return asset;
   });
 }
+async function validateDocuments(client: PoolClient, row: PortalRequest, data: Data) {
+  const { rows: assets } = await client.query<{category:string;mime:string}>("select category,mime from assets where request_id=$1", [row.id]);
+  for (const item of documents[row.kind] || []) {
+    const required = !item.optional || (row.kind === "membership" &&
+      ((item.key === "memorandum" && data.firmStatus === "Limited Company") || (item.key === "erc" && Boolean(data.erc))));
+    const attached = assets.some(asset => asset.category === item.key &&
+      (item.key !== "photo" || asset.mime === "image/jpeg" || asset.mime === "image/png"));
+    check(!required || attached, `Upload ${item.label.toLowerCase()}${item.key === "photo" ? " as a JPEG or PNG" : ""}.`);
+  }
+}
+
 export async function submit(account: Account, body: Record<string, unknown>) {
   const row = await transaction(async client => {
     const row = await lookup(client,body.id);
     check(account.kind !== "staff" && requestOpen(row.kind) && mayRead(account,row) && ["draft","corrections"].includes(row.state), "This request cannot be submitted.", 403);
     const data = clean(row.kind,row.data,true);
-    const { rows: assets } = await client.query("select category from assets where request_id=$1", [row.id]);
-    for (const item of documents[row.kind] || []) {
-      check((item.optional && (item.key !== "memorandum" || !data.limited)) || assets.some(asset => asset.category === item.key), `Upload ${item.label.toLowerCase()}.`);
-    }
+    if (row.kind === "membership") Object.assign(data,membershipHistory(row.data));
+    await validateDocuments(client,row,data);
     let signature = row.signature;
     if (account.kind === "member") {
       const { rows: [member] } = await client.query("select m.*,c.signature,a.email from memberships m join companies c on c.id=m.company_id join accounts a on a.id=$2 where m.company_id=$1 for update of m", [row.company_id,account.id]);
@@ -225,7 +280,8 @@ export async function updateRequest(account: Account, body: Record<string, unkno
     if (action === "edit" || action === "draft-letter") {
       check(!restricted(account,row.kind) && row.state !== "approver","Editing is unavailable at this stage.",403);
       if (action === "edit") {
-        const data = clean(row.kind,body.data,true);
+        const data = clean(row.kind,body.data,true,row.data);
+        if (row.kind === "membership" && data.officialForm === true) await validateDocuments(client,row,data);
         await client.query("update requests set data=$2,updated_at=now() where id=$1", [row.id,data]);
         const changes = Object.keys({ ...row.data,...data }).filter(key => JSON.stringify(row.data[key]) !== JSON.stringify(data[key]));
         await audit(client,row,account,role,"Request details edited",{ fields: changes, before: Object.fromEntries(changes.map(key => [key,row.data[key]])), after: Object.fromEntries(changes.map(key => [key,data[key]])) });

@@ -64,7 +64,7 @@ export async function requestDetails(account: Account, value: string) {
     return { row:safe,assets:[],timeline:[],payments,certificate:null,limited:true };
   }
   const [assets,timeline,payments,cert] = await Promise.all([
-    query("select id,category,name from assets where request_id=$1 order by created_at",[id]),
+    query<{id:string;category:string;name:string;mime:string}>("select id,category,name,mime from assets where request_id=$1 order by created_at,id",[id]),
     query(`select a.action,a.role,a.created_at,
       case when $2 then a.detail else jsonb_build_object('note',case when a.action in ('Corrections requested','Declined') then a.detail->>'note' end) end as detail,
       case when $2 then ac.name else null end as actor from audit a left join accounts ac on ac.id=a.actor

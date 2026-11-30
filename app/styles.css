@@ -223,6 +223,51 @@ td a{display:inline-block;padding-block:3px}
 .upload-field{min-width:0}
 .file-link{display:block;overflow-wrap:anywhere;margin-top:6px}
 .request-form>.panel .section-heading h2 svg{margin-right:6px}
+.membership-application{max-width:1080px}
+.membership-application>.workspace-title{margin:14px 0 24px}
+.membership-application>.workspace-title h1{text-wrap:initial}
+.membership-application>.panel,.membership-application>.notice{margin-bottom:16px}
+.membership-panel>h2{padding-bottom:13px;border-bottom:1px solid var(--line)}
+.membership-firm{display:grid;grid-template-columns:minmax(0,1fr) clamp(188px,24vw,232px);gap:22px;align-items:start}
+.membership-firm>.fields{min-width:0;grid-column:1;grid-row:1}
+.membership-photo{min-width:0;display:grid;gap:12px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--canvas)}
+.membership-portrait{width:min(120px,100%);aspect-ratio:4/5;display:grid;place-items:center;overflow:hidden;margin-inline:auto;border:1px dashed var(--line);border-radius:5px;color:var(--muted);background:var(--quiet)}
+.membership-portrait img,.membership-record-photo img{width:100%;height:100%;object-fit:contain}
+.membership-photo .field input[type=file]{font-size:.84rem;min-height:42px;padding:5px}
+.membership-photo .field input::file-selector-button{margin-right:4px;padding-inline:5px}
+.membership-options,.membership-row{margin:0;min-inline-size:0;padding:0;border:0}
+.membership-options legend,.membership-row legend{font-size:.92rem;font-weight:700;margin-bottom:6px}
+.membership-choices{display:flex;flex-wrap:wrap;gap:8px}
+.membership-choices .check-field{align-items:center;padding:6px 10px;border:1px solid var(--line);border-radius:7px;background:var(--canvas);font-size:.9rem;font-weight:600;cursor:pointer}
+.membership-choices .check-field:has(input:checked){border-color:var(--brand);background:var(--quiet)}
+.membership-options>div+div:not([hidden]){max-width:440px;margin-top:10px}
+.membership-rows+.membership-rows{border-top:1px solid var(--line);margin-top:20px;padding-top:18px}
+.membership-rows h3{margin-bottom:10px}
+.membership-units .field{grid-column:auto}
+.membership-row{padding:8px 12px 12px;border:1px solid var(--line);border-radius:7px;margin-bottom:12px}
+.membership-row legend{padding-inline:5px;margin-bottom:0}
+.membership-row .text-link{margin-top:6px}
+.membership-row-fields{gap:10px;grid-template-columns:repeat(3,minmax(0,1fr))}
+.membership-row-exportPerformance{grid-template-columns:minmax(65px,.55fr) repeat(3,minmax(0,1fr))}
+.workspace-body .membership-record,.page-body .membership-record{grid-template-columns:minmax(0,2fr) minmax(0,1fr)}
+.membership-record .fee-list>div{font-size:.9rem}
+.membership-record .fee-list dt{min-width:0;overflow-wrap:anywhere}
+.membership-record .fee-list dd{max-width:62%}
+.membership-record-photo{float:right;width:112px;margin:0 0 12px 14px;text-align:center;color:var(--muted);font-size:.79rem}
+.membership-record-photo img{aspect-ratio:4/5;height:auto;border:1px solid var(--line);border-radius:5px;margin-bottom:4px;background:var(--quiet)}
+.membership-record-table h4{margin-bottom:8px}
+.membership-record-table th,.membership-record-table td{padding:8px;font-size:.86rem;overflow-wrap:anywhere}
+@media(max-width:900px){
+  .workspace-body .membership-record,.page-body .membership-record{grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:660px){
+  .membership-firm{grid-template-columns:minmax(0,1fr);gap:14px}
+  .membership-firm>.fields{grid-row:auto}
+  .membership-photo{width:min(100%,360px);display:grid;grid-template-columns:72px minmax(0,1fr);align-items:center}
+  .membership-row-fields,.membership-row-exportPerformance{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .membership-record-photo{float:none;margin:0 0 14px}
+}
+.membership-record-table+.membership-record-table{margin-top:14px}
 .spin{animation:spin .8s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 @media(max-width:1150px){.site-width{width:calc(100% - 80px)}.hero-art{height:420px}.hero-inner{min-height:510px}.workspace .service-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.stats{grid-template-columns:repeat(3,minmax(0,1fr))}}

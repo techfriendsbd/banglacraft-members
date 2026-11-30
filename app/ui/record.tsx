@@ -1,8 +1,11 @@
 import Link from "next/link";
 import { Download, FileText, ShieldCheck } from "lucide-react";
 import { certificateName } from "../../lib/certificates";
-import { documents, forms, moneyLabel, titles } from "../../lib/catalog";
-import { hasRole, isoDate, reference, requestOpen, type Account } from "../../lib/db";
+import {
+  documents, forms, legacyMembershipFields, membershipActivities, membershipActivityLabel, membershipExports,
+  membershipProductionFields, membershipProducts, membershipSignatureLabel, moneyLabel, titles, type Field,
+} from "../../lib/catalog";
+import { hasRole, isoDate, reference, requestOpen, type Account, type PortalRequest } from "../../lib/db";
 import { checkoutMethod } from "../../lib/payments";
 import { requestDetails } from "../../lib/read-model";
 import { stageFor } from "../../lib/workflow";
@@ -13,12 +16,48 @@ export function dateLabel(value: string | Date) {
   if (!value) return "—";
   return new Intl.DateTimeFormat("en-GB",{ dateStyle:"medium",timeZone:"Asia/Dhaka" }).format(new Date(value));
 }
+const committeeRecommendation = "(b) Recommendation of the membership subcommittee";
+const presidentApproval = "(c) Approval of the President";
+
+function DetailFields({ fields, data }: {fields:Field[]; data:PortalRequest["data"]}) {
+  return <dl className="fee-list">
+    {fields.filter(field=>data[field.key]!==undefined && data[field.key]!=="").map(field=><div key={field.key}>
+      <dt>{field.label}</dt><dd>{typeof data[field.key]==="boolean" ? data[field.key] ? "Yes" : "No" : String(data[field.key])}</dd>
+    </div>)}
+  </dl>;
+}
+
+function MembershipTable({ table, data }: {table:typeof membershipProducts; data:PortalRequest["data"]}) {
+  const rows = data[table.key];
+  return <div className="membership-record-table">
+    <h4>{table.label}</h4>
+    {Array.isArray(rows) && rows.length>0 ? <div className="table-scroll" tabIndex={0} role="region" aria-label={table.label}>
+      <table><thead><tr>
+        {table.key==="products" && <th scope="col">No.</th>}
+        {table.fields.map(field=><th scope="col" key={field.key}>{field.label}</th>)}
+      </tr></thead><tbody>
+        {rows.map((row,index)=><tr key={index}>
+          {table.key==="products" && <th scope="row">{index+1}</th>}
+          {table.fields.map(field=><td key={field.key}>{row[field.key] || "—"}</td>)}
+        </tr>)}
+      </tbody></table>
+    </div> : <p className="muted">—</p>}
+  </div>;
+}
+
 export function RecordView({ details, account }: {details:Awaited<ReturnType<typeof requestDetails>>;account:Account}) {
   const { row,assets,timeline,payments,certificate,limited } = details;
   const staff = account.kind==="staff";
   const publicApplication = account.kind==="guest";
   const requestPath = publicApplication ? "/portal/application" : "/portal/request";
   const cashIncentive = row.kind==="cash-incentive";
+  const membership = row.kind==="membership";
+  const photo = membership ? assets.findLast(asset=>asset.category==="photo" && asset.mime.startsWith("image/")) : undefined;
+  const selectedActivities = membershipActivities.filter(field=>row.data[field.key]===true).map(field=>field.label);
+  const lastSubmission = timeline.findIndex(entry=>entry.action==="Submitted" || entry.action==="Corrections requested");
+  const currentDecisions = lastSubmission<0 ? timeline : timeline.slice(0,lastSubmission);
+  const committee = currentDecisions.find(entry=>entry.role==="reviewer" && entry.action==="Forwarded");
+  const president = currentDecisions.find(entry=>entry.role==="approver" && ["Approved","Declined"].includes(entry.action));
   const method = checkoutMethod();
   const allowed = stageFor(account,row);
   const memberEdit = !staff && requestOpen(row.kind) && ["draft","corrections"].includes(row.state);
@@ -48,6 +87,10 @@ export function RecordView({ details, account }: {details:Awaited<ReturnType<typ
         {row.kind==="cash-incentive" && row.state==="operator" && <label className="field"><span>Verified net FOB (USD)</span><input required name="fob" inputMode="decimal" defaultValue={String(row.summary.fob || row.data.fob || "")}/></label>}
         {row.guest_application && row.state==="approver" && <label className="check-field"><input name="confirmEmail" type="checkbox" required/>
           I confirmed the registered email address with the applicant.</label>}
+        {membership && ["reviewer","approver"].includes(row.state) && <label className="field">
+          <span>{row.state==="reviewer" ? committeeRecommendation : presidentApproval}<small>Office note · Optional</small></span>
+          <textarea name="note" rows={3} maxLength={2000}/>
+        </label>}
         {row.kind==="letter" && row.state!=="approver" && <>
           <label className="field"><span>Reference number</span><input name="reference" required defaultValue={String(row.summary.reference || "")}/></label>
           <label className="field"><span>English letter draft</span><textarea rows={6} name="prose" maxLength={6000} defaultValue={String(row.summary.prose || "")} key={String(row.summary.prose || "")} required/></label></>}
@@ -71,10 +114,23 @@ export function RecordView({ details, account }: {details:Awaited<ReturnType<typ
       {p.stage==="refund due" && hasRole(account,"approver") && <ActionForm operation="cash" base={{id:row.id,payment:p.id,action:"refund"}} label="Record completed refund">
         <label className="field"><span>Refund receipt reference</span><input name="reference" required/></label></ActionForm>}
     </div>)}</div></section>}
-    {!limited && <div className="content-grid record-grid">
+    {!limited && <div className={`content-grid record-grid${membership ? " membership-record" : ""}`}>
       <section className="panel"><h2>Submitted details</h2>
-        {forms[row.kind].map(section=><div key={section.title} className="record-section"><h3>{section.title}</h3><dl className="fee-list">
-          {section.fields.filter(field=>row.data[field.key]!==undefined && row.data[field.key]!=="").map(field=><div key={field.key}><dt>{field.label}</dt><dd>{typeof row.data[field.key]==="boolean" ? row.data[field.key] ? "Yes" : "No" : String(row.data[field.key])}</dd></div>)}</dl></div>)}
+        {photo && <figure className="membership-record-photo">
+          <img src={`/api/files/${photo.id}?inline=1${publicApplication ? "&application=1" : ""}`} alt="Representative’s passport-size photograph"/>
+          <figcaption>Passport-size photograph</figcaption>
+        </figure>}
+        {forms[row.kind].map(section=><div key={section.title} className="record-section"><h3>{section.title}</h3>
+          {membership && section.fields===membershipProductionFields ? <>
+            <MembershipTable table={membershipProducts} data={row.data}/>
+            {row.data.manufacturer && <DetailFields fields={section.fields} data={row.data}/>}
+            <MembershipTable table={membershipExports} data={row.data}/>
+          </> : <DetailFields fields={membership ? section.fields.filter(field=>!membershipActivities.includes(field)) : section.fields} data={row.data}/>}
+          {membership && section.fields.includes(membershipActivities[0]) && selectedActivities.length>0 &&
+            <dl className="fee-list"><div><dt>{membershipActivityLabel}</dt><dd>{selectedActivities.join(", ")}</dd></div></dl>}
+        </div>)}
+        {membership && legacyMembershipFields.some(field=>Object.hasOwn(row.data,field.key)) &&
+          <div className="record-section"><h3>Earlier application details</h3><DetailFields fields={legacyMembershipFields} data={row.data}/></div>}
         {Array.isArray(row.data.lines) && <><h3>Goods lines</h3><ul>{row.data.lines.map((line,index)=><li key={index}>{[line.description,line.hs,line.quantity,line.unit,line.unitValue].join(" · ")}</li>)}</ul>{row.data.rounding && <div className="notice">Goods line total {String(row.data.rounding)} differs from the invoice total.</div>}</>}
         {row.kind==="letter" && row.summary.prose && <><h3>Letter draft · {row.summary.reference}</h3><p className="pre-line">{row.summary.prose}</p></>}
         {row.kind==="renewal" && <p>Annual membership dues for the year ending June {row.year}.</p>}
@@ -88,11 +144,18 @@ export function RecordView({ details, account }: {details:Awaited<ReturnType<typ
               </ul></div>;
             })}
           </> : <ul className="file-list">
-            {assets.map(asset=><li key={asset.id}><FileText size={17}/><a href={`/api/files/${asset.id}${publicApplication ? "?application=1" : ""}`}>{asset.name}</a><small>{documents[row.kind]?.find(doc=>doc.key===asset.category)?.label}</small></li>)}
+            {assets.map(asset=><li key={asset.id}><FileText size={17}/><a href={`/api/files/${asset.id}${publicApplication ? "?application=1" : ""}`}>{asset.name}</a>
+              <small>{membership && asset.category==="application" ? "Application form" :
+                membership && asset.category==="signature" ? membershipSignatureLabel : documents[row.kind]?.find(doc=>doc.key===asset.category)?.label}</small></li>)}
           </ul>}
         </>}
       </section>
-      <section className="panel"><h2>{staff ? "Audit history" : "Request timeline"}</h2><ol className="timeline">
+      <section className="panel">
+        {staff && membership && <div className="record-section"><h2>For office use only</h2><dl className="fee-list">
+          <div><dt>{committeeRecommendation}</dt><dd>{committee ? committee.detail?.note || "Forwarded by Reviewer" : "Pending"}</dd></div>
+          <div><dt>{presidentApproval}</dt><dd>{president ? president.detail?.note || president.action : "Pending"}</dd></div>
+        </dl></div>}
+        <h2>{staff ? "Audit history" : "Request timeline"}</h2><ol className="timeline">
         {timeline.map((entry,index)=><li key={index}><time>{dateLabel(entry.created_at)}</time><strong>{entry.action}</strong>
           {entry.actor && <small>{entry.actor} · {entry.role}</small>}{entry.detail?.note && <p>{entry.detail.note}</p>}
           {staff && entry.action==="Request details edited" && entry.detail?.fields?.length>0 && <p>Changed {entry.detail.fields.join(", ")}</p>}</li>)}

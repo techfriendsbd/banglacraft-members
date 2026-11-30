@@ -21,6 +21,25 @@ async function upload(context:APIRequestContext,id:string,category:string,conten
   expect(result.status(),await result.text()).toBe(200);
   return result.json();
 }
+async function fillMembership(page:Page, company:string, representative:string, email:string) {
+  const fields = {
+    "1. Name of the firm (block letters)":company,
+    "2. Registered address":"ঢাকা, বাংলাদেশ",
+    "4. Telephone (office)":"+8801700000000",
+    "E-mail":email,
+    "5. Name of the person representing the firm at Banglacraft":representative,
+    "6. Designation":"Director",
+    "8. Date of establishment":"2018-01-15",
+    "10. TIN number":"001234",
+    "13. Name and address of your bank":"Synthetic Bank, Dhaka",
+    "Product or product group":"Bamboo baskets",
+    "Applicant’s designation":"Director",
+  };
+  for (const [label,value] of Object.entries(fields)) await page.getByLabel(label).fill(value);
+  await page.getByRole("radio",{name:"Proprietorship"}).check();
+  await page.getByRole("checkbox",{name:"Traders"}).check();
+  await page.getByLabel("Membership category").selectOption("Ordinary");
+}
 async function code(email:string) {
   const { rows:[message] } = await db.query("select body from dev_mail where recipient=$1 order by id desc limit 1",[email]);
   if (!message) throw new Error("Synthetic mailbox did not receive the OTP.");
@@ -248,16 +267,24 @@ test("applicant submits membership, three cash stages, staff approvals, credenti
   await page.getByLabel("Password",{exact:true}).fill("SyntheticApplicant!12345");
   await page.getByRole("button",{name:"Create an applicant account"}).click();
   await expect(page.getByRole("heading",{name:"Enter your verification code"})).toBeVisible();
-  await page.getByLabel("Verification code").fill(await code(email));
+  let verification:string;
+  if (process.env.PORTAL_MANUAL_TEST === "1") {
+    const dialog = page.getByRole("dialog",{name:"Your test verification code"});
+    await expect(dialog).toBeVisible();
+    verification = (await dialog.innerText()).match(/\b\d{6}\b/)![0];
+    await dialog.getByRole("button",{name:"Continue"}).click();
+  } else {
+    verification = await code(email);
+  }
+  await page.getByLabel("Verification code",{exact:true}).fill(verification);
   await page.getByRole("button",{name:"Verify and sign in"}).click();
   await page.getByRole("link",{name:"Start application"}).click();
-  const fields = { "Registered company name":"Synthetic Basket Exporters","Registered address":"ঢাকা, বাংলাদেশ","Business activities":"বেত ও বাঁশের পণ্য","TIN":"001234","Trade licence number":"TRADE-112","Full name":"Synthetic Applicant","Designation":"Director","Phone number":"+8801700000000" };
-  for (const [label,value] of Object.entries(fields)) await page.getByLabel(label,{exact:true}).fill(value);
-  await page.getByLabel("Membership category").selectOption("Ordinary");
+  await fillMembership(page,"Synthetic Basket Exporters","Synthetic Applicant",email);
   await page.getByRole("button",{name:"Save draft"}).click();
   await expect(page).toHaveURL(/\/edit$/);
   const id = page.url().split("/").at(-2)!;
-  for (const category of ["application","nid","photo","trade","tin","bank"]) await upload(page.request,id,category);
+  for (const category of ["nid","trade","tin","bank-certificate","bank"]) await upload(page.request,id,category);
+  for (const category of ["photo","signature"]) await upload(page.request,id,category,png);
   const request = "/portal/request/"+id;
   await page.reload();
   await page.getByRole("button",{name:"Submit request",exact:true}).click();
@@ -286,11 +313,44 @@ test("applicant submits membership, three cash stages, staff approvals, credenti
   await expect(page.getByText("Synthetic Basket Exporters")).toBeVisible();
   await expect(page.getByText("Valid",{exact:true})).toBeVisible();
   await expect.poll(async () => (await db.query("select count(*)::int as total from dev_mail where recipient=$1 and subject like '%membership credentials%'",[email])).rows[0].total).toBe(1);
+  const {rows:[credited]} = await db.query("select stage,channel,amount from payments where request_id=$1",[id]);
+  expect(credited).toEqual({stage:"credited",channel:"cash",amount:20000});
   await office.goto("/portal/reports");
   await expect(office.getByRole("heading",{name:"Collections"})).toBeVisible();
-  await expect(office.getByText("৳20,000").first()).toBeVisible();
+  await expect(office.getByRole("row",{name:/^Membership application cash /})).toBeVisible();
   await office.screenshot({path:"test-results/back-office.png",fullPage:true});
   await office.close();
+});
+
+test("an older membership draft retains its documents and requires an image for the photograph", async ({page}) => {
+  const {id} = await api(page.request,"application-save",{data:{company:"Legacy Craft Workshop"}});
+  const email = `legacy-applicant-${Date.now()}@example.test`;
+  await db.query("update requests set data=$2 where id=$1",[id,{
+    company:"Legacy Craft Workshop",address:"Dhaka, Bangladesh",business:"Cane products",
+    licence:"TRADE-LEGACY",limited:false,tin:"001234",representative:"Legacy Applicant",
+    title:"Director",email,phone:"01700000000",category:"Ordinary",
+  }]);
+  await db.query(`insert into assets(request_id,category,name,mime,content) values
+    ($1,'application','previous-form.pdf','application/pdf',$2),($1,'photo','previous-photo.pdf','application/pdf',$2)`,[id,fakePdf]);
+  await page.goto("/portal/application");
+  await expect(page.getByLabel("1. Name of the firm (block letters)")).toHaveValue("Legacy Craft Workshop");
+  const paper = page.getByRole("link",{name:"previous-form.pdf"});
+  expect((await page.request.get((await paper.getAttribute("href"))!)).status()).toBe(200);
+  await fillMembership(page,"Legacy Craft Workshop","Legacy Applicant",email);
+  for (const category of ["nid","trade","tin","bank-certificate","bank"]) {
+    await page.locator(`input[name="file-${category}"]`).setInputFiles({name:`${category}.pdf`,mimeType:"application/pdf",buffer:fakePdf});
+  }
+  await page.getByLabel("18. Signature of applicant").setInputFiles({name:"signature.png",mimeType:"image/png",buffer:png});
+  await page.getByRole("button",{name:"Submit application"}).click();
+  await expect(page.getByRole("main").getByRole("alert")).toContainText("Upload passport-size photograph as a JPEG or PNG.");
+  await page.getByLabel("Passport-size photograph",{exact:true}).setInputFiles({name:"portrait.png",mimeType:"image/png",buffer:png});
+  await page.getByRole("button",{name:"Submit application"}).click();
+  await expect(page).toHaveURL(base+`/portal/application/${id}`);
+  await expect(page.getByRole("link",{name:"previous-form.pdf"})).toBeVisible();
+  await expect(page.getByText("TRADE-LEGACY")).toBeVisible();
+  const {rows:[stored]} = await db.query("select data,state from requests where id=$1",[id]);
+  expect(stored.state).toBe("payment");
+  expect(stored.data).toMatchObject({officialForm:true,business:"Cane products",licence:"TRADE-LEGACY",limited:false});
 });
 
 test("Cash Incentive keeps applications private and credits two approved charges in one checkout",async ({browser,page}) => {
@@ -452,39 +512,71 @@ async function verifyCashIncentiveCheckout(page:Page,first:string,second:string,
 }
 
 test("a public visitor can submit a membership application without an account", async ({page,browser}) => {
+  await page.setViewportSize({width:390,height:844});
   await page.goto("/membership");
   await page.getByRole("link",{name:"Start application"}).click();
   await expect(page.getByRole("heading",{name:"Membership application"})).toBeVisible();
   const email = `public-applicant-${Date.now()}@example.test`;
-  const fields = {"Registered company name":"Synthetic Craft Workshop","Registered address":"Dhaka, Bangladesh",
-    "Business activities":"Handmade crafts","TIN":"003456","Trade licence number":"TRADE-456",
-    "Full name":"Synthetic Public Applicant","Designation":"Director","Email address":email,"Phone number":"01700000000"};
-  for (const [label,value] of Object.entries(fields)) await page.getByLabel(label,{exact:true}).fill(value);
+  await fillMembership(page,"Synthetic Craft Workshop","Synthetic Public Applicant",email);
   await page.getByLabel("Membership category").selectOption("Associate");
-  for (const category of ["application","nid","photo","trade","tin","bank"]) {
+  await page.getByRole("radio",{name:"Limited Company"}).check();
+  await page.getByRole("checkbox",{name:"Manufacturer"}).check();
+  await page.getByRole("checkbox",{name:"Exporter"}).check();
+  await page.getByLabel("Production unit 1").fill("Synthetic workshop, Dhaka");
+  await page.getByLabel("9. Export Registration Certificate number").fill("ERC-1234");
+  await page.getByRole("button",{name:"Add product line"}).click();
+  await page.getByRole("group",{name:"Product line 2"}).getByLabel("Product or product group").fill("Jute mats");
+  const exportRow = page.getByRole("group",{name:"Export record 1"});
+  await exportRow.getByLabel("Year",{exact:true}).fill("2025");
+  await exportRow.getByLabel("Product",{exact:true}).fill("Bamboo baskets");
+  await exportRow.getByLabel("Country of export").fill("Japan");
+  await exportRow.getByLabel("Volume").fill("200 pieces");
+  for (const category of ["nid","trade","erc","tin","memorandum","bank-certificate","bank"]) {
     await page.locator(`input[name="file-${category}"]`).setInputFiles({name:`${category}.pdf`,mimeType:"application/pdf",buffer:fakePdf});
   }
+  const photoInput = page.getByLabel("Passport-size photograph",{exact:true});
+  const portrait = page.getByRole("img",{name:"Representative’s passport-size photograph"});
+  await photoInput.setInputFiles({name:"portrait.png",mimeType:"image/png",buffer:png});
+  await expect(portrait).toHaveAttribute("src",/^blob:/);
+  await expect.poll(()=>portrait.evaluate((node:HTMLImageElement)=>node.naturalWidth)).toBeGreaterThan(0);
+  await page.getByLabel("18. Signature of applicant").setInputFiles({name:"signature.png",mimeType:"image/png",buffer:png});
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  await page.locator(".membership-panel").first().screenshot({path:"test-results/membership-mobile.png"});
   await page.getByRole("button",{name:"Save draft"}).click();
   await expect(page).toHaveURL(/\/portal\/application\/[a-f0-9-]+\/edit$/);
   const id = page.url().split("/").at(-2)!;
   const receipt = `/portal/application/${id}`;
   await page.goto("/portal/application");
   await expect(page).toHaveURL(base+receipt+"/edit");
-  await expect(page.getByLabel("Registered company name")).toHaveValue("Synthetic Craft Workshop");
+  await expect(page.getByLabel("1. Name of the firm (block letters)")).toHaveValue("Synthetic Craft Workshop");
+  await expect(page.getByRole("group",{name:"Product line 2"}).getByLabel("Product or product group")).toHaveValue("Jute mats");
+  await expect(exportRow.getByLabel("Country of export")).toHaveValue("Japan");
+  await expect(page.getByLabel("Production unit 1")).toHaveValue("Synthetic workshop, Dhaka");
+  await expect(portrait).toHaveAttribute("src",/\/api\/files\/.*inline=1/);
+  await expect.poll(()=>portrait.evaluate((node:HTMLImageElement)=>node.naturalWidth)).toBeGreaterThan(0);
+  await page.setViewportSize({width:1440,height:900});
+  await page.locator(".membership-panel").first().screenshot({path:"test-results/membership-desktop.png"});
+  const photo = (await portrait.getAttribute("src"))!;
+  const photoResponse = await page.request.get(photo);
+  expect(photoResponse.headers()["content-disposition"]).toMatch(/^inline;/);
+  expect(photoResponse.headers()["cache-control"]).toBe("private, no-store");
   const file = (await page.getByRole("link",{name:"nid.pdf"}).getAttribute("href"))!;
   expect((await page.request.get(file)).status()).toBe(200);
   await page.getByRole("button",{name:"Submit application"}).click();
   await expect(page).toHaveURL(base+receipt);
   await expect(page.getByText("Application received.",{exact:false})).toBeVisible();
   await expect(page.getByText("৳20,000",{exact:true})).toBeVisible();
+  await expect(page.getByRole("heading",{name:"For office use only"})).toHaveCount(0);
   expect((await page.context().cookies()).some(cookie=>cookie.name==="bc_session"||cookie.name==="bc_challenge")).toBe(false);
 
   const other = await browser.newPage({baseURL:base});
   expect((await other.request.get(file)).status()).toBe(401);
+  expect((await other.request.get(photo)).status()).toBe(401);
   expect((await other.request.get(receipt)).status()).toBe(404);
   await api(other.request,"application-submit",{id},401);
   await api(other.request,"application-save",{data:{company:"Separate Synthetic Draft"}});
   expect((await other.request.get(file)).status()).toBe(404);
+  expect((await other.request.get(photo)).status()).toBe(404);
   expect((await other.request.get(receipt)).status()).toBe(404);
   await api(other.request,"application-submit",{id},403);
   await other.close();
@@ -493,6 +585,12 @@ test("a public visitor can submit a membership application without an account", 
   await staff(office,"STAFF002");
   await office.goto(`/portal/request/${id}`);
   await expect(office.getByRole("heading",{name:"Record office cash"})).toBeVisible();
+  await expect(office.getByRole("heading",{name:"For office use only"})).toBeVisible();
+  await expect(office.getByRole("region",{name:"14. Main product line"}).getByRole("cell",{name:"Jute mats"})).toBeVisible();
+  await expect(office.getByRole("region",{name:"16. Export performance in the past three years"}).getByRole("cell",{name:"Japan"})).toBeVisible();
+  await expect(office.getByRole("link",{name:"signature.png"})).toBeVisible();
+  const officePortrait = office.getByRole("img",{name:"Representative’s passport-size photograph"});
+  await expect.poll(()=>officePortrait.evaluate((node:HTMLImageElement)=>node.naturalWidth)).toBeGreaterThan(0);
   const {rows:[stored]} = await db.query(`select a.kind,a.email,a.email_verified,r.state from requests r join accounts a on a.id=r.account_id where r.id=$1`,[id]);
   expect(stored).toEqual({kind:"guest",email,email_verified:false,state:"payment"});
   if (process.env.PORTAL_TEST === "1") {
@@ -501,13 +599,23 @@ test("a public visitor can submit a membership application without an account", 
     await api(office.request,"cash",{id,payment:payment.id,action:"review"});
     await api(office.request,"cash",{id,payment:payment.id,action:"confirm"});
     await api(office.request,"decision",{id,action:"advance"});
-    await api(office.request,"decision",{id,action:"advance"});
-    await api(office.request,"decision",{id,action:"advance"},400);
     await office.reload();
+    await office.getByLabel(/Recommendation of the membership subcommittee/).fill("Recommended by the synthetic committee.");
+    await office.getByRole("button",{name:"Send to Approver"}).click();
+    await expect(office.getByRole("button",{name:"Approve",exact:true})).toBeVisible();
+    await api(office.request,"decision",{id,action:"advance"},400);
+    await office.getByRole("button",{name:"Sign out",exact:true}).click();
+    await staff(office,"STAFF003");
+    await office.goto(`/portal/request/${id}`);
     await office.getByRole("checkbox",{name:"I confirmed the registered email address with the applicant."}).check();
+    await office.getByLabel(/Approval of the President/).fill("Approved by the synthetic president.");
     await office.getByRole("button",{name:"Approve",exact:true}).click();
     await expect.poll(async() => (await db.query("select state from requests where id=$1",[id])).rows[0].state,{timeout:15000}).toBe("issued");
     await expect.poll(async() => (await db.query("select count(*)::int as total from dev_mail where recipient=$1",[email])).rows[0].total).toBe(1);
+    await office.reload();
+    const officeFields = office.getByRole("heading",{name:"For office use only"}).locator("..");
+    await expect(officeFields.getByText("Recommended by the synthetic committee.")).toBeVisible();
+    await expect(officeFields.getByText("Approved by the synthetic president.")).toBeVisible();
     expect((await page.request.get(file)).status()).toBe(401);
   }
   await office.close();

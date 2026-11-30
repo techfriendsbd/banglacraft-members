@@ -12,6 +12,62 @@ const note = (key: string, label: string, optional = false) => field(key, label,
 const date = (key: string, label: string) => field(key, label, "date");
 const money = (key: string, label: string) => field(key, label, "decimal");
 const choice = (key: string, label: string, options: string[]): Field => ({ key, label, options });
+
+export const membershipFirmFields = [
+  field("company", "1. Name of the firm (block letters)"),
+  note("address", "2. Registered address"),
+  note("branch", "3. Branch office (if any)", true),
+  field("phone", "4. Telephone (office)", "tel"),
+  field("residencePhone", "Telephone (residence)", "tel", true),
+  field("email", "E-mail", "email"),
+  field("website", "Website", "text", true),
+  field("representative", "5. Name of the person representing the firm at Banglacraft"),
+  field("title", "6. Designation"),
+];
+export const membershipStatus = choice("firmStatus", "7. Status of the firm", [
+  "Proprietorship", "Partnership", "Limited Company", "Co-operative", "Other society",
+]);
+export const membershipOtherSociety = field("otherSociety", "Other society name", "text", true);
+export const membershipRegistrationFields = [
+  date("establishedOn", "8. Date of establishment"),
+  field("erc", "9. Export Registration Certificate number", "text", true),
+  field("tin", "10. TIN number"),
+];
+export const membershipActivities = [
+  { key: "manufacturer", label: "Manufacturer" }, { key: "exporter", label: "Exporter" },
+  { key: "agent", label: "Agent" }, { key: "traders", label: "Traders" },
+].map(({ key, label }) => field(key, label, "checkbox", true));
+export const membershipActivityLabel = "11. Established as";
+export const membershipBankFields = [
+  field("authorizedCapital", "12. Authorized capital (Tk)", "capital", true),
+  field("workingCapital", "Working capital (Tk)", "capital", true),
+  note("bankDetails", "13. Name and address of your bank"),
+];
+export const membershipProducts = {
+  key: "products", label: "14. Main product line", rowLabel: "Product line", limit: 25,
+  fields: [field("product", "Product or product group"), field("production", "Production capacity (per annum)", "text", true),
+    field("exports", "Export capacity (per annum)", "text", true)],
+};
+export const membershipProductionLabel = "15. Name and address of production units (manufacturers only)";
+export const membershipProductionFields = [
+  note("productionUnit", "Production unit 1", true), note("secondProductionUnit", "Production unit 2", true),
+];
+export const membershipExports = {
+  key: "exportPerformance", label: "16. Export performance in the past three years", rowLabel: "Export record", limit: 25,
+  fields: [field("year", "Year", "year"), field("product", "Product"), field("country", "Country of export"), field("volume", "Volume")],
+};
+export const membershipClosingFields = [
+  note("otherMemberships", "17. Other chamber or association memberships (name and address)", true),
+  field("signerTitle", "Applicant’s designation"),
+  note("recommendation", "(a) Recommendation by a Banglacraft office bearer or EC member", true),
+];
+export const membershipSignatureLabel = "18. Signature of applicant";
+export const membershipCategory = choice("category", "Membership category", ["Ordinary", "Associate"]);
+export const legacyMembershipFields = [
+  note("business", "Business activities", true), field("licence", "Trade licence number", "text", true),
+  field("limited", "Limited company", "checkbox", true),
+];
+
 export const forms: Record<string, Section[]> = {
   "cash-incentive": [
     { title: "Exporter and trading partners", fields: [field("exporter", "Exporter"), note("exporterAddress", "Exporter address"), field("buyer", "Overseas buyer"), note("buyerAddress", "Buyer address"), field("bank", "Buyer's bank"), note("bankAddress", "Bank address")] },
@@ -33,8 +89,11 @@ export const forms: Record<string, Section[]> = {
     { title: "Value and declarations", fields: [field("currency", "Invoice currency (ISO code)"), money("invoiceValue", "Invoice total"), note("charges", "Processing and transport charges", true), { key: "declaration", label: "The materials are returnable, supplied without a letter of credit, and no payment is due for the materials.", type: "checkbox" }] },
   ],
   membership: [
-    { title: "Company", fields: [field("company", "Registered company name"), choice("category", "Membership category", ["Ordinary", "Associate"]), note("address", "Registered address"), note("business", "Business activities"), field("tin", "TIN"), field("licence", "Trade licence number"), { key: "limited", label: "The company is a limited company", type: "checkbox", optional: true }] },
-    { title: "Representative", fields: [field("representative", "Full name"), field("title", "Designation"), field("email", "Email address", "email"), field("phone", "Phone number", "tel")] },
+    { title: "Firm and representative", fields: membershipFirmFields },
+    { title: "Registration and banking", fields: [membershipStatus, membershipOtherSociety, ...membershipRegistrationFields, ...membershipActivities, ...membershipBankFields] },
+    { title: "Production and exports", fields: membershipProductionFields },
+    { title: "Applicant’s signature and recommendation", fields: membershipClosingFields },
+    { title: "Membership category", fields: [membershipCategory] },
   ],
   profile: [{ title: "Company profile", fields: [field("company", "Company name"), note("address", "Registered address"), field("representative", "Signing representative"), field("title", "Designation"), field("email", "Registered email", "email"), field("phone", "Phone number", "tel")] }],
   enquiry: [{ title: "Enquiry", fields: [field("name", "Name"), field("email", "Reply email", "email"), field("subject", "Subject"), note("message", "Message")] }],
@@ -43,11 +102,22 @@ export const forms: Record<string, Section[]> = {
 
 export const goodsFields = [field("description", "Description"), field("hs", "HS code"), money("quantity", "Quantity"), field("unit", "Unit"), money("unitValue", "Unit value")];
 
-const doc = (key: string, label: string, optional = false) => ({ key, label, optional });
+const doc = (key: string, label: string, optional = false, bn?: string, hint?: string) => ({ key, label, optional, bn, hint });
+export const membershipDocuments = [
+  doc("photo", "Passport-size photograph", false, "পাসপোর্ট আকারের ছবি"),
+  doc("signature", "Applicant’s signature image", false, "আবেদনকারীর স্বাক্ষরের ছবি"),
+  doc("nid", "Representative’s national ID or voter ID", false, "প্রতিনিধির জাতীয় পরিচয়পত্র বা ভোটার আইডি"),
+  doc("trade", "Trade licence", false, "ট্রেড লাইসেন্স"),
+  doc("erc", "Export Registration Certificate copy", true, "রপ্তানি নিবন্ধন সনদের অনুলিপি (প্রযোজ্য হলে)", "If applicable"),
+  doc("tin", "TIN certificate", false, "টিআইএন সনদ"),
+  doc("memorandum", "Limited company memorandum", true, "লিমিটেড কোম্পানির স্মারকলিপি", "For limited companies"),
+  doc("bank-certificate", "Bank certificate", false, "ব্যাংক সনদ"),
+  doc("bank", "One year of company bank statements", false, "এক বছরের ব্যাংক বিবরণী"),
+];
 export const documents: Record<string, ReturnType<typeof doc>[]> = {
   "cash-incentive": [doc("forwarding", "Forwarding letter"), doc("order", "TT, PO or LC papers"), doc("invoice", "Commercial invoice"), doc("exp", "EXP form"), doc("packing", "Packing list"), doc("lading", "Bill of lading"), doc("shipping", "Shipping bill"), doc("prc", "Proceeds Realization Certificate")],
   noc: [doc("request", "Signed request letter"), doc("invoice", "Commercial invoice"), doc("packing", "Packing list"), doc("airway", "Air waybill")],
-  membership: [doc("application", "Application form"), doc("nid", "Representative's national ID"), doc("photo", "Passport-size photo"), doc("trade", "Trade licence"), doc("tin", "TIN certificate"), doc("memorandum", "Limited company memorandum", true), doc("bank", "One year of company bank statements")],
+  membership: membershipDocuments,
   profile: [doc("signature", "Authorized signature image", true)],
 };
 
