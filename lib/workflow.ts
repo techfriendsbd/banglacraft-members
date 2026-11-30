@@ -3,7 +3,7 @@ import { hashPassword, mail, mailConfigured, temporaryPassword, validEmail } fro
 import { defaultTariff, documents, fiscalYear, forms, goodsFields, maximumFeeBands, titles, type Field } from "./catalog";
 import {
   type Account, type PortalRequest, appOrigin, check, hasRole, idString, isoDate, mayRead,
-  query, reference, restricted, transaction,
+  query, reference, requestOpen, restricted, transaction,
 } from "./db";
 
 type Data = PortalRequest["data"];
@@ -38,10 +38,11 @@ async function transition(client: PoolClient, row: PortalRequest, state: string,
   await client.query("update requests set state=$2,updated_at=now() where id=$1", [row.id,state]);
   await audit(client,row,actor,role,action,detail);
 }
-export async function emailUpdate(row: PortalRequest, subject: string) {
+export async function emailUpdate(row: PortalRequest, subject: string, path = `/portal/request/${row.id}`) {
   if (!mailConfigured()) return;
   const [account] = await query<{ email: string }>("select email from accounts where id=$1 and email_verified", [row.account_id]);
-  if (account) await mail(account.email, subject, `${subject} for ${reference(row.id)}. Sign in to view the request: ${appOrigin()}/portal/request/${row.id}`).catch(console.error);
+  const destination = path === "/portal/cart" ? "your Cash Incentive cart" : "the request";
+  if (account) await mail(account.email, subject, `${subject} for ${reference(row.id)}. Sign in to view ${destination}: ${appOrigin()}${path}`).catch(console.error);
 }
 function sanitize(fields: Field[], candidate: Record<string, unknown>, final: boolean) {
   const data: Data = {};
@@ -91,6 +92,7 @@ function clean(kind: string, value: unknown, final: boolean) {
 export async function save(account: Account, body: Record<string, unknown>) {
   const kind = String(body.kind);
   check(Object.hasOwn(forms,kind), "Choose a service.", 404);
+  check(requestOpen(kind),"This service is currently unavailable.",403);
   check((kind === "membership" && account.kind === "applicant" && account.email_verified) ||
     (account.kind === "member" && kind !== "membership"), "This service is unavailable for this account.", 403);
   const data = clean(kind,body.data,false);
@@ -120,7 +122,7 @@ export async function upload(account: Account, requestId: unknown, category: str
   return transaction(async client => {
     const row = await lookup(client,requestId);
     const staffProfile = row.kind === "profile" && category === "signature" && stageFor(account,row);
-    check((account.kind !== "staff" && mayRead(account,row) && ["draft","corrections"].includes(row.state)) || staffProfile,
+    check((account.kind !== "staff" && requestOpen(row.kind) && mayRead(account,row) && ["draft","corrections"].includes(row.state)) || staffProfile,
       "This request cannot accept uploads.", 403);
     check(documents[row.kind]?.some(item => item.key === category), "Unknown document category.");
     const { rows: [usage] } = await client.query("select count(*)::int as count,coalesce(sum(octet_length(content)),0)::int as bytes from assets where request_id=$1", [row.id]);
@@ -135,7 +137,7 @@ export async function upload(account: Account, requestId: unknown, category: str
 export async function submit(account: Account, body: Record<string, unknown>) {
   const row = await transaction(async client => {
     const row = await lookup(client,body.id);
-    check(account.kind !== "staff" && mayRead(account,row) && ["draft","corrections"].includes(row.state), "This request cannot be submitted.", 403);
+    check(account.kind !== "staff" && requestOpen(row.kind) && mayRead(account,row) && ["draft","corrections"].includes(row.state), "This request cannot be submitted.", 403);
     const data = clean(row.kind,row.data,true);
     const { rows: assets } = await client.query("select category from assets where request_id=$1", [row.id]);
     for (const item of documents[row.kind] || []) {
@@ -149,7 +151,7 @@ export async function submit(account: Account, body: Record<string, unknown>) {
         check(member.status === "active" && member.paid_through >= fiscalYear(), "This service requires an active membership with current dues.", 409);
       }
       if (row.kind === "cash-incentive") {
-        signature = member.signature;
+        signature ??= member.signature;
         check(signature, "Upload your authorized signature through Update Profile before submitting.", 409);
       }
       if (row.kind === "renewal") {
@@ -170,9 +172,12 @@ export async function submit(account: Account, body: Record<string, unknown>) {
     const previouslyPaid = row.state === "corrections" && row.kind === "membership" &&
       (await client.query("select 1 from payments where request_id=$1 and stage='credited'", [row.id])).rowCount;
     const state = (amount && !previouslyPaid) ? "payment" : "operator";
-    await client.query("update requests set data=$2,amount=$3,year=$4,signature=$5 where id=$1",
+    await client.query(`update requests set data=$2,amount=$3,year=$4,signature=$5,
+      submitted_at=case when kind='cash-incentive' then now() end,
+      submitted_data=case when kind='cash-incentive' then $2::jsonb end,
+      summary=case when kind='cash-incentive' then '{}'::jsonb else summary end where id=$1`,
       [row.id,data,amount,previouslyPaid ? row.year : year,signature]);
-    await transition(client,row,state,account,account.kind,"Submitted");
+    await transition(client,row,state,account,account.kind,"Submitted",signature ? { signature } : {});
     if (state === "operator") await notice(client,row,"A new request is ready for intake.",true);
     return { ...row,state,data };
   });
@@ -281,9 +286,11 @@ export async function updateRequest(account: Account, body: Record<string, unkno
     if (state === "payment") await notice(client,row,"Your request was approved. Payment is due.");
     return { row,state };
   });
-  if (result.state === "payment") await emailUpdate(result.row,"Payment requested");
+  if (result.state === "payment") await emailUpdate(result.row,"Payment requested",
+    result.row.kind === "cash-incentive" ? "/portal/cart" : undefined);
   if (result.state === "corrections") await emailUpdate(result.row,"Corrections requested");
-  return { path: `/portal/request/${result.row.id}`, issuing: result.state === "issuing", id: result.row.id };
+  const path = result.state === "corrections" && restricted(account,result.row.kind) ? "/portal/office" : `/portal/request/${result.row.id}`;
+  return { path, issuing: result.state === "issuing", id: result.row.id };
 }
 
 type Fee = { id: string; bands: number[][]; effective: string; state: string };
@@ -338,12 +345,9 @@ export async function feeVersions(account: Account) {
     return (await client.query<Fee>("select * from fee_versions order by effective desc,created_at desc")).rows;
   });
 }
-export async function credit(client: PoolClient, paymentId: string, row: PortalRequest, actor?: Account) {
-  const { rows } = await client.query("select id from payments where request_id=$1 and stage='credited'",[row.id]);
-  if (rows.length || row.state !== "payment") return false;
-  await client.query("update payments set stage='credited',settled_at=now() where id=$1",[paymentId]);
+export async function creditRequest(client: PoolClient, paymentId: string, row: PortalRequest, actor?: Account, test = false) {
   const state = row.kind === "membership" ? "operator" : "issuing";
-  await transition(client,row,state,actor,actor ? "approver" : "gateway","Payment verified",{ payment:paymentId });
+  await transition(client,row,state,actor,test ? "test" : actor ? "approver" : "gateway",test ? "Test payment confirmed" : "Payment verified",{ payment:paymentId, amount:row.amount });
   if (row.kind === "membership") await notice(client,row,"A paid membership application is ready for intake.",true);
   await notice(client,row,"Payment has been verified.");
   return state === "issuing";

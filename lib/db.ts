@@ -60,6 +60,7 @@ export function migrate() {
       create table if not exists throttle (
         id text primary key, attempts int not null, until_at timestamptz not null
       );
+      alter table challenges add column if not exists test_code text;
       create table if not exists requests (
         id uuid primary key default gen_random_uuid(), kind text not null, state text not null default 'draft',
         account_id uuid not null references accounts(id), company_id uuid references companies(id),
@@ -72,6 +73,8 @@ export function migrate() {
       create unique index if not exists open_renewal on requests(company_id,year)
         where kind='renewal' and state not in ('declined','draft','corrections');
       create index if not exists request_company on requests(company_id,created_at);
+      alter table requests add column if not exists submitted_at timestamptz;
+      alter table requests add column if not exists submitted_data jsonb;
       create table if not exists assets (
         id uuid primary key default gen_random_uuid(), request_id uuid references requests(id),
         company_id uuid references companies(id), category text not null, name text not null,
@@ -87,6 +90,32 @@ export function migrate() {
       create unique index if not exists cash_reference on payments(lower(reference)) where channel='cash';
       create unique index if not exists one_credited_payment on payments(request_id) where stage='credited';
       create index if not exists payment_requests on payments(request_id);
+      alter table payments alter column request_id drop not null;
+      alter table payments add column if not exists checkout_company_id uuid references companies(id);
+      do $$
+      begin
+        if not exists (select 1 from pg_constraint where conrelid='payments'::regclass and conname='payment_scope_check') then
+          alter table payments add constraint payment_scope_check
+            check ((request_id is null) <> (checkout_company_id is null));
+        end if;
+      end $$;
+      create table if not exists payment_allocations (
+        payment_id uuid not null references payments(id),
+        request_id uuid not null references requests(id),
+        amount integer not null check (amount > 0),
+        primary key (payment_id,request_id)
+      );
+      create index if not exists allocation_requests on payment_allocations(request_id);
+      create or replace view request_payments as
+        select lines.*, channel='online' and (stage='risk review' or
+          (stage in ('created','started') and created_at>now()-interval '1 hour')) as active_online
+        from (
+          select id,request_id,channel,stage,amount,reference,receipt_date,created_at,settled_at,refunded_at
+          from payments where request_id is not null
+          union all
+          select p.id,a.request_id,p.channel,p.stage,a.amount,p.reference,p.receipt_date,p.created_at,p.settled_at,p.refunded_at
+          from payment_allocations a join payments p on p.id=a.payment_id
+        ) lines;
       create table if not exists certificates (
         id uuid primary key default gen_random_uuid(), request_id uuid unique references requests(id),
         company_id uuid not null references companies(id), kind text not null, company_name text not null,
@@ -155,10 +184,13 @@ export type PortalRequest = {
   id: string; kind: string; state: string; account_id: string; company_id: string | null;
   data: Record<string, string | boolean | Record<string, string>[]>; summary: Record<string, string | number>;
   signature: string | null; amount: number; year: number; created_at: Date; updated_at: Date;
+  submitted_at?: Date | null; submitted_data?: PortalRequest["data"] | null;
 };
 export const hasRole = (account: Account, ...roles: Role[]) => account.kind === "staff" && roles.some(role => account.roles.includes(role));
 export const isSuperAdmin = (account: Account) => hasRole(account,"superadmin");
-export const restricted = (account: Account, kind: string) => kind === "cash-incentive" && account.office === "president";
+export const restricted = (account: Account, kind: string) => kind === "cash-incentive" && account.kind === "staff" &&
+  (account.office === "president" || (account.office !== "secretary" && hasRole(account,"approver") &&
+    !hasRole(account,"operator","reviewer","admin","vendor")));
 export function mayRead(account: Account, request: PortalRequest) {
   return account.kind === "staff" ? !isSuperAdmin(account) && request.state !== "draft" :
     request.account_id === account.id || (account.company_id !== null && account.company_id === request.company_id);
@@ -178,4 +210,19 @@ export function idString(value: unknown) {
   return value;
 }
 export function appOrigin() { return process.env.APP_ORIGIN || "http://127.0.0.1:3000"; }
-export const pilot = () => process.env.PORTAL_OPEN !== "1" && process.env.PORTAL_TEST !== "1";
+export function portalMode() {
+  if (process.env.PORTAL_OPEN === "1") return "full";
+  if (process.env.PORTAL_CASH_INCENTIVE === "1") return "cash-incentive";
+  return process.env.PORTAL_TEST === "1" ? "full" : "closed";
+}
+export function portalAccountAllowed(account: Account) {
+  if (account.kind === "staff") return account.roles.length > 0;
+  const mode = portalMode();
+  return account.kind === "applicant" ? mode === "full" : mode !== "closed";
+}
+export function requestOpen(kind: string) {
+  const mode = portalMode();
+  return mode === "full" || (mode === "cash-incentive" && (kind === "cash-incentive" || kind === "profile"));
+}
+export const manualTesting = () => process.env.PORTAL_TEST === "1" && process.env.PORTAL_MANUAL_TEST === "1" &&
+  /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(appOrigin());

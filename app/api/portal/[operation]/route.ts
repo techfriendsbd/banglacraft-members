@@ -2,8 +2,8 @@ import { saveStaffAccount } from "../../../../lib/staff";
 import { after } from "next/server";
 import { changePassword, recovery, register, requireAccount, signIn, signOut, verifyCode } from "../../../../lib/auth";
 import { appOrigin, check, InputError } from "../../../../lib/db";
-import { cashAction, startPayment } from "../../../../lib/payments";
-import { issue } from "../../../../lib/certificates";
+import { cashAction, confirmTestPayment, startPayment } from "../../../../lib/payments";
+import { issueRequests } from "../../../../lib/certificates";
 import { editFee, markRead, save, submit, updateRequest, upload, uploadLimit } from "../../../../lib/workflow";
 import { historical, memberSignature, updateMember } from "../../../../lib/register";
 
@@ -42,13 +42,23 @@ export async function POST(request: Request, context: { params: Promise<{ operat
     if (operation === "save") return Response.json(await save(account,body));
     if (operation === "submit") return Response.json(await submit(account,body));
     if (operation === "checkout") return Response.json(await startPayment(account,body));
+    if (operation === "test-checkout") {
+      const { path,issuingIds } = await confirmTestPayment(account,body);
+      if (issuingIds.length) after(() => issueRequests(issuingIds));
+      return Response.json({ path });
+    }
     if (operation === "read") return Response.json(await markRead(account));
     if (operation === "fees") return Response.json(await editFee(account,body));
     if (operation === "member") return Response.json(await updateMember(account,body));
-    if (operation === "cash" || operation === "decision") {
-      const result = await (operation === "cash" ? cashAction : updateRequest)(account,body);
-      if (result.issuing) after(() => issue(result.id).catch(error => console.error("Certificate issuance requires retry",error)));
-      return Response.json({ path:`/portal/request/${result.id}`, issuing:result.issuing });
+    if (operation === "cash") {
+      const { id,issuingIds } = await cashAction(account,body);
+      if (issuingIds.length) after(() => issueRequests(issuingIds));
+      return Response.json({ path:`/portal/request/${id}`,issuing:issuingIds.length > 0 });
+    }
+    if (operation === "decision") {
+      const result = await updateRequest(account,body);
+      if (result.issuing) after(() => issueRequests([result.id]));
+      return Response.json({ path:result.path,issuing:result.issuing });
     }
     throw new InputError("This operation is unavailable.",404);
   } catch (error) {

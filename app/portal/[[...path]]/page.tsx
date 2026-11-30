@@ -1,15 +1,17 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { Bell, Building2, ClipboardList, Download, FileCheck2, HandCoins, Layers3, LockKeyhole, Search, ShieldCheck, UsersRound } from "lucide-react";
-import { accountHome, currentAccount, minimumPasswordLength } from "../../../lib/auth";
+import { accountHome, currentAccount, manualVerificationCode, minimumPasswordLength } from "../../../lib/auth";
 import { certificateName } from "../../../lib/certificates";
 import { fiscalYear, forms, moneyLabel, titles } from "../../../lib/catalog";
-import { hasRole, InputError, isSuperAdmin, isoDate, pilot, query, reference, type Account, type PortalRequest } from "../../../lib/db";
-import { certificates, notifications, officeQueue, recent, report, requestDetails } from "../../../lib/read-model";
+import { hasRole, InputError, isSuperAdmin, isoDate, manualTesting, portalAccountAllowed, portalMode, query, reference, requestOpen, type Account, type PortalRequest } from "../../../lib/db";
+import { cashIncentiveCart, cashIncentivePayment, certificates, notifications, officeQueue, recent, report, requestDetails } from "../../../lib/read-model";
+import { checkoutMethod } from "../../../lib/payments";
 import { memberRecord, members } from "../../../lib/register";
 import { feeVersions, stageFor } from "../../../lib/workflow";
 import { officeAddress, ServiceCards, Status, T } from "../../ui/common";
-import { ActionForm, NewPasswordInput, RequestForm } from "../../ui/forms";
+import { ActionForm, AwaitIssuance, NewPasswordInput, RequestForm, TestVerificationCode } from "../../ui/forms";
+import { CashCart } from "../../ui/cash-cart";
 import { PublicFrame } from "../../ui/public";
 import { dateLabel, RecordView } from "../../ui/record";
 import { Workspace } from "../../ui/workspace";
@@ -25,21 +27,24 @@ function Input({ name,label,type="text",initial,required=true,autoComplete }: {n
     autoComplete={autoComplete}
     maxLength={type==="password" ? 128 : 180} inputMode={name==="code" ? "numeric" : undefined}/></label>;
 }
-function AuthPage({ screen,reset,passwordMinimum }: {screen:string;reset:boolean;passwordMinimum:number}) {
+function AuthPage({ screen,reset,passwordMinimum,testCode }: {screen:string;reset:boolean;passwordMinimum:number;testCode?:string}) {
   const titles:Record<string,string> = {"sign-in":"Sign in","register":"Create an applicant account","recover":"Recover your password","password":"Change your password","code":"Enter your verification code"};
   const isSignIn = screen==="sign-in";
+  const mode = portalMode();
+  const identity = mode==="cash-incentive" ? "Member ID" : "Username or member ID";
+  const unavailable = (screen==="register" && mode!=="full") || (screen==="recover" && mode==="closed");
   const label = screen==="code" ? reset ? "Reset password and sign in" : "Verify and sign in" : screen==="recover" ? "Send verification code" : titles[screen];
   return <PublicFrame><div className="site-width auth-layout"><div className="auth-copy">
     <p className="eyebrow"><LockKeyhole size={18}/> <T en="Secure access" bn="নিরাপদ প্রবেশ"/></p><h1>{titles[screen]}</h1>
-    <p>{isSignIn ? "Use your four-digit member ID or applicant email address." :
-      screen==="code" ? "If the account is eligible, the portal sends a six-digit code to its registered email." :
-      screen==="password" ? `Use at least ${passwordMinimum} characters for your new password.` : screen==="recover" ? "Enter your member ID or applicant email." : "Verify your email before starting your membership application."}</p>
+    <p>{isSignIn ? mode==="cash-incentive" ? "Use your four-digit member ID to access Cash Incentive." : "Use your four-digit member ID or applicant email address." :
+      screen==="code" ? manualTesting() ? "Use the six-digit test code shown in this browser." : "If the account is eligible, the portal sends a six-digit code to its registered email." :
+      screen==="password" ? `Use at least ${passwordMinimum} characters for your new password.` : screen==="recover" ? mode==="cash-incentive" ? "Enter your member ID." : "Enter your member ID or applicant email." : "Verify your email before starting your membership application."}</p>
     <p className="muted">Need help? <a className="text-link" href="mailto:info@banglacraft.org">Contact the Secretariat</a>.</p>
   </div><div className="panel auth-panel">
-    {pilot() && isSignIn && <p className="notice">Member and applicant access will open when the portal launches.</p>}
-    {pilot() && ["register","recover"].includes(screen) ? <div className="notice">This service will open when the portal launches.</div> :
+    {mode==="closed" && isSignIn && <p className="notice">Member and applicant access will open when the portal launches.</p>}
+    {unavailable ? <div className="notice">This service is currently unavailable.</div> :
       <ActionForm operation={screen} label={label}>
-        {["sign-in","recover"].includes(screen) && <Input name="username" label="Username or member ID" autoComplete="username"/>}
+        {["sign-in","recover"].includes(screen) && <Input name="username" label={identity} autoComplete="username"/>}
         {screen==="register" && <><Input name="name" label="Your name" autoComplete="name"/><Input name="email" label="Email address" autoComplete="email" type="email"/></>}
         {screen==="code" && <Input name="code" label="Verification code" autoComplete="one-time-code"/>}
         {screen==="password" && <Input name="current" label="Current password" autoComplete="current-password" type="password"/>}
@@ -47,7 +52,8 @@ function AuthPage({ screen,reset,passwordMinimum }: {screen:string;reset:boolean
         {(screen==="register" || screen==="password" || (screen==="code" && reset)) &&
           <NewPasswordInput label={screen==="register" ? "Password" : "New password"} minimum={passwordMinimum}/>}
       </ActionForm>}
-    {isSignIn && !pilot() && <div className="form-links"><Link href="/portal/recover">Forgot password?</Link><Link href="/portal/register">New applicant?</Link></div>}
+    {testCode && <TestVerificationCode code={testCode}/>}
+    {isSignIn && mode!=="closed" && <div className="form-links"><Link href="/portal/recover">Forgot password?</Link>{mode==="full" && <Link href="/portal/register">New applicant?</Link>}</div>}
     {isSignIn && <Link className="text-link" href="/backoffice"><T en="Staff and vendor sign-in" bn="কর্মী ও ভেন্ডর প্রবেশ"/></Link>}
     {!isSignIn && screen!=="password" && <Link className="text-link" href="/portal/sign-in">Back to sign in</Link>}
   </div></div></PublicFrame>;
@@ -85,6 +91,11 @@ async function Home({ account }: {account:Account}) {
     <Link className="btn" href={application ? `/portal/request/${application.id}` : "/portal/new/membership"}>{application ? "View application" : "Start application"}</Link></div>
     <section className="panel"><h2>Recent activity</h2><RequestList rows={rows.slice(0,5)}/></section></>;
   const paid = member?.paid_through >= fiscalYear();
+  if (portalMode()==="cash-incentive") return <><Heading title="Cash Incentive" sub={member?.name || account.name}/>
+    <div className="welcome"><div><h2>Cash Incentive Certificate</h2><p>{paid ? "Submit applications and pay approved charges together." : "Contact the Secretariat to bring your membership dues up to date before applying."}</p></div>
+      <Link className="btn" href="/portal/cart">View Cash Incentive cart</Link></div>
+    <Link className="btn btn-outline" href="/portal/new/profile"><Building2 size={18}/>Update profile or authorized signature</Link>
+    <section className="panel"><h2>Recent requests</h2><RequestList rows={rows.filter(row=>requestOpen(row.kind)).slice(0,5)}/></section></>;
   return <><Heading title="Member overview" sub={member?.name || account.name}/>
     <div className="welcome"><div><p className="eyebrow"><ShieldCheck size={17}/> Membership · {account.username}</p><h2>{paid ? "Your annual dues are current" : "Manage your annual dues"}</h2>
     <p>{paid ? `Paid through June 30, ${member?.paid_through}.` : "Annual dues are ৳5,000 for each July–June membership year."}</p></div>
@@ -177,6 +188,46 @@ function History() {
       <Input name="serial" label="Member ID"/><Input name="date" label="Original issue date" type="date"/><Input name="expires" label="Expiry date" type="date"/><label className="field"><span>Certificate PDF</span><input type="file" name="file" accept="application/pdf" required/></label>
     </ActionForm></section></div></>;
 }
+async function Cart({ account }: {account:Account}) {
+  const rows = await cashIncentiveCart(account);
+  return <><Heading title="Cash Incentive cart" sub="Track each application and pay approved charges together.">
+    <Link className="btn" href="/portal/new/cash-incentive">Start an application</Link>
+  </Heading><section className="panel">{rows.length ?
+    <CashCart applications={rows.map(row => ({ ...row,reference:reference(row.id) }))} method={checkoutMethod()}/> :
+    <Empty text="Submitted Cash Incentive applications will appear here."/>}</section></>;
+}
+async function CartPayment({ account,id }: {account:Account;id:string}) {
+  const { payment,applications } = await cashIncentivePayment(account,id);
+  const messages:Record<string,string> = {
+    credited:payment.channel === "test" ? "Test payment confirmed" : "Payment verified", "risk review":"Payment under review", duplicate:"Payment requires reconciliation",
+    failed:"Payment did not complete", cancelled:"Payment cancelled",
+  };
+  const status = messages[payment.stage] || (payment.active ? "Awaiting payment confirmation" : "Checkout expired");
+  const resumeUrl = payment.active && payment.stage === "started" && checkoutMethod() === "sslcommerz" ? payment.url : null;
+  return <><Link className="text-link" href="/portal/cart">Back to Cash Incentive cart</Link>
+    <Heading title="Cash Incentive payment" sub={reference(payment.id)}/>
+    {(payment.active ||
+      (payment.stage === "credited" && applications.some(row => row.state === "issuing"))) && <AwaitIssuance/>}
+    <section className="panel payment-panel"><div><h2>{status}</h2><p className="amount">৳{moneyLabel(payment.amount)}</p>
+      {payment.reference && <p className="muted">Payment reference {payment.reference}</p>}</div>
+      {resumeUrl && <a href={resumeUrl} className="btn">Continue to SSLCommerz</a>}</section>
+    <section className="panel"><h2>Applications in this checkout</h2><div className="stack">
+      {applications.map(row => <div className="payment-row" key={row.id}>
+        <div><Link className="text-link" href={`/portal/request/${row.id}`}>{reference(row.id)}</Link>
+          <p className="muted">৳{moneyLabel(row.amount)} · <Status value={row.state}/></p></div>
+        {row.certificate && <a className="btn btn-outline" href={`/api/files/${row.certificate}?type=certificate`}><Download size={18}/>Download certificate</a>}
+      </div>)}
+    </div></section></>;
+}
+async function TestInbox() {
+  const messages = await query<{id:string;recipient:string;subject:string;body:string;created_at:Date}>(`select id,recipient,subject,body,created_at
+    from dev_mail where subject<>'Banglacraft verification code' order by id desc limit 30`);
+  return <><Heading title="Test email inbox" sub="View temporary member credentials and service emails generated during testing."/>
+    <section className="panel">{messages.length ? messages.map(message => <details className="decision-options" key={message.id}>
+      <summary>{message.subject}</summary><p className="muted">{message.recipient} · {dateLabel(message.created_at)}</p>
+      <p className="pre-line">{message.body}</p>
+    </details>) : <Empty text="No test emails yet."/>}</section></>;
+}
 async function getContent(account:Account,path:string[],search:SearchParams) {
   const [screen,id,action] = path;
   const staff = account.kind==="staff";
@@ -186,6 +237,7 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
   }
   if (screen==="home" && !id && !staff) return <Home account={account}/>;
   if (screen==="office" && !id && staff) return <Office account={account} search={search}/>;
+  if (screen==="test-inbox" && !id && staff && account.office==="secretary" && manualTesting()) return <TestInbox/>;
   if (screen==="reports" && !id && staff) return <Reports search={search}/>;
   if (screen==="members" && staff) return id ? <MemberProfile serial={id} account={account}/> : <RegisterList search={search}/>;
   if (screen==="fees" && !id && staff) {
@@ -193,6 +245,11 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
     return <Fees account={account}/>;
   }
   if (screen==="history" && !id && hasRole(account,"operator")) return <History/>;
+  if (screen==="cart" && account.kind==="member") {
+    if (!id) return <Cart account={account}/>;
+    if (id==="payment" && action && path.length===3) return await CartPayment({account,id:action});
+    notFound();
+  }
   if (screen==="requests" && !id && !staff) return <><Heading title="My requests" sub="Open a request to check its status or continue a draft."/><section className="panel"><RequestList rows={await recent(account)}/></section></>;
   if (screen==="notifications" && !id) {
     const messages = await notifications(account);
@@ -208,7 +265,7 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
         <div><strong>{certificateName(cert.kind)}</strong><p className="muted">Issued {dateLabel(cert.issued_on)}{cert.expires_on && " · Valid through "+dateLabel(cert.expires_on)}</p></div>
         <a className="btn btn-outline" href={`/api/files/${cert.id}?type=certificate`}><Download size={18}/>Download</a></div>)}</div> : <Empty text="Issued certificates will appear here."/>}</section></>;
   }
-  if (screen==="new" && id && !staff && Object.hasOwn(forms,id) && (account.kind==="applicant" ? id==="membership" : id!=="membership")) {
+  if (screen==="new" && id && !staff && requestOpen(id) && Object.hasOwn(forms,id) && (account.kind==="applicant" ? id==="membership" : id!=="membership")) {
     const member = account.company_id ? await memberRecord(account.username) : null;
     const initial:PortalRequest["data"] = {};
     if (id==="membership") Object.assign(initial,{ email:account.email || "",representative:account.name });
@@ -224,7 +281,7 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
     const details = await requestDetails(account,id);
     const {row,limited} = details;
     if (action==="edit") {
-      const mayEdit = staff ? !limited && row.state!=="approver" && stageFor(account,row) : ["draft","corrections"].includes(row.state);
+      const mayEdit = staff ? !limited && row.state!=="approver" && stageFor(account,row) : requestOpen(row.kind) && ["draft","corrections"].includes(row.state);
       if (!mayEdit) notFound();
       return <><Link className="text-link" href={`/portal/request/${row.id}`}>Back to request</Link><Heading title={titles[row.kind]} sub={reference(row.id)}/>
         <RequestForm kind={row.kind} id={row.id} initial={row.data} assets={details.assets as {id:string;name:string;category:string}[]} staff={staff} correction={row.state==="corrections"}/></>;
@@ -240,17 +297,19 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
   notFound();
 }
 export default async function Portal({ params,searchParams }: {params:Promise<{path?:string[]}>;searchParams:Promise<SearchParams>}) {
-  const [{ path = [] },search,account] = await Promise.all([params,searchParams,currentAccount()]);
+  const [{ path = [] },search,session] = await Promise.all([params,searchParams,currentAccount()]);
+  const account = session && portalAccountAllowed(session) ? session : undefined;
   const [screen] = path;
   if (!screen) redirect(account ? accountHome(account) : "/portal/sign-in");
   if (["sign-in","register","recover","code","password"].includes(screen)) {
     if (screen==="password" && !account) redirect("/portal/sign-in");
     if (screen!=="password" && account) redirect(accountHome(account));
-    return <AuthPage screen={screen} reset={search.reset==="1"} passwordMinimum={minimumPasswordLength(account?.kind)}/>;
+    const reset = search.reset==="1";
+    const testCode = screen==="code" ? await manualVerificationCode(reset) : undefined;
+    return <AuthPage screen={screen} reset={reset} passwordMinimum={minimumPasswordLength(account?.kind)} testCode={testCode}/>;
   }
-  if (!account) redirect(["office","members","reports","fees","history","staff"].includes(screen) ? "/backoffice" : "/portal/sign-in");
+  if (!account) redirect(["office","members","reports","fees","history","staff","test-inbox"].includes(screen) ? "/backoffice" : "/portal/sign-in");
   if (account.must_change) redirect("/portal/password");
-  if (pilot() && account.kind!=="staff") redirect("/portal/sign-in");
   let content;
   try { content = await getContent(account,path,search); }
   catch (error) { if (error instanceof InputError && [403,404].includes(error.status)) notFound(); throw error; }

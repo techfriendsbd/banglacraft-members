@@ -2,12 +2,12 @@ import Link from "next/link";
 import { Download, FileText, ShieldCheck } from "lucide-react";
 import { certificateName } from "../../lib/certificates";
 import { documents, forms, moneyLabel, titles } from "../../lib/catalog";
-import { hasRole, isoDate, reference, type Account } from "../../lib/db";
-import { onlinePayments } from "../../lib/payments";
+import { hasRole, isoDate, reference, requestOpen, type Account } from "../../lib/db";
+import { checkoutMethod } from "../../lib/payments";
 import { requestDetails } from "../../lib/read-model";
 import { stageFor } from "../../lib/workflow";
 import { Status } from "./common";
-import { ActionForm, AwaitIssuance } from "./forms";
+import { ActionForm, AwaitIssuance, CheckoutForm } from "./forms";
 
 export function dateLabel(value: string | Date) {
   if (!value) return "—";
@@ -16,17 +16,23 @@ export function dateLabel(value: string | Date) {
 export function RecordView({ details, account }: {details:Awaited<ReturnType<typeof requestDetails>>;account:Account}) {
   const { row,assets,timeline,payments,certificate,limited } = details;
   const staff = account.kind==="staff";
+  const cashIncentive = row.kind==="cash-incentive";
+  const method = checkoutMethod();
   const allowed = stageFor(account,row);
-  const memberEdit = !staff && ["draft","corrections"].includes(row.state);
+  const memberEdit = !staff && requestOpen(row.kind) && ["draft","corrections"].includes(row.state);
   const recordCash = staff && hasRole(account,"operator") && !limited && row.state==="payment" &&
-    !payments.some(p=>["recorded","reviewed","risk review","credited"].includes(p.stage));
+    !payments.some(p=>["recorded","reviewed","risk review","credited"].includes(p.stage) || (cashIncentive && p.active_online));
   return <><Link href={staff ? "/portal/office" : "/portal/requests"} className="text-link">All {staff ? "work items" : "requests"}</Link>
-    <div className="workspace-title"><div><p className="eyebrow">{reference(row.id)}</p><h1>{titles[row.kind]}</h1></div><Status value={row.state}/></div>
+    <div className="workspace-title"><div><p className="eyebrow">{reference(row.id)}</p><h1>{titles[row.kind]}</h1></div>
+      <div className="actions"><Status value={row.state}/>{cashIncentive && !staff && row.state!=="payment" &&
+        <Link className="btn btn-outline" href="/portal/cart">View Cash Incentive cart</Link>}</div></div>
     {certificate && <article className="notice success"><ShieldCheck size={22}/><div><strong>Certificate ready to download</strong><p><a className="text-link" href={`/api/files/${certificate.id}?type=certificate`}><Download size={17}/>Download {certificateName(certificate.kind)}</a></p></div></article>}
     {row.state==="issuing" && <div className="notice"><AwaitIssuance/>Approval is recorded. The certificate will appear here when it is ready.
       {(!staff || hasRole(account,"operator","approver")) && <ActionForm operation="decision" base={{id:row.id,action:"retry"}} label="Retry issuance" secondary/>}</div>}
-    {row.state==="payment" && <div className="panel payment-panel"><div><h2>Payment due</h2><p className="amount">৳{moneyLabel(row.amount)}</p><p className="muted">Membership year ending June {row.year}</p></div>
-      {!staff && (onlinePayments() ? <ActionForm operation="checkout" base={{id:row.id}} label="Pay with SSLCommerz"/> : <p className="muted">Contact the Secretariat to pay at the Banglacraft office.</p>)}</div>}
+    {row.state==="payment" && <div className="panel payment-panel"><div><h2>Payment due</h2><p className="amount">৳{moneyLabel(row.amount)}</p>
+      {!cashIncentive && <p className="muted">Membership year ending June {row.year}</p>}</div>
+      {!staff && requestOpen(row.kind) && (cashIncentive ? <Link className="btn" href="/portal/cart">View Cash Incentive cart</Link> : method ?
+        <CheckoutForm method={method} id={row.id} amount={row.amount}/> : <p className="muted">Contact the Secretariat to pay at the Banglacraft office.</p>)}</div>}
     {(row.summary.fob || limited) && <section className="panel"><h2>Approval summary</h2><dl className="fee-list">
       <div><dt>Request reference</dt><dd>{reference(row.id)}</dd></div>
       <div><dt>Verified net FOB</dt><dd>{row.summary.fob ? `USD ${moneyLabel(Number(row.summary.fob))}` : "—"}</dd></div>
@@ -52,7 +58,8 @@ export function RecordView({ details, account }: {details:Awaited<ReturnType<typ
       <label className="field"><span>Receipt date</span><input name="date" type="date" max={isoDate()} defaultValue={isoDate()} required/></label></div>
     </ActionForm></section>}
     {payments.length>0 && <section className="panel"><h2>Payments</h2><div className="stack">{payments.map(p=><div className="payment-row" key={p.id}>
-      <div><strong>{p.channel==="cash" ? "Office cash" : "Online payment"} · ৳{moneyLabel(p.amount)}</strong><p className="muted">{p.stage}{p.reference && ` · ${p.reference}`}{p.receipt_date && ` · ${dateLabel(p.receipt_date)}`}</p></div>
+      <div><strong>{p.channel==="cash" ? "Office cash" : p.channel==="test" ? "Test payment" : "Online payment"} · ৳{moneyLabel(p.amount)}</strong><p className="muted">{p.stage}{p.reference && ` · ${p.reference}`}{p.receipt_date && ` · ${dateLabel(p.receipt_date)}`}</p>
+        {!staff && cashIncentive && p.channel!=="cash" && <Link className="text-link" href={`/portal/cart/payment/${p.id}`}>View checkout</Link>}</div>
       {row.state==="payment" && !limited && p.stage==="recorded" && hasRole(account,"reviewer") && <ActionForm operation="cash" base={{id:row.id,payment:p.id,action:"review"}} label="Verify receipt" secondary/>}
       {row.state==="payment" && p.stage==="reviewed" && hasRole(account,"approver") && <ActionForm operation="cash" base={{id:row.id,payment:p.id,action:"confirm"}} label="Confirm receipt"/>}
       {row.state==="payment" && p.stage==="risk review" && hasRole(account,"approver") && <ActionForm operation="cash" base={{id:row.id,payment:p.id,action:"clear-risk"}} label="Confirm customer verification"><label className="field"><span>Customer verification evidence</span><textarea name="note" required minLength={10}/></label></ActionForm>}
@@ -66,9 +73,19 @@ export function RecordView({ details, account }: {details:Awaited<ReturnType<typ
         {Array.isArray(row.data.lines) && <><h3>Goods lines</h3><ul>{row.data.lines.map((line,index)=><li key={index}>{[line.description,line.hs,line.quantity,line.unit,line.unitValue].join(" · ")}</li>)}</ul>{row.data.rounding && <div className="notice">Goods line total {String(row.data.rounding)} differs from the invoice total.</div>}</>}
         {row.kind==="letter" && row.summary.prose && <><h3>Letter draft · {row.summary.reference}</h3><p className="pre-line">{row.summary.prose}</p></>}
         {row.kind==="renewal" && <p>Annual membership dues for the year ending June {row.year}.</p>}
-        {(assets.length>0 || row.signature) && <><h3>Supporting documents</h3><ul className="file-list">
-          {assets.map(asset=><li key={asset.id}><FileText size={17}/><a href={`/api/files/${asset.id}`}>{asset.name}</a><small>{documents[row.kind]?.find(doc=>doc.key===asset.category)?.label}</small></li>)}
-          {row.signature && <li><FileText size={17}/><a href={`/api/files/${row.id}?type=preview`}>Cash Incentive review PDF</a></li>}</ul></>}
+        {(assets.length>0 || row.signature) && <><h3>Supporting documents</h3>
+          {cashIncentive ? <>
+            {row.signature && <ul className="file-list"><li><FileText size={17}/><a href={`/api/files/${row.id}?type=preview`}>Cash Incentive review PDF</a></li></ul>}
+            {documents[row.kind].map(doc => {
+              const files = assets.filter(asset => asset.category===doc.key);
+              return files.length>0 && <div key={doc.key}><h4>{doc.label}</h4><ul className="file-list">
+                {files.map(asset => <li key={asset.id}><FileText size={17}/><a href={`/api/files/${asset.id}`}>{asset.name}</a></li>)}
+              </ul></div>;
+            })}
+          </> : <ul className="file-list">
+            {assets.map(asset=><li key={asset.id}><FileText size={17}/><a href={`/api/files/${asset.id}`}>{asset.name}</a><small>{documents[row.kind]?.find(doc=>doc.key===asset.category)?.label}</small></li>)}
+          </ul>}
+        </>}
       </section>
       <section className="panel"><h2>{staff ? "Audit history" : "Request timeline"}</h2><ol className="timeline">
         {timeline.map((entry,index)=><li key={index}><time>{dateLabel(entry.created_at)}</time><strong>{entry.action}</strong>

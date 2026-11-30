@@ -1,5 +1,9 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { mock } from "node:test";
 import pg from "pg";
+import { issueRequests } from "../lib/certificates";
+import type { Account } from "../lib/db";
+import { gatewayNotification, startPayment } from "../lib/payments";
 
 const base = process.env.PLAYWRIGHT_BASE_URL || "http://127.0.0.1:3215";
 const db = new pg.Pool({ connectionString:process.env.DATABASE_URL });
@@ -30,8 +34,9 @@ async function staff(page:Page, identity:string, password = "TestStaff!12345") {
   await expect(page.getByRole("heading",{name:"Work queue"})).toBeVisible();
 }
 async function member(page:Page, id:string, email:string) {
+  const cashOnly = process.env.PORTAL_CASH_INCENTIVE === "1";
   await page.goto("/portal/sign-in");
-  await page.getByLabel("Username or member ID").fill(id);
+  await page.getByLabel(cashOnly ? "Member ID" : "Username or member ID",{exact:true}).fill(id);
   await page.getByLabel("Password",{exact:true}).fill("TestMember!12345");
   await page.getByRole("button",{name:"Sign in",exact:true}).click();
   await expect(page.getByRole("heading",{name:"Enter your verification code"})).toBeVisible();
@@ -42,9 +47,64 @@ async function member(page:Page, id:string, email:string) {
   await expect(page.getByLabel("New password")).toHaveAttribute("minlength","12");
   await page.getByLabel("New password").fill("UpdatedMember!12345");
   await page.getByRole("button",{name:"Change your password"}).click();
-  await expect(page.getByRole("heading",{name:"Member overview"})).toBeVisible();
+  await expect(page.getByRole("heading",{name:cashOnly ? "Cash Incentive" : "Member overview",exact:true})).toBeVisible();
 }
 test.afterAll(() => db.end());
+
+test("Cash Incentive-only launch closes unrelated member services and applicant registration",async ({page,browser}) => {
+  test.skip(process.env.PORTAL_CASH_INCENTIVE!=="1","Requires the Cash Incentive launch configuration.");
+  await member(page,"0003","clay@example.test");
+  await expect(page.getByRole("link",{name:"View Cash Incentive cart"})).toBeVisible();
+  await expect(page.getByRole("link",{name:"Update profile or authorized signature"})).toBeVisible();
+  await expect(page.getByRole("link",{name:"Renew membership"})).toHaveCount(0);
+  for (const kind of ["renewal","letter","noc","origin","enquiry"]) {
+    expect((await page.request.get(base+`/portal/new/${kind}`)).status()).toBe(404);
+    await api(page.request,"save",{kind,data:{}},403);
+  }
+  const profile = await api(page.request,"save",{kind:"profile",data:{}});
+  expect(profile.id).toBeTruthy();
+  const applicant = await browser.newPage({baseURL:base});
+  await applicant.goto("/portal/register");
+  await expect(applicant.getByRole("button",{name:"Create an applicant account"})).toHaveCount(0);
+  await api(applicant.request,"register",{name:"Synthetic Applicant",email:"cash-launch@example.test",password:"SyntheticApplicant!12345"},503);
+  await applicant.close();
+});
+
+test("manual test portal shows the OTP and advances renewal only after payment confirmation",async ({page}) => {
+  test.skip(process.env.PORTAL_MANUAL_TEST!=="1","Requires the isolated manual test portal.");
+  await page.goto("/portal/sign-in");
+  await page.getByLabel("Username or member ID").fill("0002");
+  await page.getByLabel("Password",{exact:true}).fill("TestMember!12345");
+  await page.getByRole("button",{name:"Sign in",exact:true}).click();
+  const otp = page.getByRole("dialog",{name:"Your test verification code"});
+  await expect(otp).toBeVisible();
+  const verification = (await otp.innerText()).match(/\b\d{6}\b/)![0];
+  await otp.getByRole("button",{name:"Continue"}).click();
+  await page.getByLabel("Verification code",{exact:true}).fill(verification);
+  await page.getByRole("button",{name:"Verify and sign in"}).click();
+  await page.getByLabel("Current password").fill("TestMember!12345");
+  await page.getByLabel("New password").fill("UpdatedMember!12345");
+  await page.getByRole("button",{name:"Change your password"}).click();
+  await page.getByRole("link",{name:"Renew membership"}).click();
+  await page.getByRole("button",{name:"Continue to payment"}).click();
+  await expect(page.getByRole("heading",{name:"Payment due"})).toBeVisible();
+  const pay = page.getByRole("button",{name:"Pay with test confirmation"});
+  const requestId = page.url().split("/").at(-1)!;
+  page.once("dialog",dialog=>dialog.dismiss());
+  await pay.click();
+  const {rows:[unpaid]} = await db.query("select count(*)::int as total from payments where request_id=$1",[requestId]);
+  expect(unpaid.total).toBe(0);
+  page.once("dialog",async dialog => {
+    expect(dialog.message()).toContain("৳5,000");
+    await dialog.accept();
+  });
+  await pay.click();
+  await expect(page.getByRole("link",{name:"Download Membership Certificate"})).toBeVisible({timeout:15000});
+  const {rows:[payment]} = await db.query("select channel,stage,amount,gateway_id from payments where request_id=$1",[requestId]);
+  expect(payment).toEqual({channel:"test",stage:"credited",amount:5000,gateway_id:null});
+  const {rows:[mail]} = await db.query("select count(*)::int as total from dev_mail where recipient='cane@example.test' and subject='Banglacraft verification code'");
+  expect(mail.total).toBe(0);
+});
 
 test("landing page, services, localization, dark mode and mobile navigation",async ({page}) => {
   await page.goto("/");
@@ -231,7 +291,7 @@ test("applicant submits membership, three cash stages, staff approvals, credenti
   await office.close();
 });
 
-test("Cash Incentive redacts all attachments and identities for a President with overlapping roles",async ({browser,page}) => {
+test("Cash Incentive keeps applications private and credits two approved charges in one checkout",async ({browser,page}) => {
   await member(page,"0001","loom@example.test");
   const operator = await browser.newPage({ baseURL:base });
   await staff(operator,"STAFF001");
@@ -250,12 +310,17 @@ test("Cash Incentive redacts all attachments and identities for a President with
   const {id} = await api(page.request,"save",{kind:"cash-incentive",data});
   const asset = await upload(page.request,id,"forwarding");
   for (const category of ["order","invoice","exp","packing","lading","shipping","prc"]) await upload(page.request,id,category);
+  await upload(page.request,id,"invoice");
   await api(page.request,"submit",{id});
+  const { rows:[submitted] } = await db.query("select signature,submitted_at,submitted_data from requests where id=$1",[id]);
+  expect(submitted.submitted_at).toBeInstanceOf(Date);
+  expect(submitted.submitted_data.invoice).toBe("INV1");
   const request = "/portal/request/"+id;
   await operator.goto(request);
   await expect(operator.getByText("CONFIDENTIAL BUYER")).toBeVisible();
   const preview = await operator.request.get(base+`/api/files/${id}?type=preview`);
   expect(preview.status(),await preview.text().then(s=>s.slice(0,100))).toBe(200);
+  await expect(operator.getByRole("link",{name:"invoice.pdf"})).toHaveCount(2);
   await api(operator.request,"decision",{id,action:"advance",fob:"263.49"});
   const reviewer = await browser.newPage({ baseURL:base });
   await staff(reviewer,"STAFF002");
@@ -274,8 +339,112 @@ test("Cash Incentive redacts all attachments and identities for a President with
   await expect(president.getByText("Payment due",{exact:true})).toBeVisible();
   const { rows:[requestRow] } = await db.query("select state,signature from requests where id=$1",[id]);
   expect(requestRow.state).toBe("payment");
-  expect(requestRow.signature).toBeTruthy();
+  expect(requestRow.signature).toBe(submitted.signature);
+  await api(page.request,"test-checkout",{ids:[id],confirmed:true},404);
+
+  expect((await operator.request.post(base+"/api/portal/member-signature",{headers:{origin:base},multipart:{
+    serial:"0001",file:{name:"replacement.png",mimeType:"image/png",buffer:png},
+  }})).status()).toBe(200);
+  const submitAnother = async (invoice:string) => {
+    const { id:other } = await api(page.request,"save",{kind:"cash-incentive",data:{ ...data,invoice }});
+    for (const category of ["forwarding","order","invoice","exp","packing","lading","shipping","prc"]) await upload(page.request,other,category);
+    await api(page.request,"submit",{id:other});
+    return other as string;
+  };
+  const second = await submitAnother("INV2");
+  const pending = await submitAnother("INV3");
+  await api(operator.request,"decision",{id:second,action:"advance",fob:"1000.01"});
+  await api(reviewer.request,"decision",{id:second,action:"advance"});
+  await api(president.request,"decision",{id:second,action:"advance"});
+  await page.goto("/portal/cart");
+  await expect(page.getByRole("heading",{name:"Cash Incentive cart"})).toBeVisible();
+  await expect(page.getByRole("cell",{name:"৳450"})).toBeVisible();
+  await expect(page.getByRole("cell",{name:"৳720"})).toBeVisible();
+  await expect(page.getByRole("cell",{name:"Submitted"})).toBeVisible();
+  const { rows:signatures } = await db.query("select id,signature from requests where id=any($1::uuid[])",[[id,second]]);
+  expect(signatures.find(row=>row.id===id)?.signature).toBe(submitted.signature);
+  expect(signatures.find(row=>row.id===second)?.signature).not.toBe(submitted.signature);
+  await verifyCashIncentiveCheckout(page,id,second,pending);
+
+  await api(operator.request,"decision",{id:pending,action:"advance",fob:"263.49"});
+  await api(reviewer.request,"decision",{id:pending,action:"advance"});
+  const correction = await api(president.request,"decision",{id:pending,action:"correct",note:"Clarify the export declaration."});
+  expect(correction.path).toBe("/portal/office");
+  await page.goto("/portal/cart");
+  await expect(page.getByRole("cell",{name:"Needs Corrections"})).toBeVisible();
+
   await page.getByRole("button",{name:"Sign out",exact:true}).click();
   await expect(page).toHaveURL(base+"/");
   await operator.close(); await reviewer.close(); await president.close();
 });
+
+async function verifyCashIncentiveCheckout(page:Page,first:string,second:string,pending:string) {
+  const { rows:[account] } = await db.query<Account>("select * from accounts where username='0001'");
+  const { rows:[other] } = await db.query<Account>("select * from accounts where username='0003'");
+  await db.query("update companies set profile=profile||'{\"phone\":\"01712345678\"}'::jsonb where id=$1",[account.company_id]);
+  const config = { SSL_MODE:"sandbox",SSL_TEST_STORE:"synthetic",SSL_TEST_PASSWORD:"synthetic" };
+  const previousConfig = Object.keys(config).map(key => [key,process.env[key]] as const);
+  Object.assign(process.env,config);
+  let transactionId = "";
+  const fetch = mock.method(globalThis,"fetch",(input: URL | string, init?:RequestInit) => {
+    const url = new URL(input);
+    expect(url.hostname).toBe("sandbox.sslcommerz.com");
+    if (url.pathname.endsWith("/api.php")) {
+      const payload = init?.body as URLSearchParams;
+      expect(payload.get("total_amount")).toBe("1170");
+      expect(payload.get("currency")).toBe("BDT");
+      transactionId = payload.get("tran_id")!;
+      return Promise.resolve(Response.json({ status:"SUCCESS",GatewayPageURL:"https://sandbox.sslcommerz.com/checkout",sessionkey:"synthetic-session" }));
+    }
+    if (url.pathname.endsWith("merchantTransIDvalidationAPI.php")) {
+      return Promise.resolve(Response.json({ APIConnect:"DONE", status:"CANCELLED",tran_id:transactionId,sessionkey:"synthetic-session" }));
+    }
+    const amount = url.searchParams.get("val_id")==="wrong-amount" ? "450" : "1170";
+    return Promise.resolve(Response.json({ status:"VALID",tran_id:transactionId,amount,currency:"BDT",risk_level:"0",bank_tran_id:"Synthetic checkout" }));
+  });
+  try {
+    await expect(startPayment(other,{ids:[first,second]})).rejects.toMatchObject({ status:403 });
+    await expect(startPayment(account,{ids:[first,pending]})).rejects.toMatchObject({ status:409 });
+    await expect(startPayment(account,{id:first})).rejects.toMatchObject({ status:403 });
+    await startPayment(account,{ids:[first,second,first]});
+    const returnForm = new FormData();
+    returnForm.set("tran_id",transactionId);
+    const cancelled = await gatewayNotification("cancel",returnForm);
+    await page.goto(cancelled.path);
+    await expect(page.getByRole("heading",{name:"Payment cancelled"})).toBeVisible();
+
+    const submissions = await Promise.allSettled([startPayment(account,{ids:[first,second]}),startPayment(account,{ids:[second,first]})]);
+    expect(submissions.filter(result=>result.status==="fulfilled")).toHaveLength(1);
+    expect(submissions.find(result=>result.status==="rejected")).toMatchObject({ reason:{ status:409 } });
+    const { rows:allocations } = await db.query(`select a.request_id,a.amount,p.stage from payment_allocations a
+      join payments p on p.id=a.payment_id where p.gateway_id=$1 order by a.amount`,[transactionId]);
+    expect(allocations).toEqual([{request_id:first,amount:450,stage:"started"},{request_id:second,amount:720,stage:"started"}]);
+    returnForm.set("tran_id",transactionId);
+    returnForm.set("val_id","wrong-amount");
+    expect((await gatewayNotification("success",returnForm)).issuingIds).toEqual([]);
+    const {rows:[before]} = await db.query("select count(*)::int as count from certificates where request_id=any($1::uuid[])",[[first,second]]);
+    expect(before.count).toBe(0);
+
+    returnForm.set("val_id","synthetic-valid");
+    const verified = await gatewayNotification("ipn",returnForm);
+    expect(verified.issuingIds.sort()).toEqual([first,second].sort());
+    await issueRequests(verified.issuingIds);
+    expect((await gatewayNotification("ipn",returnForm)).issuingIds).toEqual([]);
+    const { rows:states } = await db.query("select id,state from requests where id=any($1::uuid[])",[[first,second,pending]]);
+    expect(states.find(row=>row.id===pending)?.state).toBe("operator");
+    expect(states.filter(row=>row.state==="issued")).toHaveLength(2);
+    const {rows:[ledger]} = await db.query(`select count(*)::int as count,sum(amount)::int as total from request_payments
+      where request_id=any($1::uuid[]) and stage='credited'`,[[first,second,pending]]);
+    expect(ledger).toEqual({count:2,total:1170});
+    await page.goto(verified.path);
+    await expect(page.getByRole("heading",{name:"Payment verified"})).toBeVisible();
+    await expect(page.getByRole("link",{name:"Download certificate"})).toHaveCount(2);
+    expect(fetch.mock.callCount()).toBe(6);
+  } finally {
+    mock.restoreAll();
+    for (const [key,value] of previousConfig) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}

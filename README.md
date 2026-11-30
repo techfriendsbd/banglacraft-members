@@ -31,6 +31,7 @@ The public site and staff sign-in are available in the default deployment. In pr
 | Setting | Purpose |
 | --- | --- |
 | `PORTAL_OPEN=1` | Enable member sign-in and applicant registration after activation checks. |
+| `PORTAL_CASH_INCENTIVE=1` | With `PORTAL_OPEN` unset, enable Cash Incentive and its supporting profile and signature updates for verified members. |
 | `SMTP_URL`, `MAIL_FROM`, `ENQUIRY_TO` | Mail transport, approved sender, and Secretariat enquiry inbox. |
 | `SSL_MODE` | Set to `sandbox` for testbox verification or `live` once the store covers members.banglacraft.org. Leave unset to use staff-recorded office cash. |
 | `SSL_TEST_STORE`, `SSL_TEST_PASSWORD` | Testbox credentials. |
@@ -57,7 +58,38 @@ A Super Admin signs in through the Back Office and lands on **Staff accounts**. 
 
 Register the production IPN URL `https://members.banglacraft.org/api/payments/ipn` with SSLCommerz. Confirm a completed testbox transaction and review the official certificate layouts, the Cash Incentive declaration wording, and the remaining 12 tariff bands before opening the portal. The seeded tariff covers the 27 verified bands. Choose a Secretary with Approver access to publish new effective-dated fee versions.
 
+The Cash Incentive cart at `/portal/cart` lists submitted applications. Members select approved charges for one SSLCommerz checkout. The portal records the amount allocated to each application and releases a separate certificate for each once the full payment is verified. Back Office staff can still record office cash against individual applications.
+
+For a Cash Incentive release, configure `SSL_MODE=live`, the live store credentials, the production mail sender, and the Secretary and President signatures and official seal. Confirm the live store is approved for `members.banglacraft.org` and register its IPN URL. Enable verified member accounts with confirmed membership status and dues, and provision staff for intake, review, and approval. Set `PORTAL_CASH_INCENTIVE=1` and recreate the app container when those inputs are ready.
+
 The public Banglacraft logo and handicraft photographs are from the association's public home page. The interface follows the accessibility and responsive interaction guidance from [UI/UX Pro Max](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill).
+
+## Manual test portal
+
+Start a separate local Compose project with sample data and a synthetic Certificate of Origin fee of ৳450.
+
+```sh
+export COMPOSE_PROJECT_NAME=banglacraft-manual DEV_PORT=3215 PORTAL_TEST=1 PORTAL_MANUAL_TEST=1 ORIGIN_FEE=450
+docker compose up --detach --build --wait
+curl -fsS http://127.0.0.1:3215/api/health
+docker compose exec -T app node scripts/portal-data.mjs fixtures
+```
+
+Open [member sign-in](http://127.0.0.1:3215/portal/sign-in) or [Back Office sign-in](http://127.0.0.1:3215/backoffice). Use separate browser profiles to keep member and staff sessions open at the same time.
+
+| Account | Sign-in ID | Initial password |
+| --- | --- | --- |
+| Current member with a sample signature | `0001` | `TestMember!12345` |
+| Overdue member for testing renewal | `0002` | `TestMember!12345` |
+| Operator | `STAFF001` | `TestStaff!12345` |
+| Secretary and Reviewer | `STAFF002` | `TestStaff!12345` |
+| President and Approver | `STAFF003` | `TestStaff!12345` |
+| Vendor | `VENDOR0001` | `TestStaff!12345` |
+| Super Admin | `superadm` | `TestStaff!12345` |
+
+For a new membership, use [applicant registration](http://127.0.0.1:3215/portal/register) and an address ending in `@example.test`. The verification page opens a popup with the current OTP. After staff approve a new membership, the Secretary can find the assigned member ID and temporary password under **Test email inbox**. Use sample documents and data. Certificates issued in this environment carry a synthetic test watermark.
+
+Choose **Pay with test confirmation** and accept the popup to exercise payment and certificate release. Confirmations appear in collections as `test`. Office cash still has its own three-stage workflow. To use SSLCommerz testbox instead, set `SSL_MODE=sandbox`, `SSL_TEST_STORE`, and `SSL_TEST_PASSWORD` in the local environment and recreate the app container. Testbox IPNs require a callback address the gateway can reach.
 
 ## Workflow tests
 

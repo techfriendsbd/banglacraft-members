@@ -3,8 +3,9 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { CircleAlert, Eye, EyeOff, LoaderCircle, Plus, Trash2, UploadCloud } from "lucide-react";
-import { documents, forms, goodsFields, type Field } from "../../lib/catalog";
+import { documents, forms, goodsFields, moneyLabel, type Field } from "../../lib/catalog";
 import type { PortalRequest } from "../../lib/db";
+import type { CheckoutMethod } from "../../lib/payments";
 import { T } from "./common";
 
 export async function send(operation: string, data: object | FormData) {
@@ -19,9 +20,9 @@ export async function send(operation: string, data: object | FormData) {
 function Notice({ error }: {error:string}) {
   return error ? <div className="notice error" role="alert"><CircleAlert size={19}/>{error}</div> : null;
 }
-export function ActionForm({ operation, base, children, label, labelBn, secondary, multipart, className, onSuccess }: {
+export function ActionForm({ operation, base, children, label, labelBn, secondary, multipart, className, onSuccess, disabled, confirmation }: {
   operation:string; base?:Record<string,string|number|boolean>; children?:ReactNode; label:string; labelBn?:string;
-  secondary?:boolean; multipart?:boolean; className?:string; onSuccess?:()=>void;
+  secondary?:boolean; multipart?:boolean; className?:string; onSuccess?:()=>void; disabled?:boolean; confirmation?:string;
 }) {
   const router = useRouter();
   const [pending,setPending] = useState(false);
@@ -32,12 +33,14 @@ export function ActionForm({ operation, base, children, label, labelBn, secondar
     const clean = Object.fromEntries(data.entries());
     const form = event.currentTarget;
     if (operation === "member") Object.assign(clean,{verified:data.has("verified")});
+    if ((operation === "checkout" || operation === "test-checkout") && !base?.id) Object.assign(clean,{ids:data.getAll("ids")});
     if (operation === "staff-accounts") Object.assign(clean,{ roles:data.getAll("roles"),enabled:data.has("enabled") });
     if (operation === "fees" && data.has("ceiling")) {
       const charges = data.getAll("charge");
       Object.assign(clean,{ bands:data.getAll("ceiling").map((ceiling,index)=>[ceiling,charges[index]]) });
     }
     if (multipart) Object.entries(base || {}).forEach(([key,value]) => data.set(key,String(value)));
+    if (confirmation && !window.confirm(confirmation)) return;
     setPending(true);
     setError("");
     try {
@@ -51,8 +54,34 @@ export function ActionForm({ operation, base, children, label, labelBn, secondar
     finally { setPending(false); }
   }
   return <form onSubmit={submit} className={className || "action-form"} aria-busy={pending}>
-    {children}<Notice error={error}/><button className={secondary ? "btn btn-outline" : "btn"} type="submit" disabled={pending}>{pending && <LoaderCircle size={16} className="spin"/>}{labelBn ? <T en={label} bn={labelBn}/> : label}</button>
+    {children}<Notice error={error}/><button className={secondary ? "btn btn-outline" : "btn"} type="submit" disabled={pending || disabled}>{pending && <LoaderCircle size={16} className="spin"/>}{labelBn ? <T en={label} bn={labelBn}/> : label}</button>
   </form>;
+}
+export function TestVerificationCode({ code }: {code:string}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const heading = useId();
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, [code]);
+  return <>
+    <dialog className="test-code-dialog" ref={dialog} aria-labelledby={heading}>
+      <h2 id={heading}>Your test verification code</h2>
+      <p className="test-code-value">{code}</p>
+      <p>Enter this six-digit code in the verification form.</p>
+      <form method="dialog"><button className="btn">Continue</button></form>
+    </dialog>
+    <button type="button" className="text-link" onClick={()=>dialog.current?.showModal()}>Show test code</button>
+  </>;
+}
+export function CheckoutForm({ method, id, amount, disabled, children }: {
+  method:Exclude<CheckoutMethod,null>; id?:string; amount:number; disabled?:boolean; children?:ReactNode;
+}) {
+  const test = method === "test";
+  return <ActionForm operation={test ? "test-checkout" : "checkout"} base={{ ...(id ? {id} : {}), ...(test ? {confirmed:true} : {}) }}
+    label={test ? "Pay with test confirmation" : "Pay with SSLCommerz"} disabled={disabled}
+    confirmation={test ? `Confirm a test payment of ৳${moneyLabel(amount)}? No money will be collected.` : undefined}>
+    {children}
+  </ActionForm>;
 }
 export function NewPasswordInput({ label,minimum }: {label:string;minimum:number}) {
   const id = useId();

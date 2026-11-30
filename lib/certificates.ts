@@ -37,8 +37,9 @@ header img{width:66px;height:66px;object-fit:contain}header strong{display:block
 h1{text-align:center;font:700 20pt Georgia,serif;margin:12px 0}.meta{display:flex;justify-content:space-between;gap:12px}
 table{border-collapse:collapse;width:100%;table-layout:fixed}td,th{padding:5px 7px;border:1px solid #bac7bd;text-align:left;vertical-align:top;overflow-wrap:anywhere}th{background:#f1f4ed;width:36%}
 .sign{display:flex;justify-content:space-between;margin-top:16px;align-items:end;gap:12px}.sign img,.exporter img{display:block;max-width:110px;height:43px;object-fit:contain}
-.exporter{text-align:right;margin:4px 0 7px}.exporter img{margin-left:auto}.prose{white-space:pre-wrap;overflow-wrap:anywhere}.cash{font-size:9pt}
+.exporter{text-align:right;margin:4px 0 7px;break-inside:avoid}.exporter img{margin-left:auto}.prose{white-space:pre-wrap;overflow-wrap:anywhere}.cash{font-size:9pt}
 .cash h1{font:700 14pt 'Noto Sans Bengali',sans-serif}.cash td,.cash th{padding:3px 6px}.cash p{margin:4px 0}.cash .exporter img{height:30px}
+.cash .declaration{break-inside:avoid}.cash .sign{break-inside:avoid}
 .member{height:177mm;border:6px double #587352;padding:9mm 15mm;text-align:center;background:#fcfbf4;position:relative}
 .member header{text-align:left}.member h1{font-size:28pt;margin-top:14mm}.member h2{font:700 23pt Georgia;margin:8px 0}
 .member .qr{position:absolute;width:65px;height:65px;right:8mm;top:5mm}.member header{padding-right:27mm}
@@ -75,7 +76,8 @@ async function markup(row: PortalRequest, company: { name:string; serial:string;
     const [asset] = client ? (await client.query<{ mime:string; content:Buffer }>(statement,[row.signature])).rows : await query<{ mime:string; content:Buffer }>(statement,[row.signature]);
     check(asset,"The submitted signature is unavailable.",409);
     const signature = dataUrl(asset.mime,asset.content);
-    const sig = `<div class="exporter">${img(signature,"Exporter’s authorized signature")}রপ্তানিকারকের স্বাক্ষর ও তারিখ · ${issue}</div>`;
+    const signatureDate = isoDate(row.submitted_at || row.created_at);
+    const sig = `<div class="exporter">${img(signature,"Exporter’s authorized signature")}রপ্তানিকারকের স্বাক্ষর ও তারিখ · ${signatureDate}</div>`;
     body = `<main class="cash">${header}${watermark}${date}<h1>নগদ সহায়তার সনদপত্র</h1>${table([
       pair("১। রপ্তানিকারক প্রতিষ্ঠানের নাম ও ঠিকানা",pick("exporter","exporterAddress")),
       pair("২। রপ্তানি চুক্তি বা ঋণপত্র",pick("contract","contractDate","contractValue")),
@@ -89,8 +91,8 @@ async function markup(row: PortalRequest, company: { name:string; serial:string;
       pair("১০। প্রত্যাবাসিত রপ্তানিমূল্য",pick("proceeds","proceedsDate")),
       pair("১১। প্রত্যাবাসিত রপ্তানিমূল্যের সনদ",pick("prc","prcDate")),
       pair("১২। নিট এফওবি মূল্য (USD)",row.summary.fob || pick("fob")),
-    ])}${sig}<p>রপ্তানিকারকের ঘোষণা। উপরে প্রদত্ত তথ্য এবং স্থানীয় উপকরণ ও সরবরাহকারীর বিবরণ সঠিক।</p>${sig}
-    <p>বাংলাক্রাফটের প্রত্যয়ন। দাখিলকৃত তথ্য ও সহায়ক দলিল পর্যালোচনা করে এই সনদ প্রদান করা হলো।</p>${signing}</main>`;
+    ])}<div class="declaration">${sig}<p>রপ্তানিকারকের ঘোষণা। উপরে প্রদত্ত তথ্য এবং স্থানীয় উপকরণ ও সরবরাহকারীর বিবরণ সঠিক।</p>${sig}
+    <p>বাংলাক্রাফটের প্রত্যয়ন। দাখিলকৃত তথ্য ও সহায়ক দলিল পর্যালোচনা করে এই সনদ প্রদান করা হলো।</p></div>${preview ? "" : signing}</main>`;
   } else if (row.kind === "origin") {
     const cell = (label:string, value:string) => `<div class="origin-cell"><b>${escape(label)}</b>${escape(value)}</div>`;
     const grid = (...cells:string[]) => `<div class="origin-row">${cells.join("")}</div>`;
@@ -152,6 +154,12 @@ export async function issue(id: string) {
   } else await emailUpdate(result.row,"Your certificate is ready");
 }
 export async function cashPreview(row: PortalRequest) {
-  return render(await markup(row,{ name:"",serial:"",profile:{},category:"" },"",isoDate(),true),false);
+  const submitted = row.submitted_data ? { ...row,data:row.submitted_data,summary:{} } : row;
+  return render(await markup(submitted,{ name:"",serial:"",profile:{},category:"" },"",isoDate(row.submitted_at || row.created_at),true),false);
+}
+export async function issueRequests(ids: string[]) {
+  for (const id of ids) {
+    await issue(id).catch(error => console.error("Certificate issuance requires retry",error));
+  }
 }
 export const certificateName = (kind: string) => kind === "renewal" || kind === "membership" ? "Membership Certificate" : titles[kind] || "Certificate";

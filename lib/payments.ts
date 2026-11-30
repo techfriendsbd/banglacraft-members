@@ -1,43 +1,80 @@
 import { randomBytes } from "node:crypto";
-import { appOrigin, check, hasRole, idString, isoDate, mayRead, reference, restricted, transaction, query, type Account, type PortalRequest } from "./db";
-import { audit, credit } from "./workflow";
+import type { PoolClient } from "pg";
+import { appOrigin, check, hasRole, idString, isoDate, manualTesting, mayRead, reference, requestOpen, restricted, transaction, query, type Account, type PortalRequest } from "./db";
+import { audit, creditRequest } from "./workflow";
+
+type Payment = {
+  id: string; request_id: string | null; checkout_company_id: string | null;
+  channel: string; stage: string; amount: number; actors: { url?: string; session?: string };
+};
+type CoveredRequest = PortalRequest & { allocated: number };
 
 function gateway() {
   const mode = process.env.SSL_MODE;
   if (mode !== "sandbox" && mode !== "live") return;
+  if (mode === "live" && process.env.PORTAL_TEST === "1") return;
   const store = mode === "sandbox" ? process.env.SSL_TEST_STORE : process.env.SSL_LIVE_STORE;
   const secret = mode === "sandbox" ? process.env.SSL_TEST_PASSWORD : process.env.SSL_LIVE_PASSWORD;
   if (!store || !secret) return;
   return { store,secret,base:mode === "sandbox" ? "https://sandbox.sslcommerz.com" : "https://securepay.sslcommerz.com" };
 }
-export const onlinePayments = () => Boolean(gateway());
+export type CheckoutMethod = "sslcommerz" | "test" | null;
+export const checkoutMethod = ():CheckoutMethod => gateway() ? "sslcommerz" : manualTesting() ? "test" : null;
+async function selectCheckout(client: PoolClient, account: Account, body: Record<string, unknown>, test = false) {
+  const selected = Array.isArray(body.ids) ? body.ids : null;
+  const cart = selected !== null;
+  const ids = selected ? [...new Set(selected.map(value => idString(value).toLowerCase()))] : [idString(body.id)];
+  check(ids.length,"Select at least one approved application.");
+  check(cart ? account.kind === "member" && account.company_id : account.kind !== "staff","Payment is unavailable for this account.",403);
+  const { rows } = await client.query<PortalRequest>("select * from requests where id=any($1::uuid[]) order by id for update",[ids]);
+  check(rows.length === ids.length && rows.every(row => requestOpen(row.kind) && mayRead(account,row) &&
+    (cart ? row.kind === "cash-incentive" && row.company_id === account.company_id : row.kind !== "cash-incentive")),
+  "Payment is unavailable for this selection.",403);
+  check(rows.every(row => row.state === "payment" && row.amount >= (test ? 1 : 10)),"Only approved applications with an outstanding charge can be paid.",409);
+  const { rows: [previous] } = await client.query<Payment>(`select p.* from request_payments rp join payments p on p.id=rp.id
+      where rp.request_id=any($1::uuid[]) and (rp.active_online
+        or (rp.channel='cash' and rp.stage in ('recorded','reviewed') and $2))
+      order by rp.created_at desc limit 1`,[ids,cart || test]);
+  const amount = rows.reduce((sum,row) => sum + row.amount,0);
+  check(amount <= 2147483647,"Select fewer applications for this checkout.");
+  return { cart,ids,rows,previous,amount };
+}
+async function createCheckout(client: PoolClient, account: Account, selection: Awaited<ReturnType<typeof selectCheckout>>, tran: string | null) {
+  const {cart,rows,ids,amount,previous} = selection;
+  check(!previous,"A payment for this selection is already being processed. Refresh to see its status.",409);
+  const { rows:[payment] } = await client.query<Payment>(`insert into payments(request_id,checkout_company_id,channel,stage,amount,gateway_id,reference)
+    values($1,$2,$3,'created',$4,$5,$6) returning *`,[cart ? null : rows[0].id,cart ? account.company_id : null,
+    tran ? "online" : "test",amount,tran,tran ? null : "Test confirmation"]);
+  if (cart) {
+    await client.query(`insert into payment_allocations(payment_id,request_id,amount)
+      select $1,id,amount from requests where id=any($2::uuid[])`,[payment.id,ids]);
+  }
+  return payment;
+}
 export async function startPayment(account: Account, body: Record<string, unknown>) {
   const config = gateway();
   check(config,"Online payment is currently unavailable. Contact the office about paying in person.",503);
-  const row = await transaction(async client => {
-    const { rows: [row] } = await client.query<PortalRequest>("select * from requests where id=$1 for update",[idString(body.id)]);
-    check(row && account.kind !== "staff" && mayRead(account,row) && row.state === "payment" && row.amount>=10,"Payment is unavailable for this request.",403);
-    const { rows: [previous] } = await client.query(`select stage,actors from payments where request_id=$1 and
-      (stage='risk review' or (stage in ('created','started') and created_at>now()-interval '1 hour')) order by created_at desc limit 1`,[row.id]);
-    if (previous?.stage === "started" && previous.actors.url) return { row, url:previous.actors.url as string };
-    check(!previous,"A payment attempt is already being processed.",409);
+  const attempt = await transaction(async client => {
+    const selection = await selectCheckout(client,account,body);
+    const {cart,rows,previous,amount} = selection;
+    if (!cart && previous?.stage === "started" && previous.actors.url) return { url:previous.actors.url };
     const tran = "BC" + randomBytes(13).toString("hex");
-    await client.query("insert into payments(request_id,channel,stage,amount,gateway_id) values($1,'online','created',$2,$3)",[row.id,row.amount,tran]);
-    return { row,tran };
+    const payment = await createCheckout(client,account,selection,tran);
+    return { row:rows[0],tran,amount,product:cart ? `Cash Incentive ${reference(payment.id)}` : reference(rows[0].id) };
   });
-  if (row.url) return { path:row.url };
+  if (!attempt.row) return { path:attempt.url };
   const origin = appOrigin();
-  const [company] = await query("select name,profile from companies where id=$1",[row.row.company_id]);
-  const details = company?.profile || row.row.data;
+  const [company] = await query("select profile from companies where id=$1",[attempt.row.company_id]);
+  const details = company?.profile || attempt.row.data;
   const phone = String(details.phone || "").replace(/[^0-9+]/g,"");
   if (!phone) {
-    await query("update payments set stage='failed' where gateway_id=$1 and stage='created'",[row.tran]);
+    await query("update payments set stage='failed' where gateway_id=$1 and stage='created'",[attempt.tran]);
     check(false,"Ask the office to add a telephone number to your profile before paying online.",409);
   }
   const payload = new URLSearchParams({
-    store_id:config.store,store_passwd:config.secret,total_amount:String(row.row.amount),currency:"BDT",tran_id:row.tran!,
+    store_id:config.store,store_passwd:config.secret,total_amount:String(attempt.amount),currency:"BDT",tran_id:attempt.tran,
     success_url:origin+"/api/payments/success",fail_url:origin+"/api/payments/failure",cancel_url:origin+"/api/payments/cancel",
-    ipn_url:origin+"/api/payments/ipn", product_name:reference(row.row.id),product_category:"Association services",product_profile:"non-physical-goods",
+    ipn_url:origin+"/api/payments/ipn", product_name:attempt.product,product_category:"Association services",product_profile:"non-physical-goods",
     cus_name:account.name.slice(0,50),cus_email:account.email || "",cus_phone:phone.slice(0,20),
     cus_add1:String(details.address || "Bangladesh").slice(0,50),cus_country:"Bangladesh",shipping_method:"NO",num_of_item:"1",
   });
@@ -48,22 +85,71 @@ export async function startPayment(account: Account, body: Record<string, unknow
     check(response.ok && result.status === "SUCCESS" && target.protocol === "https:" &&
       target.hostname.endsWith(".sslcommerz.com") && !target.username && !target.password,"The gateway could not start payment.",502);
     await query("update payments set stage='started',actors=$2 where gateway_id=$1 and stage='created'",
-      [row.tran,JSON.stringify({ session:result.sessionkey,url:target.href })]);
+      [attempt.tran,JSON.stringify({ session:result.sessionkey,url:target.href })]);
     return { path:target.href };
   } catch {
-    await query("update payments set stage='failed' where gateway_id=$1 and stage='created'",[row.tran]);
+    await query("update payments set stage='failed' where gateway_id=$1 and stage='created'",[attempt.tran]);
     check(false,"The gateway could not start payment. Try again later.",502);
+  }
+}
+async function lockCoveredRequests(client: PoolClient, paymentId: string) {
+  // Take request locks in the same order as checkout before locking the payment.
+  return (await client.query<CoveredRequest>(`select r.*,p.amount as allocated from request_payments p
+    join requests r on r.id=p.request_id where p.id=$1 order by r.id for update of r`,[paymentId])).rows;
+}
+async function payable(client: PoolClient, payment: Payment, rows: CoveredRequest[]) {
+  if (!rows.length || rows.some(row => row.state !== "payment" || row.amount !== row.allocated) ||
+    rows.reduce((sum,row) => sum+row.allocated,0) !== payment.amount) return false;
+  if (payment.checkout_company_id && rows.some(row => row.kind !== "cash-incentive" || row.company_id !== payment.checkout_company_id)) return false;
+  const cashIncentive = rows[0].kind === "cash-incentive";
+  const conflict = await client.query(`select 1 from request_payments where request_id=any($1::uuid[]) and id<>$2
+    and (stage='credited' or ($3 and (stage='risk review' or ($4 and stage in ('recorded','reviewed'))))) limit 1`,
+  [rows.map(row => row.id),payment.id,cashIncentive,payment.channel === "online"]);
+  return !conflict.rowCount;
+}
+async function credit(client: PoolClient, payment: Payment, rows: CoveredRequest[], actor?: Account) {
+  await client.query("update payments set stage='credited',settled_at=now() where id=$1",[payment.id]);
+  const issuingIds: string[] = [];
+  for (const row of rows) {
+    if (await creditRequest(client,payment.id,row,actor,payment.channel === "test")) issuingIds.push(row.id);
+  }
+  return issuingIds;
+}
+export async function confirmTestPayment(account: Account, body: Record<string, unknown>) {
+  check(checkoutMethod() === "test","Test payments are unavailable.",404);
+  check(body.confirmed === true,"Confirm the test payment to continue.");
+  return transaction(async client => {
+    const selection = await selectCheckout(client,account,body,true);
+    const payment = await createCheckout(client,account,selection,null);
+    const rows = selection.rows.map(row => ({ ...row,allocated:row.amount }));
+    check(await payable(client,payment,rows),"This payment is already settled or under review.",409);
+    const issuingIds = await credit(client,payment,rows,account);
+    const path = selection.cart ? `/portal/cart/payment/${payment.id}` : `/portal/request/${rows[0].id}`;
+    return { path,issuingIds };
+  });
+}
+async function checkFailedCheckout(config: NonNullable<ReturnType<typeof gateway>>, attempt: Payment, tran: string) {
+  if (!attempt.checkout_company_id || attempt.stage !== "started" || !attempt.actors.session) return;
+  const url = new URL(config.base+"/validator/api/merchantTransIDvalidationAPI.php");
+  url.search = new URLSearchParams({ sessionkey:attempt.actors.session,store_id:config.store,store_passwd:config.secret,format:"json" }).toString();
+  const result = await fetch(url,{ signal:AbortSignal.timeout(5000) })
+    .then(response => response.ok ? response.json() : null).catch(() => null);
+  if (result?.APIConnect !== "DONE" || result.tran_id !== tran || result.sessionkey !== attempt.actors.session) return;
+  if (result.status === "FAILED" || result.status === "CANCELLED") {
+    await query("update payments set stage=$2 where id=$1 and stage='started'",[attempt.id,result.status.toLowerCase()]);
   }
 }
 export async function gatewayNotification(event: string, form: FormData) {
   const config = gateway();
   const tran = String(form.get("tran_id") || "");
   const validationId = String(form.get("val_id") || "");
-  if (!/^BC[a-f0-9]{26}$/.test(tran)) return {};
-  const [attempt] = await query("select * from payments where gateway_id=$1",[tran]);
-  if (!attempt) return {};
+  if (!/^BC[a-f0-9]{26}$/.test(tran)) return { path:"/portal/payment/status",issuingIds:[] };
+  const [attempt] = await query<Payment>("select * from payments where gateway_id=$1",[tran]);
+  if (!attempt) return { path:"/portal/payment/status",issuingIds:[] };
+  const path = attempt.checkout_company_id ? `/portal/cart/payment/${attempt.id}` : `/portal/payment/${attempt.request_id}`;
+  if (config && (event === "failure" || event === "cancel")) await checkFailedCheckout(config,attempt,tran);
   if (!config || !["success","ipn"].includes(event) || !/^[A-Za-z0-9_-]{5,100}$/.test(validationId)) {
-    return { id:attempt.request_id };
+    return { path,issuingIds:[] };
   }
   const url = new URL(config.base+"/validator/api/validationserverAPI.php");
   url.search = new URLSearchParams({ val_id:validationId,store_id:config.store,store_passwd:config.secret,format:"json" }).toString();
@@ -71,29 +157,48 @@ export async function gatewayNotification(event: string, form: FormData) {
   check(response?.ok,"Payment validation is temporarily unavailable.",502);
   const result = await response.json();
   if (!["VALID","VALIDATED"].includes(result.status) || result.tran_id !== tran || result.currency !== "BDT" ||
+    (result.currency_type && result.currency_type !== "BDT") ||
     Number(result.amount) !== attempt.amount || Number(result.currency_amount ?? result.amount) !== attempt.amount ||
-    !["0","1"].includes(String(result.risk_level))) return { id:attempt.request_id };
-  const issuing = await transaction(async client => {
-    const { rows: [row] } = await client.query<PortalRequest>("select * from requests where id=$1 for update",[attempt.request_id]);
-    const { rows: [payment] } = await client.query("select * from payments where id=$1 for update",[attempt.id]);
-    if (["credited","refund due","refunded","risk review","duplicate"].includes(payment.stage)) return false;
-    const stage = row.state !== "payment" || row.amount !== payment.amount ? "duplicate" : String(result.risk_level) === "1" ? "risk review" : "";
+    !["0","1"].includes(String(result.risk_level))) return { path,issuingIds:[] };
+  const issuingIds = await transaction(async client => {
+    const rows = await lockCoveredRequests(client,attempt.id);
+    const { rows: [payment] } = await client.query<Payment>("select * from payments where id=$1 for update",[attempt.id]);
+    if (payment.stage === "credited") return rows.filter(row => row.state === "issuing").map(row => row.id);
+    if (["refund due","refunded","risk review","duplicate"].includes(payment.stage)) return [];
+    const stage = !(await payable(client,payment,rows)) ? "duplicate" : String(result.risk_level) === "1" ? "risk review" : "";
     if (stage) {
       await client.query("update payments set stage=$2,reference=$3 where id=$1",[payment.id,stage,String(result.bank_tran_id || validationId)]);
-      await audit(client,row,undefined,"gateway",stage === "duplicate" ? "Extra payment requires reconciliation" : "Gateway flagged payment for verification");
-      return false;
+      for (const row of rows) {
+        await audit(client,row,undefined,"gateway",stage === "duplicate" ? "Extra payment requires reconciliation" : "Gateway flagged payment for verification",{ payment:payment.id,amount:row.allocated });
+      }
+      return [];
     }
     await client.query("update payments set reference=$2 where id=$1",[payment.id,String(result.bank_tran_id || validationId)]);
-    return credit(client,payment.id,row);
+    return credit(client,payment,rows);
   });
-  return { id:attempt.request_id,issuing };
+  return { path,issuingIds };
 }
 export async function cashAction(account: Account, body: Record<string, unknown>) {
   const action = String(body.action);
   const stage = action === "record" ? "operator" : action === "review" ? "reviewer" : "approver";
   check(hasRole(account,stage),"Cash payment action requires the applicable role.",403);
+  const id = idString(body.id).toLowerCase();
   return transaction(async client => {
-    const { rows: [row] } = await client.query<PortalRequest>("select * from requests where id=$1 for update",[idString(body.id)]);
+    if (action === "clear-risk") {
+      const paymentId = idString(body.payment);
+      const rows = await lockCoveredRequests(client,paymentId);
+      check(rows.some(row => row.id === id),"Payment not found.",404);
+      const { rows: [payment] } = await client.query<Payment>("select * from payments where id=$1 for update",[paymentId]);
+      check(payment.stage === "risk review" && await payable(client,payment,rows),"This payment is not ready for approval.",409);
+      const note = String(body.note || "").trim().slice(0,1000);
+      check(note.length>=10,"Record the customer verification evidence.");
+      await client.query("update payments set actors=actors||$2::jsonb where id=$1",[payment.id,JSON.stringify({ approver:account.id })]);
+      for (const row of rows) {
+        await audit(client,row,account,stage,"Risk reviewed and cleared",{ payment:payment.id,amount:row.allocated,note });
+      }
+      return { id,issuingIds:await credit(client,payment,rows,account) };
+    }
+    const { rows: [row] } = await client.query<PortalRequest>("select * from requests where id=$1 for update",[id]);
     check(row,"Request not found.",404);
     check(!restricted(account,row.kind) || stage === "approver","Cash Incentive intake is restricted.",403);
     if (action === "record") {
@@ -102,35 +207,36 @@ export async function cashAction(account: Account, body: Record<string, unknown>
       const date = String(body.date || "");
       check(ref && /^\d{4}-\d{2}-\d{2}$/.test(date) && date<=isoDate(),"Enter a receipt reference and valid payment date.");
       check(String(body.amount) === String(row.amount),"The receipt must match the full amount due.");
-      const { rows } = await client.query("select id from payments where request_id=$1 and channel='cash' and stage in ('recorded','reviewed','credited')",[row.id]);
-      check(!rows.length,"A cash receipt is already in progress.",409);
+      const { rows } = await client.query(`select id from request_payments where request_id=$1
+        and ((channel='cash' and stage in ('recorded','reviewed','credited')) or ($2 and active_online))`,[row.id,row.kind === "cash-incentive"]);
+      check(!rows.length,"A payment is already in progress.",409);
       const receipt = await client.query("insert into payments(request_id,channel,stage,amount,reference,receipt_date,actors) values($1,'cash','recorded',$2,$3,$4,$5) on conflict do nothing",
         [row.id,row.amount,ref,date,JSON.stringify({ operator:account.id })]);
       check(receipt.rowCount,"This receipt reference is already recorded.",409);
       await audit(client,row,account,stage,"Cash receipt recorded",{ reference:ref,date,amount:row.amount });
-      return { id:row.id, issuing:false };
+      return { id,issuingIds:[] };
     }
-    const { rows: [payment] } = await client.query("select * from payments where request_id=$1 and id=$2 for update",[row.id,idString(body.payment)]);
+    const { rows: [payment] } = await client.query<Payment>("select * from payments where request_id=$1 and id=$2 for update",[row.id,idString(body.payment)]);
     check(payment,"Receipt not found.",404);
     if (action === "refund") {
       const refund = String(body.reference || "").trim().slice(0,120);
       check(refund && payment.stage === "refund due","Enter the completed refund receipt reference.",409);
       await client.query("update payments set stage='refunded',refunded_at=now() where id=$1",[payment.id]);
       await audit(client,row,account,stage,"Full refund recorded",{ reference:refund, amount:payment.amount });
-      return { id:row.id,issuing:false };
+      return { id,issuingIds:[] };
     }
     check(row.state === "payment","There is no payment due.",409);
     if (action === "review") {
       check(payment.channel === "cash" && payment.stage === "recorded","This receipt is not ready for review.",409);
       await client.query("update payments set stage='reviewed',actors=actors||$2::jsonb where id=$1",[payment.id,JSON.stringify({ reviewer:account.id })]);
       await audit(client,row,account,stage,"Cash receipt verified",{ payment:payment.id });
-      return { id:row.id,issuing:false };
+      return { id,issuingIds:[] };
     }
-    const risk = action === "clear-risk" && payment.stage === "risk review";
-    check(risk || (action === "confirm" && payment.channel === "cash" && payment.stage === "reviewed"),"This payment is not ready for approval.",409);
-    if (risk) check(String(body.note || "").trim().length>=10,"Record the customer verification evidence.");
+    const rows = [{ ...row,allocated:payment.amount }];
+    check(action === "confirm" && payment.channel === "cash" && payment.stage === "reviewed" &&
+      await payable(client,payment,rows),"This payment is not ready for approval.",409);
     await client.query("update payments set actors=actors||$2::jsonb where id=$1",[payment.id,JSON.stringify({ approver:account.id })]);
-    await audit(client,row,account,stage,risk ? "Risk reviewed and cleared" : "Cash receipt confirmed",{ payment:payment.id,note:String(body.note || "").slice(0,1000) });
-    return { id:row.id,issuing:await credit(client,payment.id,row,account) };
+    await audit(client,row,account,stage,"Cash receipt confirmed",{ payment:payment.id,note:String(body.note || "").slice(0,1000) });
+    return { id,issuingIds:await credit(client,payment,rows,account) };
   });
 }

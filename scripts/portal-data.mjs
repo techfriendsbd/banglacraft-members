@@ -21,8 +21,12 @@ const hash = (password) => {
 };
 const roles = ["vendor","admin","operator","reviewer","approver","superadmin"];
 const test = command === "fixtures";
+const manual = test && process.env.PORTAL_MANUAL_TEST === "1";
 const register = command === "register" ? csv(await input()) : test ? csv(await readFile("fixtures/development/members.csv","utf8")) : [];
 const staff = command === "staff" ? csv(await input()) : test ? csv(await readFile("fixtures/development/staff.csv","utf8")) : [];
+const sampleSignature = manual ? await readFile("fixtures/development/test-signature.png") : null;
+const dhaka = new Intl.DateTimeFormat("en-CA",{ timeZone:"Asia/Dhaka",year:"numeric",month:"numeric" }).formatToParts();
+const yearEnding = Number(dhaka.find(part=>part.type==="year")?.value) + (Number(dhaka.find(part=>part.type==="month")?.value)>=7 ? 1 : 0);
 if (command === "register" && (register.length!==674 || new Set(register.map(row=>row.member_id)).size!==674 ||
   register.some(row=>!/^\d{4}$/.test(row.member_id) || Number(row.member_id)<1 || Number(row.member_id)>674 || !row.organization_source || !row.representative_source))) {
   throw new Error("The authorized register must contain all 674 records, with IDs 0001–0674.");
@@ -37,20 +41,27 @@ try {
   for (const row of register) {
     const { rowCount } = await client.query("select 1 from memberships where serial=$1",[row.member_id]);
     if (rowCount) continue;
-    const email = row.contact_email?.trim().toLowerCase() || null;
+    const email = manual && row.member_id === "0002" ? "cane@example.test" : row.contact_email?.trim().toLowerCase() || null;
     const profile = {
       phone:row.phone_source,website:row.website_source,products:row.product_line_source,
       representative:row.representative_source,email,emailState:row.contact_email_state,
       source:{ enrolled:row.enrolled_on_source,phone:row.phone_source,email:row.email_source,candidates:row.email_candidates },
     };
+    if (manual) Object.assign(profile,{ address:"5 Sample Craft Lane, Dhaka",title:"Owner",phone:`0170000${row.member_id}` });
     const { rows:[company] } = await client.query("insert into companies(name,profile) values($1,$2) returning id",[row.organization_source,profile]);
-    const year = test && row.paid_through_year ? Number(row.paid_through_year.slice(0,4))+1 : null;
+    const year = manual && row.member_id === "0001" ? yearEnding : manual && row.member_id === "0002" ? yearEnding-1 :
+      test && row.paid_through_year ? Number(row.paid_through_year.slice(0,4))+1 : null;
     await client.query("insert into memberships(serial,company_id,category,status,paid_through,enrolled_on) values($1,$2,$3,$4,$5,$6)",
       [row.member_id,company.id,test ? row.membership_category : null,test ? row.membership_status : "unverified",year,
         /^\d{4}-\d{2}-\d{2}$/.test(row.enrolled_on_source) ? row.enrolled_on_source : null]);
-    const enabled = test && ["0001","0003"].includes(row.member_id);
+    const enabled = test && (manual || ["0001","0003"].includes(row.member_id));
     await client.query("insert into accounts(username,name,email,password,must_change,kind,company_id,enabled,email_verified) values($1,$2,$3,$4,true,'member',$5,$6,$6)",
       [row.member_id,row.representative_source,email,enabled ? hash("TestMember!12345") : null,company.id,enabled]);
+    if (sampleSignature && row.member_id === "0001") {
+      const { rows:[asset] } = await client.query(`insert into assets(company_id,category,name,mime,content)
+        values($1,'signature','Sample authorized signature.png','image/png',$2) returning id`,[company.id,sampleSignature]);
+      await client.query("update companies set signature=$2 where id=$1",[company.id,asset.id]);
+    }
     imported++;
   }
   for (const person of staff) {

@@ -1,5 +1,5 @@
 import { fiscalYear } from "./catalog";
-import { type Account, type PortalRequest, check, hasRole, idString, mayRead, query, restricted } from "./db";
+import { type Account, type PortalRequest, check, hasRole, idString, manualTesting, mayRead, query, restricted } from "./db";
 
 export const recent = (account: Account) => query<PortalRequest>(`select id,kind,state,created_at,updated_at,amount,year from requests
   where account_id=$1 or company_id=$2 order by updated_at desc limit 100`,[account.id,account.company_id]);
@@ -7,23 +7,49 @@ export const certificates = (account: Account) => query(`select id,kind,issued_o
   from certificates where company_id=$1 order by issued_on desc,id`,[account.company_id]);
 export const notifications = (account: Account) => query(`select id,message,request_id,created_at,read_at from notifications
   where account_id=$1 order by id desc limit 100`,[account.id]);
+export const cashIncentiveCart = (account: Account) => query<{
+  id:string; state:string; amount:number; payment_id:string | null; payment_stage:string | null;
+}>(`select r.id,r.state,case when r.state in ('payment','issuing') then r.amount else 0 end as amount,
+  p.id as payment_id,p.stage as payment_stage
+  from requests r left join lateral (
+    select id,stage from request_payments where request_id=r.id
+      and (active_online or stage in ('recorded','reviewed')) order by created_at desc limit 1
+  ) p on true
+  where r.kind='cash-incentive' and r.company_id=$1 and r.state not in ('draft','declined','issued')
+  order by r.updated_at desc`,[account.company_id]);
+export async function cashIncentivePayment(account: Account, value: string) {
+  const id = idString(value);
+  const [payment] = await query<{
+    id:string; stage:string; channel:string; amount:number; reference:string | null; url:string | null; active:boolean | null;
+  }>(`select p.id,p.stage,p.channel,p.amount,p.reference,p.actors->>'url' as url,
+    (select bool_or(active_online) from request_payments where id=p.id) as active
+    from payments p where p.id=$1 and (p.channel='online' or ($3 and p.channel='test')) and (p.checkout_company_id=$2 or exists (
+      select 1 from requests r where r.id=p.request_id and r.company_id=$2 and r.kind='cash-incentive'))`,[id,account.company_id,manualTesting()]);
+  check(payment,"Payment not found.",404);
+  const applications = await query<{id:string; state:string; amount:number; certificate:string | null}>(`select r.id,r.state,p.amount,c.id as certificate
+    from request_payments p join requests r on r.id=p.request_id left join certificates c on c.request_id=r.id
+      and p.stage='credited' where p.id=$1 and r.company_id=$2 order by r.created_at`,[id,account.company_id]);
+  return { payment,applications };
+}
 export async function officeQueue(account: Account, mode: string, page: number) {
   const roles = account.roles.filter(role => ["operator","reviewer","approver"].includes(role));
   if (hasRole(account,"admin","vendor") && !roles.includes("operator")) roles.push("operator");
   return query(`select r.id,r.state,r.kind,r.created_at,r.updated_at,r.amount,r.year,
-      case when $1='president' and r.kind='cash-incentive' then null else coalesce(c.name,r.data->>'company') end as company,
-      coalesce((select p.stage from payments p where p.request_id=r.id and p.stage in ('recorded','reviewed','risk review','refund due','duplicate') order by p.created_at desc limit 1),'') as payment_state
+      case when $1 and r.kind='cash-incentive' then null else coalesce(c.name,r.data->>'company') end as company,
+      coalesce((select p.stage from request_payments p where p.request_id=r.id and p.stage in ('recorded','reviewed','risk review','refund due','duplicate') order by p.created_at desc limit 1),'') as payment_state
     from requests r left join companies c on c.id=r.company_id
     where r.state<>'draft' and (
-      ($3='all' and (coalesce($1,'')<>'president' or r.kind<>'cash-incentive' or r.state in ('approver','payment','issuing','issued','declined')))
-      or (r.state=any($2) and (coalesce($1,'')<>'president' or r.kind<>'cash-incentive' or r.state='approver'))
-      or (r.state='issuing' and 'operator'=any($2) and (coalesce($1,'')<>'president' or r.kind<>'cash-incentive'))
-      or exists (select 1 from payments p where p.request_id=r.id and (
-        ('operator'=any($2) and p.stage='recorded' and $3='all') or ('reviewer'=any($2) and p.stage='recorded' and (coalesce($1,'')<>'president' or r.kind<>'cash-incentive'))
+      ($3='all' and (not $1 or r.kind<>'cash-incentive' or r.state in ('approver','payment','issuing','issued','declined')))
+      or (r.state=any($2) and (not $1 or r.kind<>'cash-incentive' or r.state='approver'))
+      or (r.state='issuing' and 'operator'=any($2) and (not $1 or r.kind<>'cash-incentive'))
+      or exists (select 1 from request_payments p where p.request_id=r.id and (
+        (p.stage='recorded' and (not $1 or r.kind<>'cash-incentive')
+          and ('reviewer'=any($2) or ('operator'=any($2) and $3='all')))
         or ('approver'=any($2) and p.stage in ('reviewed','risk review','refund due','duplicate'))))
-      or (r.state='payment' and 'operator'=any($2) and (coalesce($1,'')<>'president' or r.kind<>'cash-incentive') and not exists
-        (select 1 from payments p where p.request_id=r.id and p.stage in ('recorded','reviewed','risk review')))
-    ) order by r.updated_at desc limit 30 offset $4`,[account.office,roles,mode,(page-1)*30]);
+      or (r.state='payment' and 'operator'=any($2) and (not $1 or r.kind<>'cash-incentive') and not exists
+        (select 1 from request_payments p where p.request_id=r.id and (p.stage in ('recorded','reviewed','risk review')
+          or (r.kind='cash-incentive' and p.active_online))))
+    ) order by r.updated_at desc limit 30 offset $4`,[restricted(account,"cash-incentive"),roles,mode,(page-1)*30]);
 }
 export async function requestDetails(account: Account, value: string) {
   const id = idString(value);
@@ -33,7 +59,7 @@ export async function requestDetails(account: Account, value: string) {
     check(hasRole(account,"approver") && ["approver","payment","issuing","issued","declined"].includes(row.state),"Request not found.",404);
     const safe: PortalRequest = { id:row.id,account_id:"",company_id:null,kind:row.kind,state:row.state,amount:row.amount,year:row.year,created_at:row.created_at,updated_at:row.updated_at,
       data:{}, summary:{ fob:row.summary.fob,ceiling:row.summary.ceiling,review:row.summary.review }, signature:null };
-    const payments = await query("select id,stage,channel,amount from payments where request_id=$1 and stage in ('reviewed','risk review','duplicate')",[row.id]);
+    const payments = await query("select id,stage,channel,amount from request_payments where request_id=$1 and stage in ('reviewed','risk review','duplicate')",[row.id]);
     return { row:safe,assets:[],timeline:[],payments,certificate:null,limited:true };
   }
   const [assets,timeline,payments,cert] = await Promise.all([
@@ -42,7 +68,8 @@ export async function requestDetails(account: Account, value: string) {
       case when $2 then a.detail else jsonb_build_object('note',case when a.action in ('Corrections requested','Declined') then a.detail->>'note' end) end as detail,
       case when $2 then ac.name else null end as actor from audit a left join accounts ac on ac.id=a.actor
       where request_id=$1 and ($2 or a.action not in ('AI letter draft created','Request details edited')) order by a.id desc`,[id,account.kind === "staff"]),
-    query("select id,stage,channel,amount,reference,receipt_date::text,settled_at from payments where request_id=$1 and stage not in ('created','failed') order by created_at desc",[id]),
+    query(`select id,stage,channel,amount,reference,receipt_date::text,settled_at,active_online from request_payments
+      where request_id=$1 and (stage not in ('created','failed') or ($2 and active_online)) order by created_at desc`,[id,row.kind === "cash-incentive"]),
     query("select id,kind,issued_on::text from certificates where request_id=$1",[id]),
   ]);
   return { row,assets,timeline,payments,certificate:cert[0],limited:false };
@@ -59,7 +86,7 @@ export async function report(start: string, end: string, year = fiscalYear()) {
       and created_at < ($2::date+1)::timestamp at time zone 'Asia/Dhaka' group by kind order by kind`,[start,end]),
     query(`with ledger as (
       select r.kind,p.channel,p.amount,coalesce(p.receipt_date,(p.settled_at at time zone 'Asia/Dhaka')::date) as credited,
-      (p.refunded_at at time zone 'Asia/Dhaka')::date as refunded from payments p join requests r on r.id=p.request_id
+      (p.refunded_at at time zone 'Asia/Dhaka')::date as refunded from request_payments p join requests r on r.id=p.request_id
       where p.stage in ('credited','refund due','refunded')
       union all select 'renewal','historical',amount,receipt_date,null from historical_receipts
     ) select kind,channel,coalesce(sum(amount) filter(where credited between $1 and $2),0)::int as gross,

@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from 
 import { cookies } from "next/headers";
 import nodemailer from "nodemailer";
 import type SMTPTransport from "nodemailer/lib/smtp-transport";
-import { type Account, appOrigin, check, InputError, isSuperAdmin, pilot, query, transaction } from "./db";
+import { type Account, appOrigin, check, InputError, isSuperAdmin, manualTesting, portalAccountAllowed, portalMode, query, transaction } from "./db";
 
 const sessionCookie = "bc_session";
 const challengeCookie = "bc_challenge";
@@ -59,7 +59,7 @@ export async function currentAccount() {
 export async function requireAccount(scope: "portal" | "staff-accounts" = "portal") {
   const account = await currentAccount();
   check(account, "Please sign in to continue.", 401);
-  check((account.kind!=="staff" && !pilot()) || (account.kind==="staff" && account.roles.length>0), "This account cannot use the portal.",403);
+  check(portalAccountAllowed(account), "This account cannot use the portal.",403);
   check(!account.must_change, "Change your temporary password before continuing.", 403);
   check(isSuperAdmin(account) === (scope === "staff-accounts"), "You do not have access to this area.",403);
   return account;
@@ -86,15 +86,26 @@ async function challenge(account: Account, kind: "login" | "recovery") {
   check(account.email, "Contact Banglacraft to verify your registered email.", 403);
   const raw = token();
   const proof = String(randomInt(100000, 1000000));
-  await query("insert into challenges(token,account_id,kind,proof,expires) values ($1,$2,$3,$4,now()+interval '10 minutes')",
-    [digest(raw),account.id,kind,digest(raw+proof)]);
-  try {
-    await mail(account.email, "Banglacraft verification code", `Your verification code is ${proof}. It expires in 10 minutes.`);
-  } catch {
-    await query("delete from challenges where token=$1", [digest(raw)]);
-    throw new InputError("The verification email could not be sent. Please try again later.", 503);
+  const test = manualTesting();
+  await query("insert into challenges(token,account_id,kind,proof,test_code,expires) values ($1,$2,$3,$4,$5,now()+interval '10 minutes')",
+    [digest(raw),account.id,kind,digest(raw+proof),test ? proof : null]);
+  if (!test) {
+    try {
+      await mail(account.email, "Banglacraft verification code", `Your verification code is ${proof}. It expires in 10 minutes.`);
+    } catch {
+      await query("delete from challenges where token=$1", [digest(raw)]);
+      throw new InputError("The verification email could not be sent. Please try again later.", 503);
+    }
   }
   (await cookies()).set(challengeCookie, raw, { ...cookie, maxAge: 600 });
+}
+export async function manualVerificationCode(reset: boolean) {
+  if (!manualTesting()) return;
+  const raw = (await cookies()).get(challengeCookie)?.value;
+  if (!raw) return;
+  const [row] = await query<{ test_code: string | null }>(`select test_code from challenges
+    where token=$1 and kind=$2 and expires>now() and attempts<6`, [digest(raw),reset ? "recovery" : "login"]);
+  return row?.test_code || undefined;
 }
 export async function signIn(body: Record<string, unknown>, address: string, staffOnly = false) {
   const identity = String(body.username || "").trim().toLowerCase();
@@ -112,13 +123,13 @@ export async function signIn(body: Record<string, unknown>, address: string, sta
   check(account && valid && (!staffOnly || account.roles.length > 0),
     staffOnly ? "The email address or username and password did not match." : "The username or password is incorrect.", 401);
   if (staffOnly) return startSession(account);
-  check(!pilot(), "Member sign-in will open when the portal launches.", 403);
+  check(portalAccountAllowed(account), "Sign-in for this account is currently unavailable.", 403);
   check(account.kind === "applicant" || account.email_verified, "Contact Banglacraft to verify your registered email.", 403);
   await challenge(account, "login");
   return { path: "/portal/code" };
 }
 export async function register(body: Record<string, unknown>, address: string) {
-  check(!pilot(), "Online membership applications will open when the portal launches.", 503);
+  check(portalMode() === "full", "Online membership applications are currently unavailable.", 503);
   await rateLimit("register", address, 6, "1 hour");
   const email = String(body.email || "").trim().toLowerCase();
   const name = String(body.name || "").trim();
@@ -131,13 +142,13 @@ export async function register(body: Record<string, unknown>, address: string) {
   return { path: "/portal/code" };
 }
 export async function recovery(body: Record<string, unknown>, address: string) {
-  check(!pilot(), "Password recovery is available once member sign-in opens.", 503);
+  check(portalMode() !== "closed", "Password recovery is available once member sign-in opens.", 503);
   const username = String(body.username || "").trim().toLowerCase().slice(0, 180);
   await rateLimit("recovery-ip", address, 15);
   await rateLimit("recovery-user", username, 4);
   const [account] = await query<Account>(`select ${columns} from accounts a
     where a.username=$1 and a.enabled and a.kind<>'staff' and (a.email_verified or a.kind='applicant')`, [username]);
-  if (account) await challenge(account, "recovery");
+  if (account && portalAccountAllowed(account)) await challenge(account, "recovery");
   return { path: "/portal/code?reset=1" };
 }
 export async function verifyCode(body: Record<string, unknown>, address: string) {
@@ -150,7 +161,7 @@ export async function verifyCode(body: Record<string, unknown>, address: string)
       where token=$1 and attempts<6 and expires>now() returning *`, [digest(raw)]);
     if (!attempt || attempt.proof !== digest(raw+code)) return undefined;
     const { rows: [account] } = await client.query<Account>(`select ${columns} from accounts a where id=$1 and enabled for update`, [attempt.account_id]);
-    if (!account) return undefined;
+    if (!account || !portalAccountAllowed(account)) return undefined;
     if (attempt.kind === "recovery") {
       const password = newPassword(body.password);
       await client.query("update accounts set password=$2,must_change=false where id=$1", [account.id,hashPassword(password)]);
