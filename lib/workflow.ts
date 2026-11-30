@@ -2,8 +2,9 @@ import type { PoolClient } from "pg";
 import { hashPassword, mail, mailConfigured, temporaryPassword, validEmail } from "./auth";
 import {
   defaultTariff, documents, fiscalYear, forms, goodsFields, legacyMembershipFields, maximumFeeBands,
-  membershipActivities, membershipExports, membershipProducts, membershipStatus, titles, type Field,
+  membershipExports, membershipProducts, titles, type Field,
 } from "./catalog";
+import { hasMembershipAttachment, membershipRowHasData, missingMembershipItems, type MembershipAttachment } from "./membership-validation";
 import {
   type Account, type PortalRequest, appOrigin, check, hasRole, idString, isoDate, mayRead,
   query, reference, requestOpen, restricted, transaction,
@@ -79,36 +80,32 @@ function membershipHistory(data: Data) {
   return Object.fromEntries(legacyMembershipFields.filter(field => Object.hasOwn(data,field.key)).map(field => [field.key,data[field.key]]));
 }
 
-function clean(kind: string, value: unknown, final: boolean, previous?: Data) {
+function clean(kind: string, value: unknown, final: boolean, {previous,attachments}: {
+  previous?:Data; attachments?:MembershipAttachment[];
+} = {}) {
   check(value && typeof value === "object" && !Array.isArray(value), "Enter request details.");
   const candidate = value as Record<string, unknown>;
   const fields = forms[kind].flatMap(section => section.fields);
   const legacyStaffEdit = kind === "membership" && final && previous && previous.officialForm !== true;
+  const completeMembership = kind === "membership" && final && !legacyStaffEdit;
+  if (completeMembership) {
+    const missing = missingMembershipItems(candidate,attachments && (category=>hasMembershipAttachment(attachments,category)));
+    check(!missing.length, `Complete all required items. ${missing.map(item=>item.label).join(" · ")}`);
+  }
   const data = sanitize(legacyStaffEdit ? fields.map(field => ({...field,optional:!legacyMembershipRequired.has(field.key)})) : fields, candidate, final);
   if (kind === "membership") {
-    const complete = final && !legacyStaffEdit;
     for (const table of [membershipProducts,membershipExports]) {
       const rows = candidate[table.key] ?? [];
       check(Array.isArray(rows) && rows.length <= table.limit, `Enter up to ${table.limit} rows for ${table.label.toLowerCase()}.`);
       const entries = rows.flatMap((row:unknown) => {
         check(row && typeof row === "object" && !Array.isArray(row), `Enter a valid ${table.rowLabel.toLowerCase()}.`);
         const values = row as Record<string,unknown>;
-        if (!table.fields.some(({ key }) => {
-          const value = values[key];
-          return value !== undefined && (typeof value !== "string" || value.trim() !== "");
-        })) return [];
-        return [sanitize(table.fields,values,complete) as Record<string,string>];
+        if (!membershipRowHasData(table.fields,values)) return [];
+        return [sanitize(table.fields,values,completeMembership) as Record<string,string>];
       });
       if (entries.length) data[table.key] = entries;
     }
-    if (complete) {
-      check(data.firmStatus !== membershipStatus.options?.at(-1) || data.otherSociety,"Enter the other society’s name.");
-      check(membershipActivities.some(field => data[field.key]),"Select at least one option under Established as.");
-      check(!data.exporter || data.erc,"Enter the Export Registration Certificate number.");
-      check(data.products,"Enter at least one main product line.");
-      check(!data.manufacturer || data.productionUnit || data.secondProductionUnit,"Enter the name and address of a production unit.");
-      data.officialForm = true;
-    }
+    if (completeMembership) data.officialForm = true;
     if (data.firmStatus !== "Other society") delete data.otherSociety;
     if (!data.manufacturer) {
       delete data.productionUnit;
@@ -187,24 +184,21 @@ export async function upload(account: Account, requestId: unknown, category: str
     return asset;
   });
 }
-async function validateDocuments(client: PoolClient, row: PortalRequest, data: Data) {
-  const { rows: assets } = await client.query<{category:string;mime:string}>("select category,mime from assets where request_id=$1", [row.id]);
-  for (const item of documents[row.kind] || []) {
-    const required = !item.optional || (row.kind === "membership" &&
-      ((item.key === "memorandum" && data.firmStatus === "Limited Company") || (item.key === "erc" && Boolean(data.erc))));
-    const attached = assets.some(asset => asset.category === item.key &&
-      (item.key !== "photo" || asset.mime === "image/jpeg" || asset.mime === "image/png"));
-    check(!required || attached, `Upload ${item.label.toLowerCase()}${item.key === "photo" ? " as a JPEG or PNG" : ""}.`);
-  }
+async function requestAttachments(client:PoolClient, id:string) {
+  const {rows} = await client.query<MembershipAttachment>("select category,mime from assets where request_id=$1",[id]);
+  return rows;
 }
 
 export async function submit(account: Account, body: Record<string, unknown>) {
   const row = await transaction(async client => {
     const row = await lookup(client,body.id);
     check(account.kind !== "staff" && requestOpen(row.kind) && mayRead(account,row) && ["draft","corrections"].includes(row.state), "This request cannot be submitted.", 403);
-    const data = clean(row.kind,row.data,true);
+    const attachments = documents[row.kind]?.length ? await requestAttachments(client,row.id) : [];
+    const data = clean(row.kind,row.data,true,{attachments});
     if (row.kind === "membership") Object.assign(data,membershipHistory(row.data));
-    await validateDocuments(client,row,data);
+    else for (const item of documents[row.kind] || []) {
+      check(item.optional || attachments.some(asset=>asset.category===item.key),`Upload ${item.label.toLowerCase()}.`);
+    }
     let signature = row.signature;
     if (account.kind === "member") {
       const { rows: [member] } = await client.query("select m.*,c.signature,a.email from memberships m join companies c on c.id=m.company_id join accounts a on a.id=$2 where m.company_id=$1 for update of m", [row.company_id,account.id]);
@@ -280,8 +274,8 @@ export async function updateRequest(account: Account, body: Record<string, unkno
     if (action === "edit" || action === "draft-letter") {
       check(!restricted(account,row.kind) && row.state !== "approver","Editing is unavailable at this stage.",403);
       if (action === "edit") {
-        const data = clean(row.kind,body.data,true,row.data);
-        if (row.kind === "membership" && data.officialForm === true) await validateDocuments(client,row,data);
+        const attachments = row.kind === "membership" && row.data.officialForm === true ? await requestAttachments(client,row.id) : undefined;
+        const data = clean(row.kind,body.data,true,{previous:row.data,attachments});
         await client.query("update requests set data=$2,updated_at=now() where id=$1", [row.id,data]);
         const changes = Object.keys({ ...row.data,...data }).filter(key => JSON.stringify(row.data[key]) !== JSON.stringify(data[key]));
         await audit(client,row,account,role,"Request details edited",{ fields: changes, before: Object.fromEntries(changes.map(key => [key,row.data[key]])), after: Object.fromEntries(changes.map(key => [key,data[key]])) });

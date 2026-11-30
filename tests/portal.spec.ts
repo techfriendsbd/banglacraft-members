@@ -322,6 +322,62 @@ test("applicant submits membership, three cash stages, staff approvals, credenti
   await office.close();
 });
 
+test("membership submission lists all missing fields and uploads and focuses the selected field", async ({page}) => {
+  await page.setViewportSize({width:390,height:844});
+  await page.goto("/portal/application");
+  const submit = page.getByRole("button",{name:"Submit application"});
+  const issues = page.getByRole("main").getByRole("alert");
+  const firmName = page.getByLabel("1. Name of the firm (block letters)");
+  const draftWrites:string[] = [];
+  page.on("request",request=>{
+    if (request.method()==="POST" && request.url().endsWith("/api/portal/application-save")) draftWrites.push(request.url());
+  });
+  await submit.click();
+  await expect(issues).toBeFocused();
+  await expect(issues.getByRole("button")).toHaveText([
+    "1. Name of the firm (block letters)","2. Registered address","4. Telephone (office)","E-mail",
+    "5. Name of the person representing the firm at Banglacraft","6. Designation","7. Status of the firm",
+    "8. Date of establishment","10. TIN number","13. Name and address of your bank","Applicant’s designation",
+    "Membership category","11. Established as","14. Main product line (at least one product)",
+    "Passport-size photograph (JPEG or PNG)","18. Signature of applicant","Representative’s national ID or voter ID",
+    "Trade licence","TIN certificate","Bank certificate","One year of company bank statements",
+  ]);
+  expect(draftWrites).toHaveLength(0);
+  await issues.getByRole("button",{name:"1. Name of the firm (block letters)"}).click();
+  await expect(firmName).toBeFocused();
+  await firmName.fill("Synthetic Validation Workshop");
+  await page.getByRole("radio",{name:"Other society"}).check();
+  await submit.click();
+  await expect(issues.getByRole("button",{name:"Other society name"})).toBeVisible();
+
+  await page.getByRole("radio",{name:"Limited Company"}).check();
+  await page.getByRole("checkbox",{name:"Manufacturer"}).check();
+  await page.getByRole("checkbox",{name:"Exporter"}).check();
+  await page.getByRole("group",{name:"Export record 1"}).getByLabel("Year",{exact:true}).fill("2025");
+  await page.getByRole("button",{name:"Add export record"}).click();
+  const secondRow = page.getByRole("group",{name:"Export record 2"});
+  await secondRow.getByLabel("Product",{exact:true}).fill("Bamboo baskets");
+  await page.getByLabel("Passport-size photograph",{exact:true}).setInputFiles({name:"portrait.png",mimeType:"image/png",buffer:png});
+  await page.getByRole("button",{name:"Save draft"}).click();
+  await expect(page).toHaveURL(/\/portal\/application\/[a-f0-9-]+\/edit$/);
+  const id = page.url().split("/").at(-2)!;
+  await page.reload();
+  await submit.click();
+  for (const name of ["9. Export Registration Certificate number","15. Name and address of production units (manufacturers only)",
+    "Export Registration Certificate copy","Limited company memorandum","Export record 1 · Product","Export record 1 · Volume",
+    "Export record 2 · Year","Export record 2 · Country of export"]) {
+    await expect(issues.getByRole("button",{name,exact:true})).toBeVisible();
+  }
+  await expect(issues.getByRole("button",{name:/Name of the firm|Other society|Passport-size photograph/})).toHaveCount(0);
+  await issues.getByRole("button",{name:"Export record 2 · Country of export"}).click();
+  await expect(secondRow.getByLabel("Country of export")).toBeFocused();
+  expect(draftWrites).toHaveLength(1);
+  const rejected = await api(page.request,"application-submit",{id},400);
+  expect(rejected.error).toContain("2. Registered address");
+  expect(rejected.error).toContain("Limited company memorandum");
+  expect(rejected.error).not.toContain("Passport-size photograph");
+});
+
 test("an older membership draft retains its documents and requires an image for the photograph", async ({page}) => {
   const {id} = await api(page.request,"application-save",{data:{company:"Legacy Craft Workshop"}});
   const email = `legacy-applicant-${Date.now()}@example.test`;
@@ -342,7 +398,7 @@ test("an older membership draft retains its documents and requires an image for 
   }
   await page.getByLabel("18. Signature of applicant").setInputFiles({name:"signature.png",mimeType:"image/png",buffer:png});
   await page.getByRole("button",{name:"Submit application"}).click();
-  await expect(page.getByRole("main").getByRole("alert")).toContainText("Upload passport-size photograph as a JPEG or PNG.");
+  await expect(page.getByRole("main").getByRole("alert").getByRole("button")).toHaveText(["Passport-size photograph (JPEG or PNG)"]);
   await page.getByLabel("Passport-size photograph",{exact:true}).setInputFiles({name:"portrait.png",mimeType:"image/png",buffer:png});
   await page.getByRole("button",{name:"Submit application"}).click();
   await expect(page).toHaveURL(base+`/portal/application/${id}`);

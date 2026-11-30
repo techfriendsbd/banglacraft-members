@@ -10,6 +10,7 @@ import {
   membershipSignatureLabel, membershipStatus, moneyLabel, type Field,
 } from "../../lib/catalog";
 import type { PortalRequest } from "../../lib/db";
+import { hasMembershipAttachment, missingMembershipItems, type MissingMembershipItem } from "../../lib/membership-validation";
 import type { CheckoutMethod } from "../../lib/payments";
 import { T } from "./common";
 
@@ -229,6 +230,24 @@ function MembershipFields({ initial, photo, signature }: {
   </>;
 }
 
+function MembershipMissingItems({ items }: {items:MissingMembershipItem[]}) {
+  const summary = useRef<HTMLDivElement>(null);
+  useEffect(()=>{ if (items.length) summary.current?.focus(); },[items]);
+  if (!items.length) return null;
+  return <div className="notice error membership-errors" role="alert" tabIndex={-1} ref={summary}>
+    <CircleAlert size={19} aria-hidden="true"/>
+    <div>
+      <h2>Complete the required fields and uploads</h2>
+      <ul>{items.map(({name,label,row})=><li key={`${name}-${row ?? 0}`}>
+        <button type="button" onClick={event=>{
+          const controls = event.currentTarget.closest("form")?.querySelectorAll<HTMLElement>(`[name="${name}"]`);
+          controls?.[row ?? 0]?.focus();
+        }}>{label}</button>
+      </li>)}</ul>
+    </div>
+  </div>;
+}
+
 export function RequestForm({ kind, id, initial, assets = [], staff = false, correction = false, publicApplication = false }: {
   kind:string; id?:string; initial:PortalRequest["data"]; assets?:Attachment[]; staff?:boolean; correction?:boolean;
   publicApplication?:boolean;
@@ -237,6 +256,7 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
   const [files,setFiles] = useState(assets);
   const [pending,setPending] = useState("");
   const [error,setError] = useState("");
+  const [missing,setMissing] = useState<MissingMembershipItem[]>([]);
   const [saved,setSaved] = useState("");
   const [photo,setPhoto] = useState<File>();
   const [photoPreview,setPhotoPreview] = useState("");
@@ -290,8 +310,14 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
       }
     }
     if (kind === "noc") data.lines = goods.map(({ key }) => Object.fromEntries(goodsFields.map(field => [field.key,String(values.get(`line-${key}-${field.key}`) || "")])));
-    setPending(staff || mode === "submit" ? "Saving and checking…" : "Saving draft…");
     setError(""); setSaved("");
+    if (membership && !staff && mode === "submit") {
+      const items = missingMembershipItems(data,category=>hasMembershipAttachment(files,category) ||
+        values.getAll(`file-${category}`).some(value=>value instanceof File && value.size>0));
+      setMissing(items);
+      if (items.length) return;
+    } else if (missing.length) setMissing([]);
+    setPending(staff || mode === "submit" ? "Saving and checking…" : "Saving draft…");
     try {
       if (staff) {
         await send("decision",{ action:"edit",id,data });
@@ -354,7 +380,7 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
           {legacyApplication.map(asset=><a className="file-link" key={asset.id} href={href(asset)}>{asset.name}</a>)}</div>}
       </div></section>}
     {kind === "renewal" && <div className="panel"><h2>Annual membership dues</h2><p>৳5,000 for the current July–June membership year.</p></div>}
-    <Notice error={error}/>{saved && <div className="notice" role="status">{saved}</div>}
+    <MembershipMissingItems items={missing}/><Notice error={error}/>{saved && <div className="notice" role="status">{saved}</div>}
     {savedId.current && !id && error && <p><a className="text-link" href={`${requestPath}/${savedId.current}/edit`}>Reopen saved draft</a></p>}
     <div className="actions form-actions">
       <button className="btn" disabled={!!pending} value="submit">{pending && <LoaderCircle size={17} className="spin"/>}{pending || (staff ? "Save staff changes" : correction ? "Resubmit request" : kind==="renewal" ? "Continue to payment" : publicApplication ? "Submit application" : "Submit request")}</button>

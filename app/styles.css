@@ -247,6 +247,9 @@ td a{display:inline-block;padding-block:3px}
 .membership-row{padding:8px 12px 12px;border:1px solid var(--line);border-radius:7px;margin-bottom:12px}
 .membership-row legend{padding-inline:5px;margin-bottom:0}
 .membership-row .text-link{margin-top:6px}
+.membership-errors h2{font-size:1.05rem;line-height:1.35}
+.membership-errors ul{margin:8px 0 0;padding-inline-start:20px}
+.membership-errors button{border:0;padding:3px 0;background:none;color:inherit;text-align:start;text-decoration:underline;text-underline-offset:.18em}
 .membership-row-fields{gap:10px;grid-template-columns:repeat(3,minmax(0,1fr))}
 .membership-row-exportPerformance{grid-template-columns:minmax(65px,.55fr) repeat(3,minmax(0,1fr))}
 .workspace-body .membership-record,.page-body .membership-record{grid-template-columns:minmax(0,2fr) minmax(0,1fr)}
