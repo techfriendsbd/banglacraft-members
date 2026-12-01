@@ -7,7 +7,7 @@ import {
 } from "../../lib/catalog";
 import { hasRole, isoDate, reference, requestOpen, type Account, type PortalRequest } from "../../lib/db";
 import { displayFormDate } from "../../lib/field-validation";
-import { checkoutMethod } from "../../lib/payments";
+import { checkoutMethod, membershipSandboxAvailable, type sandboxPaymentOutcome } from "../../lib/payments";
 import { requestDetails } from "../../lib/read-model";
 import { stageFor } from "../../lib/workflow";
 import { Status } from "./common";
@@ -21,11 +21,21 @@ export function dateLabel(value: string | Date) {
 const committeeRecommendation = "(b) Recommendation of the membership subcommittee";
 const presidentApproval = "(c) Approval of the President";
 
-function MembershipPayment({ details,publicApplication }: {details:Awaited<ReturnType<typeof requestDetails>>;publicApplication:boolean}) {
+type SandboxOutcome = ReturnType<typeof sandboxPaymentOutcome>;
+const sandboxMessages = {
+  failure:"SSLCommerz reported that the test payment failed.",
+  cancel:"The SSLCommerz test payment was cancelled.",
+  success:"SSLCommerz returned a successful test payment.",
+};
+
+function MembershipPayment({ details,publicApplication,sandboxOutcome }: {
+  details:Awaited<ReturnType<typeof requestDetails>>;publicApplication:boolean;sandboxOutcome?:SandboxOutcome;
+}) {
   const {row,payments} = details;
   const method = checkoutMethod();
   const review = payments.some(payment=>["recorded","reviewed","risk review"].includes(payment.stage));
   const checkout = payments.find(payment=>payment.active_online);
+  const sandbox = publicApplication && membershipSandboxAvailable(row.id);
   const amount = `৳${moneyLabel(row.amount)}`;
   const applicationReference = reference(row.id);
   const officePayment = `mailto:info@banglacraft.org?subject=${encodeURIComponent(`Membership payment ${applicationReference}`)}`;
@@ -34,7 +44,11 @@ function MembershipPayment({ details,publicApplication }: {details:Awaited<Retur
       <p className="muted">Membership year ending June {row.year}</p></div>
     <p>Your application goes to review once payment is confirmed.</p>
     {review ? <p className="notice">Your payment is being verified. Check this page for updates.</p> :
-      method && (!checkout || checkout.stage==="started") ? <CheckoutForm method={method} id={row.id} amount={row.amount}
+      sandbox && !checkout ? <>
+        {sandboxOutcome && <p className="notice" role="status">{sandboxMessages[sandboxOutcome]}</p>}
+        <p className="muted">This opens the SSLCommerz sandbox. Use test payment details. The application stays at Awaiting Payment.</p>
+        <ActionForm operation="application-sandbox-checkout" base={{id:row.id}} label="Pay with SSLCommerz (test)"/>
+      </> : method && (!checkout || checkout.stage==="started") ? <CheckoutForm method={method} id={row.id} amount={row.amount}
         publicApplication={publicApplication} label={checkout ? "Resume online payment" : `Pay ${amount} online`}/> :
         checkout ? <p className="notice">An online payment is in progress. Refresh this page to check its status.</p> :
           <><p className="muted">Online payment is currently unavailable. Contact the Secretariat to arrange office payment for application <strong>{applicationReference}</strong>.</p>
@@ -70,7 +84,9 @@ function MembershipTable({ table, data }: {table:typeof membershipProducts; data
   </div>;
 }
 
-export function RecordView({ details, account }: {details:Awaited<ReturnType<typeof requestDetails>>;account:Account}) {
+export function RecordView({ details, account, sandboxOutcome }: {
+  details:Awaited<ReturnType<typeof requestDetails>>;account:Account;sandboxOutcome?:SandboxOutcome;
+}) {
   const { row,assets,timeline,payments,certificate,limited } = details;
   const staff = account.kind==="staff";
   const publicApplication = account.kind==="guest";
@@ -99,7 +115,7 @@ export function RecordView({ details, account }: {details:Awaited<ReturnType<typ
       {!publicApplication && (!staff || hasRole(account,"operator","approver")) && <ActionForm operation="decision" base={{id:row.id,action:"retry"}} label="Retry issuance" secondary/>}</div>}
     {publicApplication && row.state!=="draft" && <p className="notice">{membershipPayment ? "Application details saved. Use this browser to return to payment and check your status." :
       "Application received. Keep your reference and use this browser to check its status."}</p>}
-    {membershipPayment && <MembershipPayment details={details} publicApplication={publicApplication}/>}
+    {membershipPayment && <MembershipPayment details={details} publicApplication={publicApplication} sandboxOutcome={sandboxOutcome}/>}
     {row.state==="payment" && !membershipPayment && <div className="panel payment-panel"><div><h2>Payment due</h2><p className="amount">৳{moneyLabel(row.amount)}</p>
       {!cashIncentive && <p className="muted">Membership year ending June {row.year}</p>}</div>
       {!staff && requestOpen(row.kind) && (cashIncentive ? <Link className="btn" href="/portal/cart">View Cash Incentive cart</Link> : method ?

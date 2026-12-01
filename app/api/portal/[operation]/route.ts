@@ -2,7 +2,7 @@ import { saveStaffAccount } from "../../../../lib/staff";
 import { after } from "next/server";
 import { changePassword, currentGuestAccount, recovery, register, requireAccount, requireGuestAccount, signIn, signOut, startGuestApplication, verifyCode } from "../../../../lib/auth";
 import { appOrigin, check, checkField, InputError } from "../../../../lib/db";
-import { cashAction, confirmTestPayment, startPayment } from "../../../../lib/payments";
+import { cashAction, confirmTestPayment, startMembershipSandbox, startPayment } from "../../../../lib/payments";
 import { issueRequests } from "../../../../lib/certificates";
 import { saveCashDeclarationThreshold } from "../../../../lib/cash-settings";
 import { editFee, markRead, save, submit, updateRequest, upload, uploadLimit } from "../../../../lib/workflow";
@@ -45,10 +45,11 @@ export async function POST(request: Request, context: { params: Promise<{ operat
       const guest = await (body.id ? requireGuestAccount() : currentGuestAccount());
       return Response.json(await save(guest || await startGuestApplication(ip),{ ...body,kind:"membership" }));
     }
-    const guestOperation = ["application-submit","application-checkout","application-test-checkout"].includes(operation);
+    const guestOperation = ["application-submit","application-checkout","application-test-checkout","application-sandbox-checkout"].includes(operation);
     const account = await (guestOperation ? requireGuestAccount() : requireAccount());
     if (operation === "save") return Response.json(await save(account,body));
     if (operation === "submit" || operation === "application-submit") return Response.json(await submit(account,body));
+    if (operation === "application-sandbox-checkout") return Response.json(await startMembershipSandbox(account,body.id));
     if (operation === "checkout" || operation === "application-checkout") return Response.json(await startPayment(account,body));
     if (operation === "test-checkout" || operation === "application-test-checkout") {
       const { path,issuingIds } = await confirmTestPayment(account,body);

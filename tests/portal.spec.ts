@@ -3,7 +3,7 @@ import { mock } from "node:test";
 import pg from "pg";
 import { issueRequests } from "../lib/certificates";
 import type { Account } from "../lib/db";
-import { cashAction, gatewayNotification, startPayment } from "../lib/payments";
+import { cashAction, gatewayNotification, membershipSandboxReturn, startMembershipSandbox, startPayment } from "../lib/payments";
 
 const base = process.env.PLAYWRIGHT_BASE_URL || "http://127.0.0.1:3215";
 const db = new pg.Pool({ connectionString:process.env.DATABASE_URL });
@@ -516,8 +516,42 @@ test("an older membership draft retains its documents and requires an image for 
   const {rows:[stored]} = await db.query("select data,state from requests where id=$1",[id]);
   expect(stored.state).toBe("payment");
   expect(stored.data).toMatchObject({officialForm:true,business:"Cane products",licence:"TRADE-LEGACY",limited:false});
+  await verifyMembershipSandbox(id);
   await verifyMembershipCheckout(id);
 });
+
+async function verifyMembershipSandbox(id:string) {
+  const {rows:[applicant]} = await db.query<Account>("select a.* from accounts a join requests r on r.account_id=a.id where r.id=$1",[id]);
+  const config = {SSL_MEMBERSHIP_SANDBOX_REQUEST:id,SSL_TEST_STORE:"synthetic",SSL_TEST_PASSWORD:"synthetic"};
+  const previous = Object.keys(config).map(key=>[key,process.env[key]] as const);
+  Object.assign(process.env,config);
+  const callback = new FormData();
+  mock.method(globalThis,"fetch",(url:URL|string,init?:RequestInit)=>{
+    expect(new URL(url).origin).toBe("https://sandbox.sslcommerz.com");
+    const body = init?.body as URLSearchParams;
+    expect(body.get("total_amount")).toBe("20000");
+    expect(body.get("cus_email")).toBe("payment-test@example.test");
+    expect(body.get("fail_url")).toBe(base+"/api/payments/sandbox-failure");
+    callback.set("tran_id",body.get("tran_id")!);
+    return Promise.resolve(Response.json({status:"SUCCESS",GatewayPageURL:"https://sandbox.sslcommerz.com/checkout"}));
+  });
+  try {
+    await expect(startMembershipSandbox({...applicant,id},id)).rejects.toMatchObject({status:404});
+    await expect(startMembershipSandbox(applicant,"00000000-0000-0000-0000-000000000000")).rejects.toMatchObject({status:404});
+    expect(await startMembershipSandbox(applicant,id)).toEqual({path:"https://sandbox.sslcommerz.com/checkout"});
+    expect(membershipSandboxReturn("failure",callback)).toBe("/portal/application?sandbox-payment=failure");
+    expect(membershipSandboxReturn("success",callback)).toBe("/portal/application?sandbox-payment=success");
+    expect((await gatewayNotification("success",callback)).issuingIds).toEqual([]);
+    expect((await db.query("select state from requests where id=$1",[id])).rows[0].state).toBe("payment");
+    expect((await db.query("select 1 from payments where request_id=$1",[id])).rowCount).toBe(0);
+  } finally {
+    mock.restoreAll();
+    for (const [key,value] of previous) {
+      if (value===undefined) delete process.env[key];
+      else process.env[key]=value;
+    }
+  }
+}
 
 async function verifyMembershipCheckout(id:string) {
   const {rows:[applicant]} = await db.query<Account>("select a.* from accounts a join requests r on r.account_id=a.id where r.id=$1",[id]);

@@ -8,7 +8,7 @@ import { fiscalYear, forms, moneyLabel, titles } from "../../../lib/catalog";
 import { hasRole, InputError, isSuperAdmin, isoDate, manualTesting, portalAccountAllowed, portalMode, query, reference, requestOpen, type Account, type PortalRequest } from "../../../lib/db";
 import { displayFormDate, parseFormDate } from "../../../lib/field-validation";
 import { cashIncentiveCart, cashIncentivePayment, certificates, notifications, officeQueue, recent, report, requestDetails } from "../../../lib/read-model";
-import { checkoutMethod } from "../../../lib/payments";
+import { checkoutMethod, membershipSandboxAvailable, sandboxPaymentOutcome } from "../../../lib/payments";
 import { memberRecord, members } from "../../../lib/register";
 import { feeVersions, stageFor } from "../../../lib/workflow";
 import { officeAddress, ServiceCards, Status, T } from "../../ui/common";
@@ -231,14 +231,19 @@ async function TestInbox() {
       <p className="pre-line">{message.body}</p>
     </details>) : <Empty text="No test emails yet."/>}</section></>;
 }
-async function PublicApplication(path:string[]) {
+async function PublicApplication(path:string[],search:SearchParams) {
   const [,id,action] = path;
   const account = await currentGuestAccount();
+  const sandboxOutcome = sandboxPaymentOutcome(search["sandbox-payment"]);
   if (path.length>3 || (action && action!=="edit")) notFound();
   if (!id) {
     const [existing] = account ? await query<{id:string;state:string}>(`select id,state from requests
       where account_id=$1 and kind='membership' and state<>'declined' order by created_at desc limit 1`,[account.id]) : [];
-    if (existing) redirect(`/portal/application/${existing.id}${existing.state==="draft" ? "/edit" : ""}`);
+    if (existing) {
+      const suffix = existing.state==="draft" ? "/edit" :
+        existing.state==="payment" && sandboxOutcome && membershipSandboxAvailable(existing.id) ? `?sandbox-payment=${sandboxOutcome}` : "";
+      redirect(`/portal/application/${existing.id}${suffix}`);
+    }
     return <PublicFrame><div className="site-width page-body membership-application">
       <Link className="text-link" href="/membership">Become a member</Link>
       <Heading title="Membership application" sub="Complete the form and upload the supporting documents. You can save your draft and return on this browser."/>
@@ -253,7 +258,7 @@ async function PublicApplication(path:string[]) {
     <Link className="text-link" href={`/portal/application/${row.id}`}>Back to application</Link>
     <Heading title="Membership application" sub={reference(row.id)}/>
     <RequestForm kind="membership" id={row.id} initial={row.data} assets={assets} correction={row.state==="corrections"} publicApplication/>
-  </> : <RecordView details={details} account={account}/>}</div></PublicFrame>;
+  </> : <RecordView details={details} account={account} sandboxOutcome={sandboxOutcome}/>}</div></PublicFrame>;
 }
 async function getContent(account:Account,path:string[],search:SearchParams) {
   const [screen,id,action] = path;
@@ -341,7 +346,7 @@ export default async function Portal({ params,searchParams }: {params:Promise<{p
   const account = session && portalAccountAllowed(session) ? session : undefined;
   const [screen] = path;
   if (screen==="application") {
-    try { return await PublicApplication(path); }
+    try { return await PublicApplication(path,search); }
     catch(error) { if (error instanceof InputError && [403,404].includes(error.status)) notFound(); throw error; }
   }
   if (!screen) redirect(account ? accountHome(account) : "/portal/sign-in");

@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { PoolClient } from "pg";
 import { appOrigin, check, checkField, checkFields, hasRole, idString, isoDate, manualTesting, mayRead, reference, requestOpen, restricted, transaction, query, type Account, type PortalRequest } from "./db";
 import { actionFieldIssues } from "./action-validation";
+import { rateLimit } from "./auth";
 import { audit, creditRequest } from "./workflow";
 
 type Payment = {
@@ -9,18 +10,78 @@ type Payment = {
   channel: string; stage: string; amount: number; actors: { url?: string; session?: string };
 };
 type CoveredRequest = PortalRequest & { allocated: number };
+type Gateway = {store:string;secret:string;base:string};
+const sandboxOrigin = "https://sandbox.sslcommerz.com";
 
-function gateway() {
+function sandboxGateway():Gateway|undefined {
+  const {SSL_TEST_STORE:store,SSL_TEST_PASSWORD:secret} = process.env;
+  if (store && secret) return {store,secret,base:sandboxOrigin};
+}
+
+function gateway():Gateway|undefined {
   const mode = process.env.SSL_MODE;
-  if (mode !== "sandbox" && mode !== "live") return;
-  if (mode === "live" && process.env.PORTAL_TEST === "1") return;
-  const store = mode === "sandbox" ? process.env.SSL_TEST_STORE : process.env.SSL_LIVE_STORE;
-  const secret = mode === "sandbox" ? process.env.SSL_TEST_PASSWORD : process.env.SSL_LIVE_PASSWORD;
-  if (!store || !secret) return;
-  return { store,secret,base:mode === "sandbox" ? "https://sandbox.sslcommerz.com" : "https://securepay.sslcommerz.com" };
+  if (mode === "sandbox") return sandboxGateway();
+  if (mode !== "live" || process.env.PORTAL_TEST === "1") return;
+  const {SSL_LIVE_STORE:store,SSL_LIVE_PASSWORD:secret} = process.env;
+  if (store && secret) return {store,secret,base:"https://securepay.sslcommerz.com"};
 }
 export type CheckoutMethod = "sslcommerz" | "test" | null;
 export const checkoutMethod = ():CheckoutMethod => gateway() ? "sslcommerz" : manualTesting() ? "test" : null;
+
+function membershipSandboxConfig() {
+  const id = process.env.SSL_MEMBERSHIP_SANDBOX_REQUEST?.toLowerCase();
+  const config = sandboxGateway();
+  if (config && id && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/.test(id)) return {id,config};
+}
+
+export function membershipSandboxAvailable(id:string) { return membershipSandboxConfig()?.id === id; }
+
+export function sandboxPaymentOutcome(value:unknown) {
+  if (value === "success" || value === "failure" || value === "cancel") return value;
+}
+
+export function membershipSandboxReturn(outcome:NonNullable<ReturnType<typeof sandboxPaymentOutcome>>, form:FormData) {
+  const tran = form.get("tran_id");
+  if (!membershipSandboxConfig() || typeof tran!=="string" || !/^SB[a-f\d]{26}$/.test(tran)) return;
+  // The guest session selects the application when the browser returns. Sandbox callbacks never credit a payment.
+  return `/portal/application?sandbox-payment=${outcome}`;
+}
+
+async function hostedCheckout(config:Gateway, payload:URLSearchParams) {
+  payload.set("store_id",config.store);
+  payload.set("store_passwd",config.secret);
+  const response = await fetch(config.base+"/gwprocess/v4/api.php",{method:"POST",body:payload,signal:AbortSignal.timeout(12000)});
+  const result = await response.json();
+  const target = new URL(String(result.GatewayPageURL));
+  check(response.ok && result.status === "SUCCESS" && target.protocol === "https:" &&
+    target.hostname.endsWith(".sslcommerz.com") && !target.username && !target.password,"The gateway could not start payment.",502);
+  return {url:target.href,session:result.sessionkey};
+}
+
+export async function startMembershipSandbox(account:Account, value:unknown) {
+  const id = idString(value).toLowerCase();
+  const sandbox = membershipSandboxConfig();
+  check(sandbox?.id === id && account.kind === "guest","This application is unavailable for a test payment.",404);
+  const [row] = await query<{amount:number}>("select amount from requests where id=$1 and account_id=$2 and kind='membership' and state='payment'",[id,account.id]);
+  check(row && row.amount>0,"This application is unavailable for a test payment.",404);
+  await rateLimit("membership-sandbox",account.id,20);
+  const callback = appOrigin()+"/api/payments/sandbox-";
+  const payload = new URLSearchParams({
+    total_amount:String(row.amount),currency:"BDT",tran_id:"SB"+randomBytes(13).toString("hex"),
+    success_url:callback+"success",fail_url:callback+"failure",cancel_url:callback+"cancel",
+    product_name:"Banglacraft membership test payment",product_category:"Test",product_profile:"non-physical-goods",
+    cus_name:"Synthetic Payment Test",cus_email:"payment-test@example.test",cus_phone:"01700000000",
+    cus_add1:"Dhaka",cus_country:"Bangladesh",shipping_method:"NO",num_of_item:"1",
+  });
+  try {
+    const {url} = await hostedCheckout(sandbox.config,payload);
+    check(new URL(url).origin===sandboxOrigin,"The sandbox returned an invalid checkout address.",502);
+    return {path:url};
+  } catch {
+    check(false,"SSLCommerz could not open its sandbox checkout. Try again later.",502);
+  }
+}
+
 async function selectCheckout(client: PoolClient, account: Account, body: Record<string, unknown>, test = false) {
   const selected = Array.isArray(body.ids) ? body.ids : null;
   const cart = selected !== null;
@@ -74,21 +135,17 @@ export async function startPayment(account: Account, body: Record<string, unknow
     check(false,"Ask the office to add a telephone number to your profile before paying online.",409);
   }
   const payload = new URLSearchParams({
-    store_id:config.store,store_passwd:config.secret,total_amount:String(attempt.amount),currency:"BDT",tran_id:attempt.tran,
+    total_amount:String(attempt.amount),currency:"BDT",tran_id:attempt.tran,
     success_url:origin+"/api/payments/success",fail_url:origin+"/api/payments/failure",cancel_url:origin+"/api/payments/cancel",
     ipn_url:origin+"/api/payments/ipn", product_name:attempt.product,product_category:"Association services",product_profile:"non-physical-goods",
     cus_name:account.name.slice(0,50),cus_email:account.email || "",cus_phone:phone.slice(0,20),
     cus_add1:String(details.address || "Bangladesh").slice(0,50),cus_country:"Bangladesh",shipping_method:"NO",num_of_item:"1",
   });
   try {
-    const response = await fetch(config.base+"/gwprocess/v4/api.php",{ method:"POST",body:payload,signal:AbortSignal.timeout(12000) });
-    const result = await response.json();
-    const target = new URL(String(result.GatewayPageURL));
-    check(response.ok && result.status === "SUCCESS" && target.protocol === "https:" &&
-      target.hostname.endsWith(".sslcommerz.com") && !target.username && !target.password,"The gateway could not start payment.",502);
+    const checkout = await hostedCheckout(config,payload);
     await query("update payments set stage='started',actors=$2 where gateway_id=$1 and stage='created'",
-      [attempt.tran,JSON.stringify({ session:result.sessionkey,url:target.href })]);
-    return { path:target.href };
+      [attempt.tran,JSON.stringify(checkout)]);
+    return { path:checkout.url };
   } catch {
     await query("update payments set stage='failed' where gateway_id=$1 and stage='created'",[attempt.tran]);
     check(false,"The gateway could not start payment. Try again later.",502);
