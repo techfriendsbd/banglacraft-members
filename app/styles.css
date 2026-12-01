@@ -143,9 +143,10 @@ form{margin:0}
 .validation-group>.field-error,.check-field+.field-error{margin-top:6px}
 .cart-checkout-options{min-inline-size:0;border:0;margin:0;padding:0}
 .cart-checkout-options>legend{font-weight:700;margin-bottom:6px}
-.password-control{position:relative}
-.password-control input{padding-inline-end:50px}
-.password-control .icon-button{position:absolute;inset-inline-end:1px;top:50%;transform:translateY(-50%);color:var(--muted)}
+.password-control,.date-control{position:relative}
+.password-control input,.date-control:has(.icon-button) input[data-form-date]{padding-inline-end:50px}
+.password-control .icon-button,.date-control .icon-button{position:absolute;inset-inline-end:1px;top:50%;transform:translateY(-50%);color:var(--muted)}
+.date-control .date-picker{position:absolute;inset-block-end:0;inset-inline-end:0;width:1px;height:1px;min-height:0;padding:0;border:0;opacity:0;pointer-events:none}
 .field input[type=file]{padding:6px;overflow:hidden}
 .field input::file-selector-button{font-family:inherit;font-weight:700;color:var(--ink);background:var(--quiet);border:1px solid var(--line);border-radius:5px;padding:6px;margin-right:6px;cursor:pointer}
 .check-field{display:flex;align-items:start;gap:10px;min-height:44px;padding:8px 0;color:var(--text)}

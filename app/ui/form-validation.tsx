@@ -2,7 +2,8 @@
 
 import { createContext, createElement, useCallback, useContext, useEffect, useId, useRef, useState,
   type FormEvent, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
-import { documentError, documentMime, type FieldIssue } from "../../lib/field-validation";
+import { CalendarDays } from "lucide-react";
+import { displayFormDate, documentError, documentMime, parseFormDate, type FieldIssue } from "../../lib/field-validation";
 
 type Control = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
 type Target = { name:string; row?:number };
@@ -19,13 +20,32 @@ function isControl(value:EventTarget | Element | null):value is Control {
 
 function target(control:Control):Target {
   const row = control.dataset.validationRow;
-  return {name:control.name,row:row===undefined ? undefined : Number(row)};
+  return {name:control.dataset.datePickerFor || control.name,row:row===undefined ? undefined : Number(row)};
 }
 
-export function nativeFieldIssues(form:HTMLFormElement, include:(control:Control)=>boolean = ()=>true) {
+function dateInputs(form:HTMLFormElement) {
+  return Array.from(form.querySelectorAll<HTMLInputElement>("input[data-form-date]:enabled"));
+}
+
+export function portalFormData(form:HTMLFormElement) {
+  const data = new FormData(form);
+  for (const name of new Set(dateInputs(form).map(input=>input.name))) {
+    const values = data.getAll(name);
+    data.delete(name);
+    for (const value of values) data.append(name,typeof value==="string" ? parseFormDate(value) ?? value.trim() : value);
+  }
+  return data;
+}
+
+export function dateFieldIssues(form:HTMLFormElement) {
+  return dateInputs(form).filter(input=>input.value.trim() && !parseFormDate(input.value))
+    .map(input=>({...target(input),message:"Enter a valid date in dd/MM/yyyy format."}));
+}
+
+export function nativeFieldIssues(form:HTMLFormElement) {
   const issues:FieldIssue[] = [];
   for (const control of Array.from(form.elements)) {
-    if (!isControl(control) || !control.name || !control.willValidate || control.closest("[hidden]") || !include(control)) continue;
+    if (!isControl(control) || !control.name || !control.willValidate || control.closest("[hidden]")) continue;
     const {validity} = control;
     const text = control instanceof HTMLTextAreaElement || control instanceof HTMLInputElement &&
       ["text","tel","search","url","email","password"].includes(control.type);
@@ -132,12 +152,51 @@ type FieldProps = {label?:ReactNode;className?:string;row?:number;name:string};
 type ControlProps = ({as?:"input"} & InputHTMLAttributes<HTMLInputElement>) |
   ({as:"select"} & SelectHTMLAttributes<HTMLSelectElement>) | ({as:"textarea"} & TextareaHTMLAttributes<HTMLTextAreaElement>);
 
+function DateControl({min,max,defaultValue,id,name,onBlur,row,labelId,...props}:InputHTMLAttributes<HTMLInputElement> & {row?:number;labelId?:string}) {
+  const input = useRef<HTMLInputElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const [canPick,setCanPick] = useState(false);
+  useEffect(()=>setCanPick(typeof HTMLInputElement.prototype.showPicker==="function"),[]);
+  const hintId = `${id}-date-format`;
+  const describedBy = [props["aria-describedby"],hintId].filter(Boolean).join(" ");
+
+  function openCalendar() {
+    if (!input.current || !picker.current) return;
+    picker.current.value = parseFormDate(input.current.value) ?? "";
+    try { picker.current.showPicker(); }
+    catch { input.current.focus(); }
+  }
+
+  return <div className="date-control">
+    <input {...props} id={id} name={name} ref={input} type="text" data-form-date="" inputMode="numeric"
+      placeholder="dd/MM/yyyy" defaultValue={displayFormDate(String(defaultValue ?? ""))} aria-describedby={describedBy}
+      onBlur={event=>{
+        event.currentTarget.value = displayFormDate(event.currentTarget.value);
+        onBlur?.(event);
+      }}/>
+    <span id={hintId} hidden>Date format dd/MM/yyyy.</span>
+    {canPick && !props.disabled && !props.readOnly && <>
+      <input type="date" className="date-picker" ref={picker} tabIndex={-1} aria-hidden="true" min={min} max={max}
+        data-date-picker-for={name} data-validation-row={row}
+        onChange={event=>{
+          if (input.current) input.current.value = displayFormDate(event.currentTarget.value);
+        }}/>
+      <button className="icon-button" type="button" aria-label="Open calendar" aria-describedby={labelId} onClick={openCalendar}>
+        <CalendarDays size={18} aria-hidden="true"/>
+      </button>
+    </>}
+  </div>;
+}
+
 export function FormField({label,className="",row,as="input",...props}: FieldProps & ControlProps) {
   const feedback = useFieldFeedback(props.name,row,props["aria-describedby"]);
   const id = props.id || feedback.id;
+  const labelId = label ? `${id}-label` : undefined;
   return <div className={`field ${className}`}>
-    {label && <label htmlFor={id}>{label}</label>}
-    {createElement(as,{...props,id,...feedback.control})}
+    {label && <label id={labelId} htmlFor={id}>{label}</label>}
+    {as==="input" && "type" in props && props.type==="date"
+      ? <DateControl {...props as InputHTMLAttributes<HTMLInputElement>} id={id} row={row} labelId={labelId} {...feedback.control}/>
+      : createElement(as,{...props,id,...feedback.control})}
     {feedback.error}
   </div>;
 }

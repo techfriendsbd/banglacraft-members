@@ -6,6 +6,7 @@ import { certificateName } from "../../../lib/certificates";
 import { cashDeclarationThreshold } from "../../../lib/cash-settings";
 import { fiscalYear, forms, moneyLabel, titles } from "../../../lib/catalog";
 import { hasRole, InputError, isSuperAdmin, isoDate, manualTesting, portalAccountAllowed, portalMode, query, reference, requestOpen, type Account, type PortalRequest } from "../../../lib/db";
+import { displayFormDate, parseFormDate } from "../../../lib/field-validation";
 import { cashIncentiveCart, cashIncentivePayment, certificates, notifications, officeQueue, recent, report, requestDetails } from "../../../lib/read-model";
 import { checkoutMethod } from "../../../lib/payments";
 import { memberRecord, members } from "../../../lib/register";
@@ -154,25 +155,24 @@ async function Reports({ search }: {search:SearchParams}) {
   const year = fiscalYear();
   const mode = ["calendar","custom"].includes(String(search.range)) ? String(search.range) : "fiscal";
   const calendar = Number(isoDate().slice(0,4));
-  const start = mode==="calendar" ? `${calendar}-01-01` : mode==="custom" && validDate(search.start) ? String(search.start) : `${year-1}-07-01`;
-  const end = mode==="calendar" ? `${calendar}-12-31` : mode==="custom" && validDate(search.end) ? String(search.end) : `${year}-06-30`;
+  const start = (mode==="calendar" ? `${calendar}-01-01` : mode==="custom" ? reportDate(search.start) : undefined) ?? `${year-1}-07-01`;
+  const end = (mode==="calendar" ? `${calendar}-12-31` : mode==="custom" ? reportDate(search.end) : undefined) ?? `${year}-06-30`;
   const [groups,services,ledger] = await report(start,end,mode==="fiscal" ? year : fiscalYear(new Date(end+"T00:00:00Z")));
   const count = (status:string) => groups.find(row=>row.status===status)?.total || 0;
   const total = (field:string) => groups.reduce((sum,row)=>sum+Number(row[field]),0);
   return <><Heading title="Reports" sub="Membership standing, service volumes, and verified collections."/>
     <section className="panel"><ReportFilterForm><FormField as="select" label="Reporting period" name="range" defaultValue={mode}><option value="fiscal">July–June membership year</option><option value="calendar">Calendar year</option><option value="custom">Custom range</option></FormField>
       <Input name="start" label="Custom start" type="date" initial={start} required={false}/><Input name="end" label="Custom end" type="date" initial={end} required={false}/><button className="btn">Apply dates</button></ReportFilterForm>
-      <p className="muted">{dateLabel(start)} to {dateLabel(end)}</p></section>
+      <p className="muted">{displayFormDate(start)} to {displayFormDate(end)}</p></section>
     <div className="stats">{[["Active",count("active")],["Inactive",count("inactive")],["Unverified",count("unverified")],["Paid dues",total("paid")],["Unpaid active",total("due")],["Outstanding",`৳${moneyLabel(total("due")*5000)}`]].map(([name,value])=><div className="stat" key={name}><span>{name}</span><strong>{value}</strong></div>)}</div>
     <section className="panel"><h2>Service activity</h2>{services.length ? <div className="table-scroll"><table><thead><tr><th>Service</th><th>Received</th><th>Served</th><th>Open</th><th>Awaiting payment</th></tr></thead><tbody>
       {services.map(item=><tr key={item.kind}><td>{titles[item.kind]}</td><td>{item.received}</td><td>{item.served}</td><td>{item.open}</td><td>{item.awaiting}</td></tr>)}</tbody></table></div> : <Empty text="No service activity for this period."/>}</section>
     <section className="panel"><h2>Collections</h2>{ledger.length ? <div className="table-scroll"><table><thead><tr><th>Fee type</th><th>Channel</th><th>Gross</th><th>Refunds</th><th>Net</th></tr></thead><tbody>
       {ledger.map(item=><tr key={item.kind+item.channel}><td>{titles[item.kind]}</td><td>{item.channel}</td><td>৳{moneyLabel(item.gross)}</td><td>৳{moneyLabel(item.refunds)}</td><td>৳{moneyLabel(item.gross-item.refunds)}</td></tr>)}</tbody></table></div> : <Empty text="No verified collections for this period."/>}</section></>;
 }
-function validDate(value:unknown) {
-  if (typeof value!=="string" || !/^20\d{2}-\d{2}-\d{2}$/.test(value)) return false;
-  const date = new Date(value+"T00:00:00Z");
-  return Number.isFinite(date.valueOf()) && date.toISOString().startsWith(value);
+function reportDate(value:unknown) {
+  const date = typeof value==="string" ? parseFormDate(value) : undefined;
+  return date?.startsWith("20") ? date : undefined;
 }
 async function Fees({ account }: {account:Account}) {
   const versions = await feeVersions(account);

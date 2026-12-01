@@ -16,7 +16,7 @@ import type { FieldIssue } from "../../lib/field-validation";
 import { requestFieldIssues } from "../../lib/request-validation";
 import type { CheckoutMethod } from "../../lib/payments";
 import { T } from "./common";
-import { CheckField, FieldGroup, FormField, FormValidation, nativeFieldIssues, uploadFieldIssue,
+import { CheckField, dateFieldIssues, FieldGroup, FormField, FormValidation, nativeFieldIssues, portalFormData, uploadFieldIssue,
   useFieldFeedback, useFormValidation, useRecheckForm } from "./form-validation";
 
 class SubmissionError extends Error {
@@ -56,8 +56,8 @@ export function ActionForm({ operation, base, children, label, labelBn, secondar
   const [pending,setPending] = useState(false);
   const [error,setError] = useState("");
   const validation = useFormValidation(async form=>{
-    const data = new FormData(form);
-    const issues = [...nativeFieldIssues(form),...actionFieldIssues(operation,actionValues(operation,data,base))];
+    const data = portalFormData(form);
+    const issues = [...nativeFieldIssues(form),...actionFieldIssues(operation,actionValues(operation,data,base)),...dateFieldIssues(form)];
     const file = data.get("file");
     if (file instanceof File && file.name && (operation==="member-signature" || operation==="historical")) {
       const issue = await uploadFieldIssue("file",[file],operation==="member-signature" ? "signature" : "pdf");
@@ -71,7 +71,7 @@ export function ActionForm({ operation, base, children, label, labelBn, secondar
     setError("");
     if (pending || !await validation.submit()) return;
     if (confirmation && !window.confirm(confirmation)) return;
-    const data = new FormData(form);
+    const data = portalFormData(form);
     if (multipart) Object.entries(base || {}).forEach(([key,value]) => data.set(key,String(value)));
     setPending(true);
     try {
@@ -163,14 +163,18 @@ export function VerifyForm() {
 
 export function ReportFilterForm({children}:{children:ReactNode}) {
   const validation = useFormValidation(form=>{
-    const data = Object.fromEntries(new FormData(form));
-    return data.range==="custom" ? [...nativeFieldIssues(form),...actionFieldIssues("report-range",data)] : [];
+    const data = Object.fromEntries(portalFormData(form));
+    return data.range==="custom" ? [...actionFieldIssues("report-range",data),...dateFieldIssues(form)] : [];
   });
   return <FormValidation value={validation.context}><form ref={validation.form} className="filter-bar" method="get" noValidate
     onChange={validation.onChange} onSubmit={async event=>{
       event.preventDefault();
       const form = event.currentTarget;
-      if (await validation.submit()) form.submit();
+      if (await validation.submit()) {
+        const search = new URLSearchParams();
+        for (const [name,value] of portalFormData(form)) if (typeof value==="string") search.append(name,value);
+        window.location.search = search.toString();
+      }
     }}>{children}</form></FormValidation>;
 }
 type Attachment = {id:string;name:string;category:string;mime:string};
@@ -313,14 +317,14 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
     return data;
   }
   const validation = useFormValidation(async (form,mode)=>{
-    const values = new FormData(form);
+    const values = portalFormData(form);
     const selected = new Map(requestDocuments.map(doc=>[doc.key,values.getAll(`file-${doc.key}`).filter((value):value is File=>value instanceof File && !!value.name)]));
     const issues = requestFieldIssues(kind,requestData(values),staff || mode==="submit",{
       legacyMembership:membership && staff && initial.officialForm!==true,
       hasAttachment:staff ? undefined : category=>hasMembershipAttachment(files,category) || !!selected.get(category)?.length,
     });
     const uploads = await Promise.all([...selected].map(([category,uploads])=>uploadFieldIssue(`file-${category}`,uploads,category)));
-    return [...issues,...nativeFieldIssues(form,control=>control.type==="date"),...uploads.filter((issue):issue is FieldIssue=>Boolean(issue))];
+    return [...issues,...dateFieldIssues(form),...uploads.filter((issue):issue is FieldIssue=>Boolean(issue))];
   });
   useEffect(validation.context.recheck,[goods,validation.context.recheck]);
   function href(asset:Attachment) {
@@ -343,7 +347,7 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
     const mode = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") || "submit";
     setError(""); setSaved("");
     if (pending || !await validation.submit(mode)) return;
-    const data = requestData(new FormData(form));
+    const data = requestData(portalFormData(form));
     setPending(staff || mode === "submit" ? "Saving and checking…" : "Saving draft…");
     try {
       if (staff) {

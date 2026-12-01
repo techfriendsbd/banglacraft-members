@@ -6,6 +6,7 @@ import {
   membershipProductionFields, membershipProducts, membershipSignatureLabel, moneyLabel, titles, type Field,
 } from "../../lib/catalog";
 import { hasRole, isoDate, reference, requestOpen, type Account, type PortalRequest } from "../../lib/db";
+import { displayFormDate } from "../../lib/field-validation";
 import { checkoutMethod } from "../../lib/payments";
 import { requestDetails } from "../../lib/read-model";
 import { stageFor } from "../../lib/workflow";
@@ -22,9 +23,11 @@ const presidentApproval = "(c) Approval of the President";
 
 function DetailFields({ fields, data }: {fields:Field[]; data:PortalRequest["data"]}) {
   return <dl className="fee-list">
-    {fields.filter(field=>data[field.key]!==undefined && data[field.key]!=="").map(field=><div key={field.key}>
-      <dt>{field.label}</dt><dd>{typeof data[field.key]==="boolean" ? data[field.key] ? "Yes" : "No" : String(data[field.key])}</dd>
-    </div>)}
+    {fields.filter(field=>data[field.key]!==undefined && data[field.key]!=="").map(field=>{
+      const value = data[field.key];
+      const display = typeof value==="boolean" ? value ? "Yes" : "No" : field.type==="date" ? displayFormDate(String(value)) : String(value);
+      return <div key={field.key}><dt>{field.label}</dt><dd>{display}</dd></div>;
+    })}
   </dl>;
 }
 

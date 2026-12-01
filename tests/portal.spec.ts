@@ -29,7 +29,7 @@ async function fillMembership(page:Page, company:string, representative:string, 
     "E-mail":email,
     "5. Name of the person representing the firm at Banglacraft":representative,
     "6. Designation":"Director",
-    "8. Date of establishment":"2018-01-15",
+    "8. Date of establishment":"15/01/2018",
     "10. TIN number":"001234",
     "13. Name and address of your bank":"Synthetic Bank, Dhaka",
     "Product or product group":"Bamboo baskets",
@@ -277,6 +277,7 @@ test("Super Admin manages staff accounts and is blocked from workflows and docum
 test("fee draft supports editable bands, insertion, removal and blank rows",async ({page}) => {
   await staff(page,"STAFF002");
   await page.getByRole("link",{name:"Fee schedule"}).click();
+  await expect(page.getByLabel("Effective date")).toHaveValue(/^\d{2}\/\d{2}\/\d{4}$/);
   const editor = page.getByRole("table",{name:"Fee draft bands"});
   await expect(editor.getByRole("columnheader",{name:"FOB ceiling (USD)"})).toBeVisible();
   await expect(editor.getByRole("columnheader",{name:"Flat service charge (BDT)"})).toBeVisible();
@@ -329,22 +330,24 @@ test("certificate verification, archive uploads and report dates show inline err
   await file.setInputFiles({name:"test.pdf",mimeType:"application/pdf",buffer:fakePdf});
   await expect(file).not.toHaveAttribute("aria-invalid","true");
   await archive.getByLabel("Member ID").fill("9999");
-  await archive.getByLabel("Original issue date").fill("2025-01-01");
-  await archive.getByLabel("Expiry date").fill("2026-01-01");
+  await archive.getByLabel("Original issue date").fill("01/01/2025");
+  await archive.getByLabel("Expiry date").fill("01/01/2026");
   await archive.getByRole("button",{name:"Save historical certificate"}).click();
   await expect(archive.getByLabel("Member ID")).toHaveAccessibleDescription("Member record not found.");
 
   await page.goto("/portal/reports");
   await page.getByLabel("Reporting period").selectOption("custom");
-  await page.getByLabel("Custom start").fill("2026-11-01");
+  await page.getByLabel("Custom start").fill("01/11/2026");
   const end = page.getByLabel("Custom end");
-  await end.fill("2026-10-31");
+  await end.fill("31/10/2026");
   await page.getByRole("button",{name:"Apply dates"}).click();
-  await expect(end).toHaveAccessibleDescription("Choose a date on or after the start date.");
-  await end.fill("2026-11-30");
+  await expect(end).toHaveAccessibleDescription(/Choose a date on or after the start date\./);
+  await end.fill("30/11/2026");
   await expect(end).not.toHaveAttribute("aria-invalid","true");
   await page.getByRole("button",{name:"Apply dates"}).click();
   await expect(page).toHaveURL(/range=custom.*end=2026-11-30/);
+  await expect(end).toHaveValue("30/11/2026");
+  await expect(page.getByText("01/11/2026 to 30/11/2026",{exact:true})).toBeVisible();
 });
 
 test("applicant submits membership, three cash stages, staff approvals, credential delivery and QR verification",async ({browser,page}) => {
@@ -386,6 +389,7 @@ test("applicant submits membership, three cash stages, staff approvals, credenti
   const office = await browser.newPage({ baseURL:base });
   await staff(office,"STAFF001");
   await office.goto(request);
+  await expect(office.getByLabel("Receipt date")).toHaveValue(/^\d{2}\/\d{2}\/\d{4}$/);
   await office.getByLabel("Receipt reference").fill("CASH-"+Date.now());
   await office.getByRole("button",{name:"Send receipt for review"}).click();
   await expect(office.getByText("recorded",{exact:false}).first()).toBeVisible();
@@ -422,6 +426,7 @@ test("membership submission marks missing fields, groups and uploads in place", 
   const submit = page.getByRole("button",{name:"Submit application"});
   const invalid = page.locator("form.request-form [aria-invalid=true]");
   const firmName = page.getByLabel("1. Name of the firm (block letters)");
+  const established = page.getByLabel("8. Date of establishment");
   const photo = page.getByLabel("Passport-size photograph",{exact:true});
   const draftWrites:string[] = [];
   page.on("request",request=>{
@@ -438,6 +443,14 @@ test("membership submission marks missing fields, groups and uploads in place", 
   await firmName.fill("Synthetic Validation Workshop");
   await expect(firmName).not.toHaveAttribute("aria-invalid","true");
   await expect(invalid).toHaveCount(20);
+  await expect(established).toHaveAttribute("placeholder","dd/MM/yyyy");
+  await established.fill("31/04/2024");
+  await expect(established).toHaveAccessibleDescription(/Enter a valid date in dd\/MM\/yyyy format\./);
+  await expect(established).toHaveAttribute("aria-invalid","true");
+  await established.fill("29022024");
+  await established.press("Tab");
+  await expect(established).toHaveValue("29/02/2024");
+  await expect(established).not.toHaveAttribute("aria-invalid","true");
   await page.getByRole("radio",{name:"Other society"}).check();
   await expect(page.getByLabel("Other society name")).toHaveAccessibleDescription("Enter the society’s name.");
 
@@ -710,6 +723,9 @@ test("Certificate of Origin captures Form A references and preserves earlier req
   await page.goto(`/portal/request/${legacy}`);
   await expect(page.getByText(earlier.declarationPlace,{exact:true})).toBeVisible();
   await expect(page.getByText(earlier.references,{exact:true})).toBeVisible();
+  await page.getByRole("link",{name:"Continue draft"}).click();
+  await expect(page.getByLabel("Bill of lading date")).toHaveValue("20/11/2026");
+  await expect(page.getByLabel("Invoice date")).toHaveValue("18/11/2026");
   const office = await browser.newPage({baseURL:base});
   await staff(office,"STAFF002");
   await approveService(office,id,"Certificate of Origin",testInfo);
@@ -803,6 +819,7 @@ test("a public visitor can submit a membership application without an account", 
   await page.goto("/portal/application");
   await expect(page).toHaveURL(base+receipt+"/edit");
   await expect(page.getByLabel("1. Name of the firm (block letters)")).toHaveValue("Synthetic Craft Workshop");
+  await expect(page.getByLabel("8. Date of establishment")).toHaveValue("15/01/2018");
   await expect(page.getByRole("group",{name:"Product line 2"}).getByLabel("Product or product group")).toHaveValue("Jute mats");
   await expect(exportRow.getByLabel("Country of export")).toHaveValue("Japan");
   await expect(page.getByLabel("Production unit 1")).toHaveValue("Synthetic workshop, Dhaka");

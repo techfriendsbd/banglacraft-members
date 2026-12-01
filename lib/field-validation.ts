@@ -7,9 +7,26 @@ export const staffUsernamePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{7,63}$/;
 export const decimalPattern = /^[0-9]{1,9}(\.[0-9]{1,2})?$/;
 
 export function validDate(value:string) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000")) return false;
   const date = new Date(value+"T00:00:00Z");
   return Number.isFinite(date.valueOf()) && date.toISOString().startsWith(value);
+}
+
+export function parseFormDate(value:string) {
+  const text = value.trim().replace(/[০-৯]/g,digit=>String(digit.charCodeAt(0)-0x09e6));
+  if (validDate(text)) return text;
+  const parts = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(text) || /^(\d{2})(\d{2})(\d{4})$/.exec(text);
+  if (!parts) return;
+  const [,day,month,year] = parts;
+  const date = `${year}-${month.padStart(2,"0")}-${day.padStart(2,"0")}`;
+  return validDate(date) ? date : undefined;
+}
+
+export function displayFormDate(value:string) {
+  const date = parseFormDate(value);
+  if (!date) return value;
+  const [year,month,day] = date.split("-");
+  return `${day}/${month}/${year}`;
 }
 
 export const documentLimit = 35*1024*1024;
