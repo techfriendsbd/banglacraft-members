@@ -234,7 +234,7 @@ async function TestInbox() {
 async function PublicApplication(path:string[],search:SearchParams) {
   const [,id,action] = path;
   const account = await currentGuestAccount();
-  const sandboxOutcome = sandboxPaymentOutcome(search["sandbox-payment"]);
+  const sandboxOutcome = search["sandbox-payment"]==="unverified" ? "unverified" : sandboxPaymentOutcome(search["sandbox-payment"]);
   if (path.length>3 || (action && action!=="edit")) notFound();
   if (!id) {
     const [existing] = account ? await query<{id:string;state:string}>(`select id,state from requests

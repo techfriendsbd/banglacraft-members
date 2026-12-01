@@ -11,7 +11,7 @@ export async function POST(request: Request, context: { params: Promise<{ event:
   try {
     const form = await request.formData();
     if (sandboxOutcome) {
-      const path = membershipSandboxReturn(sandboxOutcome,form);
+      const path = await membershipSandboxReturn(sandboxOutcome,form);
       return path ? Response.redirect(new URL(path,appOrigin()),303) : new Response(null,{status:404});
     }
     const result = await gatewayNotification(event,form);

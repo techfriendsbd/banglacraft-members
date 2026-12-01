@@ -3,7 +3,7 @@ import { mock } from "node:test";
 import pg from "pg";
 import { issueRequests } from "../lib/certificates";
 import type { Account } from "../lib/db";
-import { cashAction, gatewayNotification, membershipSandboxReturn, startMembershipSandbox, startPayment } from "../lib/payments";
+import { cashAction, gatewayNotification, membershipSandboxReturn, membershipSandboxVerification, startMembershipSandbox, startPayment } from "../lib/payments";
 
 const base = process.env.PLAYWRIGHT_BASE_URL || "http://127.0.0.1:3215";
 const db = new pg.Pool({ connectionString:process.env.DATABASE_URL });
@@ -399,8 +399,18 @@ test("applicant submits membership, three cash stages, staff approvals, credenti
   await office.goto(request);
   await office.getByRole("button",{name:"Verify receipt"}).click();
   await office.getByRole("button",{name:"Confirm receipt"}).click();
+  await expect(office.getByRole("button",{name:"Send to Reviewer"})).toBeVisible();
+  const currentStep = page.locator('[aria-current="step"]').locator("..");
+  await page.reload();
+  await expect(currentStep).toContainText("Operator verification");
   await office.getByRole("button",{name:"Send to Reviewer"}).click();
+  await expect(office.getByRole("button",{name:"Send to Approver"})).toBeVisible();
+  await page.reload();
+  await expect(currentStep).toContainText("Review");
   await office.getByRole("button",{name:"Send to Approver"}).click();
+  await expect(office.getByRole("button",{name:"Approve",exact:true})).toBeVisible();
+  await page.reload();
+  await expect(currentStep).toContainText("Approval");
   await office.getByRole("button",{name:"Approve",exact:true}).click();
   await expect.poll(async () => (await db.query("select state from requests where id=$1",[id])).rows[0].state,{timeout:20000}).toBe("issued");
   await office.reload();
@@ -526,8 +536,13 @@ async function verifyMembershipSandbox(id:string) {
   const previous = Object.keys(config).map(key=>[key,process.env[key]] as const);
   Object.assign(process.env,config);
   const callback = new FormData();
-  mock.method(globalThis,"fetch",(url:URL|string,init?:RequestInit)=>{
-    expect(new URL(url).origin).toBe("https://sandbox.sslcommerz.com");
+  const fetch = mock.method(globalThis,"fetch",(input:URL|string,init?:RequestInit)=>{
+    const url = new URL(input);
+    expect(url.origin).toBe("https://sandbox.sslcommerz.com");
+    if (url.pathname.endsWith("validationserverAPI.php")) {
+      const amount = url.searchParams.get("val_id")==="wrong-amount" ? "5000" : "20000";
+      return Promise.resolve(Response.json({status:"VALID",tran_id:callback.get("tran_id"),amount,currency:"BDT",risk_level:"0"}));
+    }
     const body = init?.body as URLSearchParams;
     expect(body.get("total_amount")).toBe("20000");
     expect(body.get("cus_email")).toBe("payment-test@example.test");
@@ -539,8 +554,16 @@ async function verifyMembershipSandbox(id:string) {
     await expect(startMembershipSandbox({...applicant,id},id)).rejects.toMatchObject({status:404});
     await expect(startMembershipSandbox(applicant,"00000000-0000-0000-0000-000000000000")).rejects.toMatchObject({status:404});
     expect(await startMembershipSandbox(applicant,id)).toEqual({path:"https://sandbox.sslcommerz.com/checkout"});
-    expect(membershipSandboxReturn("failure",callback)).toBe("/portal/application?sandbox-payment=failure");
-    expect(membershipSandboxReturn("success",callback)).toBe("/portal/application?sandbox-payment=success");
+    expect(await membershipSandboxReturn("failure",callback)).toBe("/portal/application?sandbox-payment=failure");
+    expect(await membershipSandboxReturn("success",callback)).toBe("/portal/application?sandbox-payment=unverified");
+    callback.set("val_id","wrong-amount");
+    expect(await membershipSandboxReturn("success",callback)).toBe("/portal/application?sandbox-payment=unverified");
+    expect(await membershipSandboxVerification(id)).toBeUndefined();
+    callback.set("val_id","valid-sandbox");
+    expect(await membershipSandboxReturn("success",callback)).toBe("/portal/application?sandbox-payment=success");
+    expect(await membershipSandboxReturn("success",callback)).toBe("/portal/application?sandbox-payment=success");
+    expect(await membershipSandboxVerification(id)).toEqual({risk_level:0});
+    expect(fetch.mock.callCount()).toBe(3);
     expect((await gatewayNotification("success",callback)).issuingIds).toEqual([]);
     expect((await db.query("select state from requests where id=$1",[id])).rows[0].state).toBe("payment");
     expect((await db.query("select 1 from payments where request_id=$1",[id])).rowCount).toBe(0);

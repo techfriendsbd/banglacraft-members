@@ -7,7 +7,7 @@ import {
 } from "../../lib/catalog";
 import { hasRole, isoDate, reference, requestOpen, type Account, type PortalRequest } from "../../lib/db";
 import { displayFormDate } from "../../lib/field-validation";
-import { checkoutMethod, membershipSandboxAvailable, type sandboxPaymentOutcome } from "../../lib/payments";
+import { checkoutMethod, membershipSandboxAvailable, membershipSandboxVerification, type sandboxPaymentOutcome } from "../../lib/payments";
 import { requestDetails } from "../../lib/read-model";
 import { stageFor } from "../../lib/workflow";
 import { Status } from "./common";
@@ -21,14 +21,31 @@ export function dateLabel(value: string | Date) {
 const committeeRecommendation = "(b) Recommendation of the membership subcommittee";
 const presidentApproval = "(c) Approval of the President";
 
-type SandboxOutcome = ReturnType<typeof sandboxPaymentOutcome>;
+type SandboxOutcome = ReturnType<typeof sandboxPaymentOutcome> | "unverified";
 const sandboxMessages = {
   failure:"SSLCommerz reported that the test payment failed.",
   cancel:"The SSLCommerz test payment was cancelled.",
-  success:"SSLCommerz returned a successful test payment.",
+  unverified:"This test payment could not be verified. Start a new SSLCommerz test checkout to try again.",
 };
+const membershipSteps = [
+  {state:"operator",label:"Operator verification"},
+  {state:"reviewer",label:"Review"},
+  {state:"approver",label:"Approval"},
+];
 
-function MembershipPayment({ details,publicApplication,sandboxOutcome }: {
+function MembershipProgress({step,sandbox = false,risk = false}: {step:number;sandbox?:boolean;risk?:boolean}) {
+  return <div className="stack">
+    <h3>{sandbox ? "Sandbox review workflow" : "Membership review progress"}</h3>
+    <dl className="fee-list">
+      <div><dt>Payment verification</dt><dd>Complete</dd></div>
+      {membershipSteps.map(({state,label},index)=><div key={state}><dt>{label}</dt>
+        <dd aria-current={index===step ? "step" : undefined}>{index<step ? "Complete" : index===step ? risk ? "Risk check required" : "Current step" : "Pending"}</dd>
+      </div>)}
+    </dl>
+  </div>;
+}
+
+async function MembershipPayment({ details,publicApplication,sandboxOutcome }: {
   details:Awaited<ReturnType<typeof requestDetails>>;publicApplication:boolean;sandboxOutcome?:SandboxOutcome;
 }) {
   const {row,payments} = details;
@@ -36,6 +53,7 @@ function MembershipPayment({ details,publicApplication,sandboxOutcome }: {
   const review = payments.some(payment=>["recorded","reviewed","risk review"].includes(payment.stage));
   const checkout = payments.find(payment=>payment.active_online);
   const sandbox = publicApplication && membershipSandboxAvailable(row.id);
+  const sandboxVerification = sandbox ? await membershipSandboxVerification(row.id) : undefined;
   const amount = `৳${moneyLabel(row.amount)}`;
   const applicationReference = reference(row.id);
   const officePayment = `mailto:info@banglacraft.org?subject=${encodeURIComponent(`Membership payment ${applicationReference}`)}`;
@@ -45,7 +63,11 @@ function MembershipPayment({ details,publicApplication,sandboxOutcome }: {
     <p>Your application goes to review once payment is confirmed.</p>
     {review ? <p className="notice">Your payment is being verified. Check this page for updates.</p> :
       sandbox && !checkout ? <>
-        {sandboxOutcome && <p className="notice" role="status">{sandboxMessages[sandboxOutcome]}</p>}
+        {sandboxOutcome && sandboxOutcome!=="success" && <p className="notice" role="status">{sandboxMessages[sandboxOutcome]}</p>}
+        {sandboxVerification && <>
+          <p className="notice success">SSLCommerz verified the test payment. The test workflow is at Operator verification.</p>
+          <MembershipProgress step={0} sandbox risk={sandboxVerification.risk_level===1}/>
+        </>}
         <p className="muted">This opens the SSLCommerz sandbox. Use test payment details. The application stays at Awaiting Payment.</p>
         <ActionForm operation="application-sandbox-checkout" base={{id:row.id}} label="Pay with SSLCommerz (test)"/>
       </> : method && (!checkout || checkout.stage==="started") ? <CheckoutForm method={method} id={row.id} amount={row.amount}
@@ -104,6 +126,8 @@ export function RecordView({ details, account, sandboxOutcome }: {
   const allowed = stageFor(account,row);
   const memberEdit = !staff && requestOpen(row.kind) && ["draft","corrections"].includes(row.state);
   const membershipPayment = membership && !staff && row.state==="payment";
+  const membershipReview = row.state==="issuing" || row.state==="issued" ? membershipSteps.length :
+    membershipSteps.findIndex(step=>step.state===row.state);
   const recordCash = staff && hasRole(account,"operator") && !limited && row.state==="payment" &&
     !payments.some(p=>["recorded","reviewed","risk review","credited"].includes(p.stage) || ((cashIncentive || membership) && p.active_online));
   return <><Link href={publicApplication ? "/membership" : staff ? "/portal/office" : "/portal/requests"} className="text-link">{publicApplication ? "Become a member" : staff ? "All work items" : "All requests"}</Link>
@@ -116,6 +140,8 @@ export function RecordView({ details, account, sandboxOutcome }: {
     {publicApplication && row.state!=="draft" && <p className="notice">{membershipPayment ? "Application details saved. Use this browser to return to payment and check your status." :
       "Application received. Keep your reference and use this browser to check its status."}</p>}
     {membershipPayment && <MembershipPayment details={details} publicApplication={publicApplication} sandboxOutcome={sandboxOutcome}/>}
+    {membership && !staff && membershipReview>=0 && payments.some(payment=>payment.stage==="credited") &&
+      <section className="panel"><MembershipProgress step={membershipReview}/></section>}
     {row.state==="payment" && !membershipPayment && <div className="panel payment-panel"><div><h2>Payment due</h2><p className="amount">৳{moneyLabel(row.amount)}</p>
       {!cashIncentive && <p className="muted">Membership year ending June {row.year}</p>}</div>
       {!staff && requestOpen(row.kind) && (cashIncentive ? <Link className="btn" href="/portal/cart">View Cash Incentive cart</Link> : method ?

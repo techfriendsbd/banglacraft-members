@@ -40,11 +40,30 @@ export function sandboxPaymentOutcome(value:unknown) {
   if (value === "success" || value === "failure" || value === "cancel") return value;
 }
 
-export function membershipSandboxReturn(outcome:NonNullable<ReturnType<typeof sandboxPaymentOutcome>>, form:FormData) {
+export async function membershipSandboxVerification(id:string) {
+  if (!membershipSandboxAvailable(id)) return;
+  const [verified] = await query<{risk_level:number}>(`select risk_level from membership_sandbox_attempts
+    where request_id=$1 and verified_at is not null order by verified_at desc limit 1`,[id]);
+  return verified;
+}
+
+export async function membershipSandboxReturn(outcome:NonNullable<ReturnType<typeof sandboxPaymentOutcome>>, form:FormData) {
   const tran = form.get("tran_id");
-  if (!membershipSandboxConfig() || typeof tran!=="string" || !/^SB[a-f\d]{26}$/.test(tran)) return;
-  // The guest session selects the application when the browser returns. Sandbox callbacks never credit a payment.
-  return `/portal/application?sandbox-payment=${outcome}`;
+  const sandbox = membershipSandboxConfig();
+  if (!sandbox || typeof tran!=="string" || !/^SB[a-f\d]{26}$/.test(tran)) return;
+  // The guest session selects the application on return. Sandbox verification never credits the payment ledger.
+  const path = "/portal/application?sandbox-payment=";
+  if (outcome!=="success") return path+outcome;
+  const validationId = form.get("val_id");
+  const [attempt] = await query<{amount:number;verified_at:Date|null}>(`select amount,verified_at from membership_sandbox_attempts
+    where transaction_id=$1 and request_id=$2`,[tran,sandbox.id]);
+  if (!attempt || typeof validationId!=="string" || !validationIdPattern.test(validationId)) return path+"unverified";
+  if (attempt.verified_at) return path+outcome;
+  const result = await validatedPayment(sandbox.config,validationId,tran,attempt.amount);
+  if (!result) return path+"unverified";
+  await query(`update membership_sandbox_attempts set verified_at=now(),risk_level=$3
+    where transaction_id=$1 and request_id=$2 and verified_at is null`,[tran,sandbox.id,Number(result.risk_level)]);
+  return path+outcome;
 }
 
 async function hostedCheckout(config:Gateway, payload:URLSearchParams) {
@@ -66,8 +85,9 @@ export async function startMembershipSandbox(account:Account, value:unknown) {
   check(row && row.amount>0,"This application is unavailable for a test payment.",404);
   await rateLimit("membership-sandbox",account.id,20);
   const callback = appOrigin()+"/api/payments/sandbox-";
+  const tran = "SB"+randomBytes(13).toString("hex");
   const payload = new URLSearchParams({
-    total_amount:String(row.amount),currency:"BDT",tran_id:"SB"+randomBytes(13).toString("hex"),
+    total_amount:String(row.amount),currency:"BDT",tran_id:tran,
     success_url:callback+"success",fail_url:callback+"failure",cancel_url:callback+"cancel",
     product_name:"Banglacraft membership test payment",product_category:"Test",product_profile:"non-physical-goods",
     cus_name:"Synthetic Payment Test",cus_email:"payment-test@example.test",cus_phone:"01700000000",
@@ -76,6 +96,7 @@ export async function startMembershipSandbox(account:Account, value:unknown) {
   try {
     const {url} = await hostedCheckout(sandbox.config,payload);
     check(new URL(url).origin===sandboxOrigin,"The sandbox returned an invalid checkout address.",502);
+    await query("insert into membership_sandbox_attempts(transaction_id,request_id,amount) values($1,$2,$3)",[tran,id,row.amount]);
     return {path:url};
   } catch {
     check(false,"SSLCommerz could not open its sandbox checkout. Try again later.",502);
@@ -198,6 +219,20 @@ async function checkFailedCheckout(config: NonNullable<ReturnType<typeof gateway
     await query("update payments set stage=$2 where id=$1 and stage='started'",[attempt.id,result.status.toLowerCase()]);
   }
 }
+
+const validationIdPattern = /^[A-Za-z0-9_-]{5,100}$/;
+
+async function validatedPayment(config:Gateway, validationId:string, tran:string, amount:number) {
+  const url = new URL(config.base+"/validator/api/validationserverAPI.php");
+  url.search = new URLSearchParams({val_id:validationId,store_id:config.store,store_passwd:config.secret,format:"json"}).toString();
+  const response = await fetch(url,{signal:AbortSignal.timeout(12000)}).catch(()=>undefined);
+  check(response?.ok,"Payment validation is temporarily unavailable.",502);
+  const result = await response.json();
+  if (["VALID","VALIDATED"].includes(result.status) && result.tran_id===tran && result.currency==="BDT" &&
+    (!result.currency_type || result.currency_type==="BDT") && Number(result.amount)===amount &&
+    Number(result.currency_amount ?? result.amount)===amount && ["0","1"].includes(String(result.risk_level))) return result;
+}
+
 export async function gatewayNotification(event: string, form: FormData) {
   const config = gateway();
   const tran = String(form.get("tran_id") || "");
@@ -210,18 +245,11 @@ export async function gatewayNotification(event: string, form: FormData) {
   const path = attempt.checkout_company_id ? `/portal/cart/payment/${attempt.id}` :
     `/portal/${attempt.guest_application ? "application" : "payment"}/${attempt.request_id}`;
   if (config && (event === "failure" || event === "cancel")) await checkFailedCheckout(config,attempt,tran);
-  if (!config || !["success","ipn"].includes(event) || !/^[A-Za-z0-9_-]{5,100}$/.test(validationId)) {
+  if (!config || !["success","ipn"].includes(event) || !validationIdPattern.test(validationId)) {
     return { path,issuingIds:[] };
   }
-  const url = new URL(config.base+"/validator/api/validationserverAPI.php");
-  url.search = new URLSearchParams({ val_id:validationId,store_id:config.store,store_passwd:config.secret,format:"json" }).toString();
-  const response = await fetch(url,{ signal:AbortSignal.timeout(12000) }).catch(() => undefined);
-  check(response?.ok,"Payment validation is temporarily unavailable.",502);
-  const result = await response.json();
-  if (!["VALID","VALIDATED"].includes(result.status) || result.tran_id !== tran || result.currency !== "BDT" ||
-    (result.currency_type && result.currency_type !== "BDT") ||
-    Number(result.amount) !== attempt.amount || Number(result.currency_amount ?? result.amount) !== attempt.amount ||
-    !["0","1"].includes(String(result.risk_level))) return { path,issuingIds:[] };
+  const result = await validatedPayment(config,validationId,tran,attempt.amount);
+  if (!result) return { path,issuingIds:[] };
   const issuingIds = await transaction(async client => {
     const rows = await lockCoveredRequests(client,attempt.id);
     const { rows: [payment] } = await client.query<Payment>("select * from payments where id=$1 for update",[attempt.id]);

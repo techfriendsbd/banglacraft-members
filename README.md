@@ -36,7 +36,7 @@ Members sign in with their four-digit ID and password. Member password recovery 
 | `PORTAL_CASH_INCENTIVE=1` | With `PORTAL_OPEN` unset, enable Cash Incentive and its supporting profile and signature updates for verified members. |
 | `SMTP_URL`, `MAIL_FROM`, `ENQUIRY_TO` | Mail transport, approved sender, and Secretariat enquiry inbox. |
 | `SSL_MODE` | Set to `sandbox` for testbox verification or `live` once the store covers members.banglacraft.org. Leave unset to use staff-recorded office cash. |
-| `SSL_MEMBERSHIP_SANDBOX_REQUEST` | Optional UUID of one unpaid public application for a hosted sandbox checkout. Set `SSL_TEST_STORE` and `SSL_TEST_PASSWORD` while leaving `SSL_MODE` unset. The application's browser session is required. Sandbox results never enter the payment ledger. |
+| `SSL_MEMBERSHIP_SANDBOX_REQUEST` | Optional UUID of one unpaid public application for a hosted sandbox checkout. Set `SSL_TEST_STORE` and `SSL_TEST_PASSWORD` while leaving `SSL_MODE` unset. The application's browser session displays the verified test result and review stages. Test verification is stored separately from the payment ledger. |
 | `SSL_TEST_STORE`, `SSL_TEST_PASSWORD` | Testbox credentials. |
 | `SSL_LIVE_STORE`, `SSL_LIVE_PASSWORD` | Live credentials. |
 | `SECRETARY_SIGNATURE`, `PRESIDENT_SIGNATURE`, `OFFICIAL_SEAL` | Absolute paths under `/run/banglacraft` to the approved JPEG or PNG files. The container reads them from the VPS's private directory. |

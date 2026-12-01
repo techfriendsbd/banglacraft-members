@@ -106,6 +106,12 @@ export function migrate() {
         primary key (payment_id,request_id)
       );
       create index if not exists allocation_requests on payment_allocations(request_id);
+      create table if not exists membership_sandbox_attempts (
+        transaction_id text primary key, request_id uuid not null references requests(id) on delete cascade,
+        amount integer not null check (amount > 0), verified_at timestamptz,
+        risk_level integer check (risk_level in (0,1))
+      );
+      create index if not exists membership_sandbox_request on membership_sandbox_attempts(request_id,verified_at desc);
       create or replace view request_payments as
         select lines.*, channel='online' and (stage='risk review' or
           (stage in ('created','started') and created_at>now()-interval '1 hour')) as active_online
