@@ -2,7 +2,7 @@ import type { PoolClient } from "pg";
 import { hashPassword, mail, mailConfigured, temporaryPassword, validEmail } from "./auth";
 import {
   cashExporterDeclaration, defaultTariff, documents, fiscalYear, forms, goodsFields, legacyMembershipFields, legacyOriginFields,
-  membershipExports, membershipProducts, titles, type Field,
+  annualMembershipDues, membershipExports, membershipJoiningFee, membershipProducts, titles, type Field,
 } from "./catalog";
 import { hasMembershipAttachment, membershipRowHasData, type MembershipAttachment } from "./membership-validation";
 import { cashDeclarationThreshold } from "./cash-settings";
@@ -207,7 +207,7 @@ export async function submit(account: Account, body: Record<string, unknown>) {
         [account.id,get(data,"representative"),email]);
     }
     const year = row.kind === "membership" || row.kind === "renewal" ? fiscalYear() : row.year;
-    const amount = row.kind === "membership" ? 20000 : row.kind === "renewal" ? 5000 : 0;
+    const amount = row.kind === "membership" ? membershipJoiningFee : row.kind === "renewal" ? annualMembershipDues : 0;
     const previouslyPaid = row.state === "corrections" && row.kind === "membership" &&
       (await client.query("select 1 from payments where request_id=$1 and stage='credited'", [row.id])).rowCount;
     const state = (amount && !previouslyPaid) ? "payment" : "operator";

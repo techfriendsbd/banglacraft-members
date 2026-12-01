@@ -4,9 +4,9 @@ import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { CircleAlert, Eye, EyeOff, ImageIcon, LoaderCircle, Plus, Trash2, UploadCloud } from "lucide-react";
 import {
-  cashExporterDeclaration, documents, forms, goodsFields, membershipActivities, membershipActivityLabel, membershipBankFields,
+  annualMembershipDues, cashExporterDeclaration, documents, forms, goodsFields, membershipActivities, membershipActivityLabel, membershipAdmissionFee, membershipBankFields,
   membershipCategory, membershipClosingFields, membershipExports, membershipFirmFields, membershipOtherSociety,
-  membershipProductionFields, membershipProductionLabel, membershipProducts, membershipRegistrationFields,
+  membershipJoiningFee, membershipProductionFields, membershipProductionLabel, membershipProducts, membershipRegistrationFields,
   membershipSignatureLabel, membershipStatus, moneyLabel, type Field,
 } from "../../lib/catalog";
 import type { PortalRequest } from "../../lib/db";
@@ -108,13 +108,13 @@ export function TestVerificationCode({ code }: {code:string}) {
     <button type="button" className="text-link" onClick={()=>dialog.current?.showModal()}>Show test code</button>
   </>;
 }
-export function CheckoutForm({ method, id, amount, disabled, children, publicApplication = false }: {
-  method:Exclude<CheckoutMethod,null>; id?:string; amount:number; disabled?:boolean; children?:ReactNode; publicApplication?:boolean;
+export function CheckoutForm({ method, id, amount, disabled, children, publicApplication = false, label = "Pay with SSLCommerz" }: {
+  method:Exclude<CheckoutMethod,null>; id?:string; amount:number; disabled?:boolean; children?:ReactNode; publicApplication?:boolean; label?:string;
 }) {
   const test = method === "test";
   const operation = (publicApplication ? "application-" : "") + (test ? "test-checkout" : "checkout");
   return <ActionForm operation={operation} base={{ ...(id ? {id} : {}), ...(test ? {confirmed:true} : {}) }}
-    label={test ? "Pay with test confirmation" : "Pay with SSLCommerz"} disabled={disabled}
+    label={test ? "Pay with test confirmation" : label} disabled={disabled}
     confirmation={test ? `Confirm a test payment of ৳${moneyLabel(amount)}? No money will be collected.` : undefined}>
     {children}
   </ActionForm>;
@@ -299,6 +299,7 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
   const requestPath = publicApplication ? "/portal/application" : "/portal/request";
   const fieldDefinitions = forms[kind].flatMap(section => section.fields);
   const membership = kind === "membership";
+  const joiningPayment = membership && !staff && !correction;
   const cashDeclaration = kind === "cash-incentive" && !staff;
   const requestDocuments = documents[kind] || [];
   const photoDoc = membership ? requestDocuments.find(doc=>doc.key==="photo") : undefined;
@@ -390,6 +391,18 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
     }
     finally { setPending(""); }
   }
+  const submitLabel = staff ? "Save staff changes" : correction ? "Resubmit request" :
+    joiningPayment || kind==="renewal" ? "Continue to payment" : "Submit request";
+  const formActions = <>
+    <Notice error={error}/>{saved && <div className="notice" role="status">{saved}</div>}
+    {savedId.current && !id && error && <p><a className="text-link" href={`${requestPath}/${savedId.current}/edit`}>Reopen saved draft</a></p>}
+    <div className="actions form-actions">
+      <button className="btn" disabled={!!pending || cashDeclaration && declarationThreshold===null} value="submit">
+        {pending && <LoaderCircle size={17} className="spin"/>}{pending || submitLabel}
+      </button>
+      {!staff && kind!=="renewal" && <button className="btn btn-outline" value="draft" disabled={!!pending}>Save draft</button>}
+    </div>
+  </>;
   return <FormValidation value={validation.context}><form ref={validation.form} className="request-form" onChange={validation.onChange} onSubmit={submit} noValidate aria-busy={!!pending}>
     {membership ? <MembershipFields initial={initial}
       photo={photoDoc && (!staff || savedPhoto) && <div className="membership-photo">
@@ -414,18 +427,18 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
         {legacyApplication.length>0 && <div><strong>Previously uploaded application form</strong>
           {legacyApplication.map(asset=><a className="file-link" key={asset.id} href={href(asset)}>{asset.name}</a>)}</div>}
       </div></section>}
-    {kind === "renewal" && <div className="panel"><h2>Annual membership dues</h2><p>৳5,000 for the current July–June membership year.</p></div>}
+    {kind === "renewal" && <div className="panel"><h2>Annual membership dues</h2><p>৳{moneyLabel(annualMembershipDues)} for the current July–June membership year.</p></div>}
     {cashDeclaration && <section className="panel">
       <h2>Exporter declaration</h2>
       {declarationThreshold===null ? <p>The Secretariat must set the Cash Incentive declaration before submission. You can save a draft.</p> :
         <><p lang="bn">{cashExporterDeclaration(declarationThreshold)}</p><p>Submitting applies your authorized signature to this declaration.</p></>}
     </section>}
-    <Notice error={error}/>{saved && <div className="notice" role="status">{saved}</div>}
-    {savedId.current && !id && error && <p><a className="text-link" href={`${requestPath}/${savedId.current}/edit`}>Reopen saved draft</a></p>}
-    <div className="actions form-actions">
-      <button className="btn" disabled={!!pending || cashDeclaration && declarationThreshold===null} value="submit">{pending && <LoaderCircle size={17} className="spin"/>}{pending || (staff ? "Save staff changes" : correction ? "Resubmit request" : kind==="renewal" ? "Continue to payment" : publicApplication ? "Submit application" : "Submit request")}</button>
-      {!staff && kind!=="renewal" && <button className="btn btn-outline" value="draft" disabled={!!pending}>Save draft</button>}
-    </div>
+    {joiningPayment ? <section className="panel stack">
+      <h2>Joining payment</h2>
+      <p><strong>৳{moneyLabel(membershipJoiningFee)} due with your application.</strong> This includes ৳{moneyLabel(membershipAdmissionFee)} for lifetime admission and ৳{moneyLabel(annualMembershipDues)} for first-year dues.</p>
+      <p className="muted">Your application goes to review after payment is confirmed.</p>
+      {formActions}
+    </section> : formActions}
   </form></FormValidation>;
 }
 

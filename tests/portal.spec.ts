@@ -3,7 +3,7 @@ import { mock } from "node:test";
 import pg from "pg";
 import { issueRequests } from "../lib/certificates";
 import type { Account } from "../lib/db";
-import { gatewayNotification, startPayment } from "../lib/payments";
+import { cashAction, gatewayNotification, startPayment } from "../lib/payments";
 
 const base = process.env.PLAYWRIGHT_BASE_URL || "http://127.0.0.1:3215";
 const db = new pg.Pool({ connectionString:process.env.DATABASE_URL });
@@ -380,11 +380,11 @@ test("applicant submits membership, three cash stages, staff approvals, credenti
   await page.reload();
   const confirmedEmail = page.getByLabel("E-mail",{exact:true});
   await confirmedEmail.fill("wrong-verified-email@example.test");
-  await page.getByRole("button",{name:"Submit request",exact:true}).click();
+  await page.getByRole("button",{name:"Continue to payment",exact:true}).click();
   await expect(confirmedEmail).toHaveAccessibleDescription("Use your verified account email in the application.");
   await confirmedEmail.fill(email);
   await expect(confirmedEmail).not.toHaveAttribute("aria-invalid","true");
-  await page.getByRole("button",{name:"Submit request",exact:true}).click();
+  await page.getByRole("button",{name:"Continue to payment",exact:true}).click();
   await expect(page.getByText("Payment due",{exact:true})).toBeVisible();
   const office = await browser.newPage({ baseURL:base });
   await staff(office,"STAFF001");
@@ -423,7 +423,7 @@ test("applicant submits membership, three cash stages, staff approvals, credenti
 test("membership submission marks missing fields, groups and uploads in place", async ({page}) => {
   await page.setViewportSize({width:390,height:844});
   await page.goto("/portal/application");
-  const submit = page.getByRole("button",{name:"Submit application"});
+  const submit = page.getByRole("button",{name:"Continue to payment"});
   const invalid = page.locator("form.request-form [aria-invalid=true]");
   const firmName = page.getByLabel("1. Name of the firm (block letters)");
   const established = page.getByLabel("8. Date of establishment");
@@ -506,17 +506,74 @@ test("an older membership draft retains its documents and requires an image for 
     await page.locator(`input[name="file-${category}"]`).setInputFiles({name:`${category}.pdf`,mimeType:"application/pdf",buffer:fakePdf});
   }
   await page.getByLabel("18. Signature of applicant").setInputFiles({name:"signature.png",mimeType:"image/png",buffer:png});
-  await page.getByRole("button",{name:"Submit application"}).click();
+  await page.getByRole("button",{name:"Continue to payment"}).click();
   await expect(page.getByLabel("Passport-size photograph",{exact:true})).toHaveAccessibleDescription("Upload a passport-size JPEG or PNG photograph.");
   await page.getByLabel("Passport-size photograph",{exact:true}).setInputFiles({name:"portrait.png",mimeType:"image/png",buffer:png});
-  await page.getByRole("button",{name:"Submit application"}).click();
+  await page.getByRole("button",{name:"Continue to payment"}).click();
   await expect(page).toHaveURL(base+`/portal/application/${id}`);
   await expect(page.getByRole("link",{name:"previous-form.pdf"})).toBeVisible();
   await expect(page.getByText("TRADE-LEGACY")).toBeVisible();
   const {rows:[stored]} = await db.query("select data,state from requests where id=$1",[id]);
   expect(stored.state).toBe("payment");
   expect(stored.data).toMatchObject({officialForm:true,business:"Cane products",licence:"TRADE-LEGACY",limited:false});
+  await verifyMembershipCheckout(id);
 });
+
+async function verifyMembershipCheckout(id:string) {
+  const {rows:[applicant]} = await db.query<Account>("select a.* from accounts a join requests r on r.account_id=a.id where r.id=$1",[id]);
+  const {rows:[operator]} = await db.query<Account>("select * from accounts where staff_username='STAFF002'");
+  const config = {SSL_MODE:"sandbox",SSL_TEST_STORE:"synthetic",SSL_TEST_PASSWORD:"synthetic"};
+  const previous = Object.entries(config).map(([key])=>[key,process.env[key]] as const);
+  Object.assign(process.env,config);
+  let transactionId = "";
+  let attempts = 0;
+  mock.method(globalThis,"fetch",(input:URL|string,init?:RequestInit)=>{
+    const url = new URL(input);
+    expect(url.hostname).toBe("sandbox.sslcommerz.com");
+    if (url.pathname.endsWith("/api.php")) {
+      const payload = init?.body as URLSearchParams;
+      expect(payload.get("total_amount")).toBe("20000");
+      expect(payload.get("currency")).toBe("BDT");
+      expect(payload.get("cus_email")).toBe(applicant.email);
+      transactionId = payload.get("tran_id")!;
+      attempts++;
+      return Promise.resolve(Response.json({status:"SUCCESS",GatewayPageURL:"https://sandbox.sslcommerz.com/checkout",sessionkey:`attempt-${attempts}`}));
+    }
+    if (url.pathname.endsWith("merchantTransIDvalidationAPI.php")) {
+      return Promise.resolve(Response.json({APIConnect:"DONE",status:"CANCELLED",tran_id:transactionId,sessionkey:`attempt-${attempts}`}));
+    }
+    const amount = url.searchParams.get("val_id")==="wrong-amount" ? "5000" : "20000";
+    return Promise.resolve(Response.json({status:"VALID",tran_id:transactionId,amount,currency:"BDT",risk_level:"0",bank_tran_id:"Synthetic membership payment"}));
+  });
+  try {
+    expect(await startPayment(applicant,{id})).toEqual({path:"https://sandbox.sslcommerz.com/checkout"});
+    expect(await startPayment(applicant,{id})).toEqual({path:"https://sandbox.sslcommerz.com/checkout"});
+    expect(attempts).toBe(1);
+    await expect(cashAction(operator,{id,action:"record",reference:`DUP-${id}`,amount:20000,date:new Date().toISOString().slice(0,10)}))
+      .rejects.toMatchObject({status:409});
+    const notification = new FormData();
+    notification.set("tran_id",transactionId);
+    expect((await gatewayNotification("cancel",notification)).path).toBe(`/portal/application/${id}`);
+    await startPayment(applicant,{id});
+    expect(attempts).toBe(2);
+    notification.set("tran_id",transactionId);
+    notification.set("val_id","wrong-amount");
+    await gatewayNotification("ipn",notification);
+    expect((await db.query("select state from requests where id=$1",[id])).rows[0].state).toBe("payment");
+    notification.set("val_id","synthetic-valid");
+    await gatewayNotification("ipn",notification);
+    await gatewayNotification("ipn",notification);
+    expect((await db.query("select state from requests where id=$1",[id])).rows[0].state).toBe("operator");
+    expect((await db.query("select channel,amount from payments where request_id=$1 and stage='credited'",[id])).rows)
+      .toEqual([{channel:"online",amount:20000}]);
+  } finally {
+    mock.restoreAll();
+    for (const [key,value] of previous) {
+      if (value===undefined) delete process.env[key];
+      else process.env[key]=value;
+    }
+  }
+}
 
 test("Cash Incentive keeps applications private and credits two approved charges in one checkout",async ({browser,page},testInfo) => {
   const threshold = 80;
@@ -833,10 +890,15 @@ test("a public visitor can submit a membership application without an account", 
   expect(photoResponse.headers()["cache-control"]).toBe("private, no-store");
   const file = (await page.getByRole("link",{name:"nid.pdf"}).getAttribute("href"))!;
   expect((await page.request.get(file)).status()).toBe(200);
-  await page.getByRole("button",{name:"Submit application"}).click();
+  const paymentStep = page.getByRole("heading",{name:"Joining payment"}).locator("..");
+  await expect(paymentStep.getByText("৳20,000 due with your application.",{exact:true})).toBeVisible();
+  await paymentStep.getByRole("button",{name:"Continue to payment"}).click();
   await expect(page).toHaveURL(base+receipt);
-  await expect(page.getByText("Application received.",{exact:false})).toBeVisible();
+  await expect(page.getByText("Application details saved.",{exact:false})).toBeVisible();
   await expect(page.getByText("৳20,000",{exact:true})).toBeVisible();
+  if (process.env.PORTAL_MANUAL_TEST !== "1") {
+    await expect(page.getByRole("link",{name:"Arrange office payment",exact:true})).toHaveAttribute("href",/^mailto:info@banglacraft\.org\?subject=Membership%20payment%20BC-/);
+  }
   await expect(page.getByRole("heading",{name:"For office use only"})).toHaveCount(0);
   expect((await page.context().cookies()).some(cookie=>cookie.name==="bc_session"||cookie.name==="bc_challenge")).toBe(false);
 
@@ -865,7 +927,11 @@ test("a public visitor can submit a membership application without an account", 
   const {rows:[stored]} = await db.query(`select a.kind,a.email,a.email_verified,r.state from requests r join accounts a on a.id=r.account_id where r.id=$1`,[id]);
   expect(stored).toEqual({kind:"guest",email,email_verified:false,state:"payment"});
   if (process.env.PORTAL_TEST === "1") {
+    await api(office.request,"decision",{id,action:"advance"},403);
     await api(office.request,"cash",{id,action:"record",reference:`PUBLIC-${id}`,amount:20000,date:new Date().toISOString().slice(0,10)});
+    await page.reload();
+    await expect(page.getByText("Your payment is being verified.",{exact:false})).toBeVisible();
+    await expect(page.getByRole("link",{name:"Arrange office payment",exact:true})).toHaveCount(0);
     const {rows:[payment]} = await db.query("select id from payments where request_id=$1",[id]);
     await api(office.request,"cash",{id,payment:payment.id,action:"review"});
     await api(office.request,"cash",{id,payment:payment.id,action:"confirm"});

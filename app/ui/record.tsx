@@ -21,6 +21,27 @@ export function dateLabel(value: string | Date) {
 const committeeRecommendation = "(b) Recommendation of the membership subcommittee";
 const presidentApproval = "(c) Approval of the President";
 
+function MembershipPayment({ details,publicApplication }: {details:Awaited<ReturnType<typeof requestDetails>>;publicApplication:boolean}) {
+  const {row,payments} = details;
+  const method = checkoutMethod();
+  const review = payments.some(payment=>["recorded","reviewed","risk review"].includes(payment.stage));
+  const checkout = payments.find(payment=>payment.active_online);
+  const amount = `৳${moneyLabel(row.amount)}`;
+  const applicationReference = reference(row.id);
+  const officePayment = `mailto:info@banglacraft.org?subject=${encodeURIComponent(`Membership payment ${applicationReference}`)}`;
+  return <section className="panel stack">
+    <div className="payment-panel"><div><h2>Payment due</h2><p className="amount">{amount}</p></div>
+      <p className="muted">Membership year ending June {row.year}</p></div>
+    <p>Your application goes to review once payment is confirmed.</p>
+    {review ? <p className="notice">Your payment is being verified. Check this page for updates.</p> :
+      method && (!checkout || checkout.stage==="started") ? <CheckoutForm method={method} id={row.id} amount={row.amount}
+        publicApplication={publicApplication} label={checkout ? "Resume online payment" : `Pay ${amount} online`}/> :
+        checkout ? <p className="notice">An online payment is in progress. Refresh this page to check its status.</p> :
+          <><p className="muted">Online payment is currently unavailable. Contact the Secretariat to arrange office payment for application <strong>{applicationReference}</strong>.</p>
+            <div className="actions"><a className="btn" href={officePayment}>Arrange office payment</a></div></>}
+  </section>;
+}
+
 function DetailFields({ fields, data }: {fields:Field[]; data:PortalRequest["data"]}) {
   return <dl className="fee-list">
     {fields.filter(field=>data[field.key]!==undefined && data[field.key]!=="").map(field=>{
@@ -66,8 +87,9 @@ export function RecordView({ details, account }: {details:Awaited<ReturnType<typ
   const method = checkoutMethod();
   const allowed = stageFor(account,row);
   const memberEdit = !staff && requestOpen(row.kind) && ["draft","corrections"].includes(row.state);
+  const membershipPayment = membership && !staff && row.state==="payment";
   const recordCash = staff && hasRole(account,"operator") && !limited && row.state==="payment" &&
-    !payments.some(p=>["recorded","reviewed","risk review","credited"].includes(p.stage) || (cashIncentive && p.active_online));
+    !payments.some(p=>["recorded","reviewed","risk review","credited"].includes(p.stage) || ((cashIncentive || membership) && p.active_online));
   return <><Link href={publicApplication ? "/membership" : staff ? "/portal/office" : "/portal/requests"} className="text-link">{publicApplication ? "Become a member" : staff ? "All work items" : "All requests"}</Link>
     <div className="workspace-title"><div><p className="eyebrow">{reference(row.id)}</p><h1>{titles[row.kind]}</h1></div>
       <div className="actions"><Status value={row.state}/>{cashIncentive && !staff && row.state!=="payment" &&
@@ -75,8 +97,10 @@ export function RecordView({ details, account }: {details:Awaited<ReturnType<typ
     {certificate && <article className="notice success"><ShieldCheck size={22}/><div><strong>Certificate ready to download</strong><p><a className="text-link" href={`/api/files/${certificate.id}?type=certificate`}><Download size={17}/>Download {certificateName(certificate.kind)}</a></p></div></article>}
     {row.state==="issuing" && <div className="notice"><AwaitIssuance/>Approval is recorded. The certificate will appear here when it is ready.
       {!publicApplication && (!staff || hasRole(account,"operator","approver")) && <ActionForm operation="decision" base={{id:row.id,action:"retry"}} label="Retry issuance" secondary/>}</div>}
-    {publicApplication && row.state!=="draft" && <p className="notice">Application received. Keep your reference and use this browser to check its status.</p>}
-    {row.state==="payment" && <div className="panel payment-panel"><div><h2>Payment due</h2><p className="amount">৳{moneyLabel(row.amount)}</p>
+    {publicApplication && row.state!=="draft" && <p className="notice">{membershipPayment ? "Application details saved. Use this browser to return to payment and check your status." :
+      "Application received. Keep your reference and use this browser to check its status."}</p>}
+    {membershipPayment && <MembershipPayment details={details} publicApplication={publicApplication}/>}
+    {row.state==="payment" && !membershipPayment && <div className="panel payment-panel"><div><h2>Payment due</h2><p className="amount">৳{moneyLabel(row.amount)}</p>
       {!cashIncentive && <p className="muted">Membership year ending June {row.year}</p>}</div>
       {!staff && requestOpen(row.kind) && (cashIncentive ? <Link className="btn" href="/portal/cart">View Cash Incentive cart</Link> : method ?
         <CheckoutForm method={method} id={row.id} amount={row.amount} publicApplication={publicApplication}/> : <p className="muted">Contact the Secretariat to pay at the Banglacraft office.</p>)}</div>}

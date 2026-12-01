@@ -36,7 +36,7 @@ async function selectCheckout(client: PoolClient, account: Account, body: Record
   const { rows: [previous] } = await client.query<Payment>(`select p.* from request_payments rp join payments p on p.id=rp.id
       where rp.request_id=any($1::uuid[]) and (rp.active_online
         or (rp.channel='cash' and rp.stage in ('recorded','reviewed') and $2))
-      order by rp.created_at desc limit 1`,[ids,cart || test]);
+      order by rp.created_at desc limit 1`,[ids,cart || test || rows[0].kind === "membership"]);
   const amount = rows.reduce((sum,row) => sum + row.amount,0);
   check(amount <= 2147483647,"Select fewer applications for this checkout.");
   return { cart,ids,rows,previous,amount };
@@ -103,10 +103,10 @@ async function payable(client: PoolClient, payment: Payment, rows: CoveredReques
   if (!rows.length || rows.some(row => row.state !== "payment" || row.amount !== row.allocated) ||
     rows.reduce((sum,row) => sum+row.allocated,0) !== payment.amount) return false;
   if (payment.checkout_company_id && rows.some(row => row.kind !== "cash-incentive" || row.company_id !== payment.checkout_company_id)) return false;
-  const cashIncentive = rows[0].kind === "cash-incentive";
+  const singlePayment = ["cash-incentive","membership"].includes(rows[0].kind);
   const conflict = await client.query(`select 1 from request_payments where request_id=any($1::uuid[]) and id<>$2
     and (stage='credited' or ($3 and (stage='risk review' or ($4 and stage in ('recorded','reviewed'))))) limit 1`,
-  [rows.map(row => row.id),payment.id,cashIncentive,payment.channel === "online"]);
+  [rows.map(row => row.id),payment.id,singlePayment,payment.channel === "online"]);
   return !conflict.rowCount;
 }
 async function credit(client: PoolClient, payment: Payment, rows: CoveredRequest[], actor?: Account) {
@@ -131,7 +131,7 @@ export async function confirmTestPayment(account: Account, body: Record<string, 
   });
 }
 async function checkFailedCheckout(config: NonNullable<ReturnType<typeof gateway>>, attempt: Payment, tran: string) {
-  if (!attempt.checkout_company_id || attempt.stage !== "started" || !attempt.actors.session) return;
+  if (attempt.stage !== "started" || !attempt.actors.session) return;
   const url = new URL(config.base+"/validator/api/merchantTransIDvalidationAPI.php");
   url.search = new URLSearchParams({ sessionkey:attempt.actors.session,store_id:config.store,store_passwd:config.secret,format:"json" }).toString();
   const result = await fetch(url,{ signal:AbortSignal.timeout(5000) })
@@ -212,7 +212,7 @@ export async function cashAction(account: Account, body: Record<string, unknown>
       const date = String(body.date || "");
       checkFields(actionFieldIssues("cash",{action:"record",reference:ref,date,amount:body.amount,expectedAmount:row.amount},isoDate()));
       const { rows } = await client.query(`select id from request_payments where request_id=$1
-        and ((channel='cash' and stage in ('recorded','reviewed','credited')) or ($2 and active_online))`,[row.id,row.kind === "cash-incentive"]);
+        and ((channel='cash' and stage in ('recorded','reviewed','credited')) or ($2 and active_online))`,[row.id,["cash-incentive","membership"].includes(row.kind)]);
       check(!rows.length,"A payment is already in progress.",409);
       const receipt = await client.query("insert into payments(request_id,channel,stage,amount,reference,receipt_date,actors) values($1,'cash','recorded',$2,$3,$4,$5) on conflict do nothing",
         [row.id,row.amount,ref,date,JSON.stringify({ operator:account.id })]);

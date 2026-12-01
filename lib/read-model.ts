@@ -48,7 +48,7 @@ export async function officeQueue(account: Account, mode: string, page: number) 
         or ('approver'=any($2) and p.stage in ('reviewed','risk review','refund due','duplicate'))))
       or (r.state='payment' and 'operator'=any($2) and (not $1 or r.kind<>'cash-incentive') and not exists
         (select 1 from request_payments p where p.request_id=r.id and (p.stage in ('recorded','reviewed','risk review')
-          or (r.kind='cash-incentive' and p.active_online))))
+          or (r.kind in ('cash-incentive','membership') and p.active_online))))
     ) order by r.updated_at desc limit 30 offset $4`,[restricted(account,"cash-incentive"),roles,mode,(page-1)*30]);
 }
 export async function requestDetails(account: Account, value: string) {
@@ -70,7 +70,7 @@ export async function requestDetails(account: Account, value: string) {
       case when $2 then ac.name else null end as actor from audit a left join accounts ac on ac.id=a.actor
       where request_id=$1 and ($2 or a.action not in ('AI letter draft created','Request details edited')) order by a.id desc`,[id,account.kind === "staff"]),
     query(`select id,stage,channel,amount,reference,receipt_date::text,settled_at,active_online from request_payments
-      where request_id=$1 and (stage not in ('created','failed') or ($2 and active_online)) order by created_at desc`,[id,row.kind === "cash-incentive"]),
+      where request_id=$1 and (stage not in ('created','failed') or ($2 and active_online)) order by created_at desc`,[id,["cash-incentive","membership"].includes(row.kind)]),
     query("select id,kind,issued_on::text from certificates where request_id=$1",[id]),
   ]);
   return { row,assets,timeline,payments,certificate:cert[0],limited:false };
