@@ -1,5 +1,7 @@
-import { check, query, transaction, hasRole, idString, isoDate, type Account } from "./db";
-import { hashPassword, newPassword, validEmail } from "./auth";
+import { check, checkField, checkFields, query, transaction, hasRole, idString, isoDate, type Account } from "./db";
+import { hashPassword, newPassword } from "./auth";
+import { actionFieldIssues } from "./action-validation";
+import { documentError, documentMime } from "./field-validation";
 
 export async function members(search = "", page = 1) {
   return query(`select m.*,c.name,c.profile,a.name as representative,a.email,a.email_verified,a.enabled,a.id as account_id
@@ -21,20 +23,18 @@ export async function updateMember(account: Account, body: Record<string, unknow
   const phone = String(body.phone || "").trim();
   const email = String(body.email || "").trim().toLowerCase();
   const rep = String(body.representative || "").trim().slice(0,180);
-  const category = String(body.category || "");
-  const status = String(body.status || "");
-  const through = String(body.through || "");
-  check(name && rep && (!email || validEmail(email)) && (!phone || /^\+?[0-9][0-9 ()-]{5,24}$/.test(phone)), "Enter valid company and contact details.");
-  check(["","ordinary","associate"].includes(category) && ["active","inactive","unverified"].includes(status) && (!through || /^20[0-9]{2}$/.test(through)), "Enter valid membership details.");
-  const password = body.password ? newPassword(body.password) : null;
+  const category = String(body.category || "").trim();
+  const status = String(body.status || "").trim();
+  const through = String(body.through || "").trim();
   const checked = body.verified === true;
+  checkFields(actionFieldIssues("member",{name,representative:rep,email,phone,category,status,through,verified:checked}));
+  const password = body.password ? newPassword(body.password) : null;
   await transaction(async client => {
     const { rows:[record] } = await client.query(`select m.*,c.name,c.profile,c.signature,a.id as account_id,a.name as representative,a.email,a.email_verified,a.enabled
       from memberships m join companies c on c.id=m.company_id join accounts a on a.username=m.serial where m.serial=$1 for update of m,c,a`,[serial]);
     check(record,"Member record not found.",404);
     const changed = rep !== record.representative || (email || null) !== record.email || checked !== record.email_verified || password;
     check(!changed || account.office === "secretary","Only the Secretary can verify or change representative credentials.",403);
-    check(!checked || (email && email !== "noemail@banglacraft.org"),"A verified account requires a unique working email.");
     await client.query("update memberships set category=$2,status=$3,paid_through=$4 where serial=$1",[serial,category || null,status,through || null]);
     const profile = { ...record.profile,address,phone,representative:rep,email };
     await client.query("update companies set name=$2,profile=$3,signature=case when $4 then null else signature end where id=$1",[record.company_id,name,profile,rep!==record.representative]);
@@ -55,26 +55,28 @@ export async function updateMember(account: Account, body: Record<string, unknow
 }
 export async function historical(account: Account, form: FormData) {
   check(hasRole(account,"operator"),"Only Operators can record historical documents.",403);
+  checkFields(actionFieldIssues("historical",Object.fromEntries(form)));
   const serial = String(form.get("serial") || "");
   const company = await memberRecord(serial);
-  check(company,"Member record not found.",404);
+  checkField(company,"serial","Member record not found.",404);
   const kind = String(form.get("kind"));
   const date = String(form.get("date") || "");
-  check(/^\d{4}-\d{2}-\d{2}$/.test(date),"Enter the original document date.");
   await transaction(async client => {
     if (kind === "receipt") {
       const reference = String(form.get("reference") || "").trim().slice(0,120);
       const amount = String(form.get("amount") || "");
       const year = String(form.get("year") || "");
-      check(reference && /^[0-9]{1,8}$/.test(amount) && Number(amount)>0 && /^\d{4}$/.test(year),"Enter the receipt reference, amount and membership year.");
       const inserted = await client.query("insert into historical_receipts(company_id,reference,year,amount,receipt_date) values($1,$2,$3,$4,$5) on conflict do nothing",[company.company_id,reference,year,amount,date]);
-      check(inserted.rowCount,"A historical receipt already uses this reference.",409);
+      checkField(inserted.rowCount,"reference","A historical receipt already uses this reference.",409);
     } else {
       const file = form.get("file");
       const expires = String(form.get("expires") || "");
-      check(kind === "certificate" && file instanceof File && file.size <= 35*1024*1024 && /^\d{4}-\d{2}-\d{2}$/.test(expires) && expires>=date,"Upload the historical PDF and enter its expiry date.");
+      check(kind === "certificate","Choose a historical record type.");
+      checkField(file instanceof File,"file","Choose a PDF to upload.");
+      const mime = documentMime(new Uint8Array(await file.slice(0,8).arrayBuffer()));
+      const invalid = documentError(file.size,mime,"pdf");
+      checkField(!invalid,"file",invalid || "Choose a PDF.");
       const doc = Buffer.from(await file.arrayBuffer());
-      check(doc.subarray(0,5).toString() === "%PDF-","Upload a PDF.");
       await client.query("insert into certificates(company_id,kind,company_name,serial,issued_on,expires_on,document,historical) values($1,'membership',$2,$3,$4,$5,$6,true)",
         [company.company_id,company.name,serial,date,expires,doc]);
     }
@@ -87,11 +89,11 @@ export async function memberSignature(account: Account, form: FormData) {
   check(hasRole(account,"operator","admin","vendor"),"Profile editing requires staff access.",403);
   const serial = String(form.get("serial") || "");
   const file = form.get("file");
-  check(file instanceof File && file.size>0 && file.size<5*1024*1024,"Choose a signature image under 5 MB.");
+  checkField(file instanceof File,"file","Choose a signature image under 5 MB.");
+  const mime = documentMime(new Uint8Array(await file.slice(0,8).arrayBuffer()));
+  const invalid = documentError(file.size,mime,"signature");
+  checkField(!invalid,"file",invalid || "Choose a JPEG or PNG image.");
   const content = Buffer.from(await file.arrayBuffer());
-  const mime = content.subarray(0,3).equals(Buffer.from([255,216,255])) ? "image/jpeg" :
-    content.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])) ? "image/png" : "";
-  check(mime,"Choose a JPEG or PNG image.");
   await transaction(async client => {
     const { rows:[record] } = await client.query("select c.id,c.signature from companies c join memberships m on m.company_id=c.id where m.serial=$1 for update of c",[serial]);
     check(record,"Member record not found.",404);

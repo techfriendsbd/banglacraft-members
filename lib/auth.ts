@@ -2,7 +2,9 @@ import { createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from 
 import { cookies } from "next/headers";
 import nodemailer from "nodemailer";
 import type SMTPTransport from "nodemailer/lib/smtp-transport";
-import { type Account, appOrigin, check, InputError, isSuperAdmin, manualTesting, portalAccountAllowed, portalMode, query, transaction } from "./db";
+import { type Account, appOrigin, check, checkField, checkFields, InputError, isSuperAdmin, manualTesting, portalAccountAllowed, portalMode, query, transaction } from "./db";
+import { actionFieldIssues } from "./action-validation";
+import { validEmail } from "./field-validation";
 
 const sessionCookie = "bc_session";
 const challengeCookie = "bc_challenge";
@@ -12,8 +14,7 @@ const token = () => randomBytes(32).toString("base64url");
 const cookie = { httpOnly: true, sameSite: "lax" as const, path: "/", secure: appOrigin().startsWith("https:") };
 const columns = "a.id,a.username,a.name,a.email,a.email_verified,a.kind,a.roles,a.office,a.company_id,a.must_change,a.enabled";
 const fakeHash = "0".repeat(97);
-const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-export const validEmail = (value: string) => value.length <= 180 && emailPattern.test(value);
+export { validEmail } from "./field-validation";
 export function hashPassword(password: string) {
   const salt = randomBytes(16).toString("hex");
   return salt + ":" + scryptSync(password, salt, 32).toString("hex");
@@ -27,7 +28,7 @@ export function minimumPasswordLength(kind?: Account["kind"]) {
   return kind === "staff" ? 8 : 12;
 }
 export function newPassword(value: unknown, minimum = minimumPasswordLength()) {
-  check(typeof value === "string" && value.length >= minimum && value.length <= 128,
+  checkField(typeof value === "string" && value.length >= minimum && value.length <= 128,"password",
     `Use a password between ${minimum} and 128 characters.`);
   return value;
 }
@@ -129,14 +130,14 @@ export async function signIn(body: Record<string, unknown>, address: string, sta
   await rateLimit("login-ip", address, 50);
   await rateLimit(staffOnly ? "login-staff" : "login-user", identity.slice(0,180), 10);
   const emailLogin = staffOnly && validEmail(identity);
-  check(!staffOnly || emailLogin || /^[a-z0-9][a-z0-9._-]{7,63}$/.test(identity),
+  checkField(!staffOnly || emailLogin || /^[a-z0-9][a-z0-9._-]{7,63}$/.test(identity),"username",
     "Enter your work email address or a username of at least eight characters.", 401);
   const lookup = !staffOnly ? "a.kind in ('member','applicant') and a.username=$1" : emailLogin
     ? "a.kind='staff' and a.username=$1" : "a.kind='staff' and lower(a.staff_username)=$1";
   const [account] = await query<Account & { password: string }>(
     `select ${columns},a.password from accounts a where ${lookup} and a.enabled`, [identity.slice(0,180)]);
   const valid = matches(password, account?.password);
-  check(account && valid && (!staffOnly || account.roles.length > 0),
+  checkField(account && valid && (!staffOnly || account.roles.length > 0),"password",
     staffOnly ? "The email address or username and password did not match." : "The username or password is incorrect.", 401);
   if (staffOnly) return startSession(account);
   check(portalAccountAllowed(account), "Sign-in for this account is currently unavailable.", 403);
@@ -150,10 +151,10 @@ export async function register(body: Record<string, unknown>, address: string) {
   const email = String(body.email || "").trim().toLowerCase();
   const name = String(body.name || "").trim();
   const password = newPassword(body.password);
-  check(validEmail(email) && name.length >= 2 && name.length <= 180, "Enter your name and a valid email address.");
+  checkFields(actionFieldIssues("register",{email,name}));
   const [account] = await query<Account>(`insert into accounts(username,name,email,password,must_change,enabled,kind)
     values($1,$2,$1,$3,false,true,'applicant') on conflict(username) do nothing returning *`, [email,name,hashPassword(password)]);
-  check(account, "Sign in or use password recovery if you already have an account.", 409);
+  checkField(account,"email","Sign in or use password recovery if you already have an account.",409);
   await challenge(account, "login");
   return { path: "/portal/code" };
 }
@@ -171,7 +172,8 @@ export async function verifyCode(body: Record<string, unknown>, address: string)
   await rateLimit("verify-ip", address, 50);
   const raw = (await cookies()).get(challengeCookie)?.value;
   const code = String(body.code || "");
-  check(raw && /^[0-9]{6}$/.test(code), "Enter the six-digit verification code.");
+  checkField(/^[0-9]{6}$/.test(code),"code","Enter the six-digit verification code.");
+  checkField(raw,"code","This code is invalid or has expired. Request a new code.");
   const result = await transaction(async client => {
     const { rows: [attempt] } = await client.query(`update challenges set attempts=attempts+1
       where token=$1 and attempts<6 and expires>now() returning *`, [digest(raw)]);
@@ -191,7 +193,7 @@ export async function verifyCode(body: Record<string, unknown>, address: string)
     await client.query("delete from challenges where account_id=$1", [account.id]);
     return account;
   });
-  check(result, "This code is invalid or has expired. Request a new code.", 401);
+  checkField(result,"code","This code is invalid or has expired. Request a new code.",401);
   return startSession(result);
 }
 export async function changePassword(body: Record<string, unknown>) {
@@ -200,7 +202,8 @@ export async function changePassword(body: Record<string, unknown>) {
   const value = newPassword(body.password,minimumPasswordLength(account.kind));
   const old = String(body.current || "").slice(0, 128);
   const [record] = await query<{ password: string }>("select password from accounts where id=$1", [account.id]);
-  check(matches(old, record.password) && old !== value, "Enter the current password and choose a different new password.");
+  checkField(matches(old,record.password),"current","Enter the current password.");
+  checkField(old!==value,"password","Choose a password different from your current password.");
   await transaction(async client => {
     await client.query("update accounts set password=$2,must_change=false where id=$1", [account.id,hashPassword(value)]);
     await client.query("delete from sessions where account_id=$1", [account.id]);

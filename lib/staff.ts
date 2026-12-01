@@ -1,5 +1,6 @@
-import { hashPassword, minimumPasswordLength, newPassword, validEmail } from "./auth";
-import { check, idString, isSuperAdmin, query, staffingRoles, transaction, type Account } from "./db";
+import { hashPassword, minimumPasswordLength, newPassword } from "./auth";
+import { actionFieldIssues } from "./action-validation";
+import { check, checkField, checkFields, idString, isSuperAdmin, query, staffingRoles, transaction, type Account } from "./db";
 
 type StaffRecord = {
   id: string;
@@ -33,10 +34,8 @@ export async function saveStaffAccount(actor: Account, body: Record<string,unkno
   const phone = typeof body.phone === "string" ? body.phone.trim() : "";
   const roles = [...new Set(Array.isArray(body.roles) ? body.roles : [])];
   const enabled = body.enabled === true;
-  check(name && name.length<=180 && validEmail(email),"Enter a name and valid work email address.");
-  check(!username || /^[A-Za-z0-9][A-Za-z0-9._-]{7,63}$/.test(username),"Use a username of 8 to 64 characters starting with a letter or digit.");
-  check(!phone || /^\+?[0-9][0-9 ()-]{5,24}$/.test(phone),"Enter a valid phone number.");
-  check(roles.length && roles.every(role=>staffingRoles.some(available=>available===role)),"Select one or more staff roles.");
+  checkFields(actionFieldIssues("staff-accounts",{name,email,username,phone,roles}));
+  checkField(roles.every(role=>staffingRoles.some(available=>available===role)),"roles","Select one or more available staff roles.");
   const password = body.password || !body.id ? hashPassword(newPassword(body.password,minimumPasswordLength("staff"))) : null;
   await transaction(async client=>{
     let staff: StaffRecord;

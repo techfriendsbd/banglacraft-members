@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { PoolClient } from "pg";
-import { appOrigin, check, hasRole, idString, isoDate, manualTesting, mayRead, reference, requestOpen, restricted, transaction, query, type Account, type PortalRequest } from "./db";
+import { appOrigin, check, checkField, checkFields, hasRole, idString, isoDate, manualTesting, mayRead, reference, requestOpen, restricted, transaction, query, type Account, type PortalRequest } from "./db";
+import { actionFieldIssues } from "./action-validation";
 import { audit, creditRequest } from "./workflow";
 
 type Payment = {
@@ -24,7 +25,7 @@ async function selectCheckout(client: PoolClient, account: Account, body: Record
   const selected = Array.isArray(body.ids) ? body.ids : null;
   const cart = selected !== null;
   const ids = selected ? [...new Set(selected.map(value => idString(value).toLowerCase()))] : [idString(body.id)];
-  check(ids.length,"Select at least one approved application.");
+  checkField(ids.length,"ids","Select at least one approved application.");
   check(cart ? account.kind === "member" && account.company_id : account.kind !== "staff","Payment is unavailable for this account.",403);
   const { rows } = await client.query<PortalRequest>("select * from requests where id=any($1::uuid[]) order by id for update",[ids]);
   check(rows.length === ids.length && rows.every(row => requestOpen(row.kind) && mayRead(account,row) &&
@@ -195,7 +196,7 @@ export async function cashAction(account: Account, body: Record<string, unknown>
       const { rows: [payment] } = await client.query<Payment>("select * from payments where id=$1 for update",[paymentId]);
       check(payment.stage === "risk review" && await payable(client,payment,rows),"This payment is not ready for approval.",409);
       const note = String(body.note || "").trim().slice(0,1000);
-      check(note.length>=10,"Record the customer verification evidence.");
+      checkField(note.length>=10,"note","Record at least 10 characters of customer verification evidence.");
       await client.query("update payments set actors=actors||$2::jsonb where id=$1",[payment.id,JSON.stringify({ approver:account.id })]);
       for (const row of rows) {
         await audit(client,row,account,stage,"Risk reviewed and cleared",{ payment:payment.id,amount:row.allocated,note });
@@ -209,14 +210,13 @@ export async function cashAction(account: Account, body: Record<string, unknown>
       check(row.state === "payment" && row.amount>0,"There is no payment due.",409);
       const ref = String(body.reference || "").trim().slice(0,120);
       const date = String(body.date || "");
-      check(ref && /^\d{4}-\d{2}-\d{2}$/.test(date) && date<=isoDate(),"Enter a receipt reference and valid payment date.");
-      check(String(body.amount) === String(row.amount),"The receipt must match the full amount due.");
+      checkFields(actionFieldIssues("cash",{action:"record",reference:ref,date,amount:body.amount,expectedAmount:row.amount},isoDate()));
       const { rows } = await client.query(`select id from request_payments where request_id=$1
         and ((channel='cash' and stage in ('recorded','reviewed','credited')) or ($2 and active_online))`,[row.id,row.kind === "cash-incentive"]);
       check(!rows.length,"A payment is already in progress.",409);
       const receipt = await client.query("insert into payments(request_id,channel,stage,amount,reference,receipt_date,actors) values($1,'cash','recorded',$2,$3,$4,$5) on conflict do nothing",
         [row.id,row.amount,ref,date,JSON.stringify({ operator:account.id })]);
-      check(receipt.rowCount,"This receipt reference is already recorded.",409);
+      checkField(receipt.rowCount,"reference","This receipt reference is already recorded.",409);
       await audit(client,row,account,stage,"Cash receipt recorded",{ reference:ref,date,amount:row.amount });
       return { id,issuingIds:[] };
     }
@@ -224,7 +224,8 @@ export async function cashAction(account: Account, body: Record<string, unknown>
     check(payment,"Receipt not found.",404);
     if (action === "refund") {
       const refund = String(body.reference || "").trim().slice(0,120);
-      check(refund && payment.stage === "refund due","Enter the completed refund receipt reference.",409);
+      check(payment.stage === "refund due","This payment is unavailable for a refund.",409);
+      checkField(refund,"reference","Enter the completed refund receipt reference.",409);
       await client.query("update payments set stage='refunded',refunded_at=now() where id=$1",[payment.id]);
       await audit(client,row,account,stage,"Full refund recorded",{ reference:refund, amount:payment.amount });
       return { id,issuingIds:[] };

@@ -1,15 +1,16 @@
 import { saveStaffAccount } from "../../../../lib/staff";
 import { after } from "next/server";
 import { changePassword, currentGuestAccount, recovery, register, requireAccount, requireGuestAccount, signIn, signOut, startGuestApplication, verifyCode } from "../../../../lib/auth";
-import { appOrigin, check, InputError } from "../../../../lib/db";
+import { appOrigin, check, checkField, InputError } from "../../../../lib/db";
 import { cashAction, confirmTestPayment, startPayment } from "../../../../lib/payments";
 import { issueRequests } from "../../../../lib/certificates";
+import { saveCashDeclarationThreshold } from "../../../../lib/cash-settings";
 import { editFee, markRead, save, submit, updateRequest, upload, uploadLimit } from "../../../../lib/workflow";
 import { historical, memberSignature, updateMember } from "../../../../lib/register";
 
 export async function POST(request: Request, context: { params: Promise<{ operation: string }> }) {
+  const { operation } = await context.params;
   try {
-    const { operation } = await context.params;
     check(request.headers.get("origin") === appOrigin(), "This form must be submitted from the portal.",403);
     const ip = request.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() || "local";
     const uploading = operation === "upload" || operation === "application-upload";
@@ -20,8 +21,9 @@ export async function POST(request: Request, context: { params: Promise<{ operat
       const account = await (operation === "application-upload" ? requireGuestAccount() : requireAccount());
       const form = await request.formData();
       const file = form.get("file");
-      check(file instanceof File,"Choose a file to upload.");
-      return Response.json(await upload(account,form.get("id"),String(form.get("category")),file));
+      const category = String(form.get("category"));
+      checkField(file instanceof File,`file-${category}`,"Choose a file to upload.");
+      return Response.json(await upload(account,form.get("id"),category,file));
     }
     if (operation === "historical" || operation === "member-signature") {
       const account = await requireAccount();
@@ -55,6 +57,7 @@ export async function POST(request: Request, context: { params: Promise<{ operat
     }
     if (operation === "read") return Response.json(await markRead(account));
     if (operation === "fees") return Response.json(await editFee(account,body));
+    if (operation === "cash-settings") return Response.json(await saveCashDeclarationThreshold(account,body.percentage));
     if (operation === "member") return Response.json(await updateMember(account,body));
     if (operation === "cash") {
       const { id,issuingIds } = await cashAction(account,body);
@@ -68,8 +71,14 @@ export async function POST(request: Request, context: { params: Promise<{ operat
     }
     throw new InputError("This operation is unavailable.",404);
   } catch (error) {
-    if (error instanceof InputError) return Response.json({ error:error.message },{ status:error.status });
-    if (error instanceof Error && "code" in error && error.code === "23505") return Response.json({ error:"This value already belongs to an existing record." },{ status:409 });
+    if (error instanceof InputError) return Response.json({ error:error.message,fields:error.fields },{ status:error.status });
+    if (error instanceof Error && "code" in error && error.code === "23505") {
+      const message = "This value already belongs to an existing record.";
+      const constraint = "constraint" in error ? error.constraint : undefined;
+      const name = operation==="staff-accounts" && constraint==="unique_staff_username" ? "username" :
+        ["staff-accounts","member"].includes(operation) && ["active_account_email","accounts_username_key"].includes(String(constraint)) ? "email" : undefined;
+      return Response.json({ error:message,fields:name ? [{name,message}] : undefined },{status:409});
+    }
     if (error instanceof Error && "code" in error && ["22007","22008"].includes(String(error.code))) return Response.json({ error:"Enter a valid calendar date." },{ status:400 });
     console.error("Portal operation failed",error);
     return Response.json({ error:"The request could not be saved. Please try again." },{ status:500 });

@@ -142,6 +142,9 @@ export function migrate() {
         state text not null, actor uuid references accounts(id), created_at timestamptz not null default now()
       );
       create unique index if not exists unique_published_fee on fee_versions(effective) where state='published';
+      create table if not exists cash_declaration_settings (
+        id int primary key check (id=1), percentage int not null check (percentage between 0 and 99)
+      );
       create table if not exists historical_receipts (
         id uuid primary key default gen_random_uuid(), company_id uuid not null references companies(id),
         reference text not null unique, year int not null, amount int not null, receipt_date date not null
@@ -201,10 +204,16 @@ export function isoDate(date = new Date()) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Dhaka", year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
 }
 export class InputError extends Error {
-  constructor(message: string, public status = 400) { super(message); }
+  constructor(message: string, public status = 400, public fields?:import("./field-validation").FieldIssue[]) { super(message); }
 }
 export function check(condition: unknown, message: string, status = 400): asserts condition {
   if (!condition) throw new InputError(message, status);
+}
+export function checkField(condition:unknown, name:string, message:string, status=400): asserts condition {
+  if (!condition) throw new InputError(message,status,[{name,message}]);
+}
+export function checkFields(issues:import("./field-validation").FieldIssue[]) {
+  if (issues.length) throw new InputError("Check the highlighted fields.",400,issues);
 }
 export function idString(value: unknown) {
   check(typeof value === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value), "Record not found.", 404);

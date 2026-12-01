@@ -62,6 +62,8 @@ Register the production IPN URL `https://members.banglacraft.org/api/payments/ip
 
 The Cash Incentive cart at `/portal/cart` lists submitted applications. Members select approved charges for one SSLCommerz checkout. The portal records the amount allocated to each application and releases a separate certificate for each once the full payment is verified. Back Office staff can still record office cash against individual applications.
 
+In the Back Office, an Admin sets the approved domestic-material threshold under **Cash Incentive settings**. Members can save drafts while the setting is empty. Submission requires the current declaration and records the full text for review and certificate issuance.
+
 For a Cash Incentive release, configure `SSL_MODE=live`, the live store credentials, the production mail sender, and the Secretary and President signatures and official seal. Confirm the live store is approved for `members.banglacraft.org` and register its IPN URL. Enable verified member accounts with confirmed membership status and dues, and provision staff for intake, review, and approval. Set `PORTAL_CASH_INCENTIVE=1` and recreate the app container when those inputs are ready.
 
 The public Banglacraft logo and handicraft photographs are from the association's public home page. The interface follows the accessibility and responsive interaction guidance from [UI/UX Pro Max](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill).

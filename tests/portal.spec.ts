@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page, type TestInfo } from "@playwright/test";
 import { mock } from "node:test";
 import pg from "pg";
 import { issueRequests } from "../lib/certificates";
@@ -65,6 +65,28 @@ async function member(page:Page, id:string) {
   await page.getByLabel("New password").fill("UpdatedMember!12345");
   await page.getByRole("button",{name:"Change your password"}).click();
   await expect(page.getByRole("heading",{name:cashOnly ? "Cash Incentive" : "Member overview",exact:true})).toBeVisible();
+}
+async function serviceMember(page:Page) {
+  const {rows:[account]} = await db.query("select must_change from accounts where username='0001'");
+  if (account.must_change) await member(page,"0001");
+  else await api(page.request,"sign-in",{username:"0001",password:"UpdatedMember!12345"});
+}
+async function approveService(office:Page, id:string, title:string, testInfo:TestInfo) {
+  for (const _stage of ["operator","reviewer","approver"]) await api(office.request,"decision",{id,action:"advance"});
+  const {rows:[approved]} = await db.query("select state,amount from requests where id=$1",[id]);
+  if (approved.state==="payment") {
+    await api(office.request,"cash",{id,action:"record",reference:`TEST-${id}`,amount:approved.amount,date:new Date().toISOString().slice(0,10)});
+    const {rows:[payment]} = await db.query("select id from payments where request_id=$1",[id]);
+    await api(office.request,"cash",{id,payment:payment.id,action:"review"});
+    await api(office.request,"cash",{id,payment:payment.id,action:"confirm"});
+  }
+  await expect.poll(async()=>(await db.query("select state from requests where id=$1",[id])).rows[0].state,{timeout:20000}).toBe("issued");
+  await office.goto(`/portal/request/${id}`);
+  const path = (await office.getByRole("link",{name:`Download ${title}`}).getAttribute("href"))!;
+  const pdf = await office.request.get(path);
+  expect(pdf.status()).toBe(200);
+  expect(pdf.headers()["content-type"]).toBe("application/pdf");
+  await testInfo.attach(title,{body:await pdf.body(),contentType:"application/pdf"});
 }
 test.afterAll(() => db.end());
 
@@ -153,6 +175,19 @@ test("back office accepts work emails and usernames of at least eight characters
   await page.goto("/portal/office");
   await expect(page).toHaveURL(/\/backoffice$/);
   await expect(page.getByRole("heading",{name:"Back Office sign-in"})).toBeVisible();
+  const identity = page.getByLabel("Email address or username");
+  const password = page.getByLabel("Password");
+  const signIn = page.getByRole("button",{name:"Sign in to Back Office"});
+  await signIn.click();
+  await expect(identity).toHaveAccessibleDescription("Complete this field.");
+  await expect(password).toHaveAccessibleDescription("Complete this field.");
+  await expect(identity).toBeFocused();
+  await identity.fill("vendor0001");
+  await expect(identity).not.toHaveAttribute("aria-invalid","true");
+  await password.fill("SyntheticWrongPassword!123");
+  await signIn.click();
+  await expect(password).toHaveAccessibleDescription("The email address or username and password did not match.");
+  await expect(password).toBeFocused();
   for (const username of ["0001","VEND001"]) {
     const rejected = await api(page.request,"backoffice-sign-in",{username,password:"TestStaff!12345"},401);
     expect(rejected.error).toContain("at least eight characters");
@@ -214,11 +249,18 @@ test("Super Admin manages staff accounts and is blocked from workflows and docum
   },400);
   await page.goto("/portal/staff");
   await page.getByRole("link",{name:"Add staff account"}).click();
+  await page.getByRole("button",{name:"Create staff account"}).click();
+  await expect(page.getByLabel("Full name")).toHaveAttribute("aria-invalid","true");
+  await expect(page.getByLabel("Work email address")).toHaveAttribute("aria-invalid","true");
+  await expect(page.getByLabel("Temporary password")).toHaveAttribute("aria-invalid","true");
+  const roles = page.getByRole("group",{name:"Staff roles"});
+  await expect(roles).toHaveAccessibleDescription("Select at least one staff role.");
   const email = `staff-${Date.now()}@example.test`;
   await page.getByLabel("Full name").fill("Synthetic Staff Account");
   await page.getByLabel("Work email address").fill(email);
   await page.getByLabel("Temporary password").fill("TempPw!8");
   await page.getByRole("checkbox",{name:"Operator",exact:true}).check();
+  await expect(roles).not.toHaveAttribute("aria-invalid","true");
   await page.getByRole("checkbox",{name:"Reviewer",exact:true}).check();
   await page.getByRole("button",{name:"Create staff account"}).click();
   const row = page.getByRole("row",{name:/Synthetic Staff Account/});
@@ -246,8 +288,12 @@ test("fee draft supports editable bands, insertion, removal and blank rows",asyn
   await ceiling.fill("3000");
   await page.getByRole("button",{name:"Add band",exact:true}).click();
   await page.getByRole("button",{name:"Save draft"}).click();
-  await expect(page.getByRole("main").getByRole("alert")).toContainText("Complete both values in row 2");
-  await editor.getByLabel("Flat service charge (BDT), row 2",{exact:true}).fill("500");
+  const charge = editor.getByLabel("Flat service charge (BDT), row 2",{exact:true});
+  await expect(charge).toHaveAccessibleDescription("Enter the BDT charge for this row.");
+  await expect(charge).toBeFocused();
+  await expect(ceiling).not.toHaveAttribute("aria-invalid","true");
+  await charge.fill("500");
+  await expect(charge).not.toHaveAttribute("aria-invalid","true");
   await editor.getByRole("button",{name:"Remove row 3",exact:true}).click();
   await page.getByRole("button",{name:"Save draft"}).click();
   await expect(page.getByRole("status")).toContainText("Fee draft saved");
@@ -257,6 +303,48 @@ test("fee draft supports editable bands, insertion, removal and blank rows",asyn
   await expect(version.getByRole("cell",{name:"5,000",exact:true})).toHaveCount(0);
   await page.setViewportSize({width:390,height:844});
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
+
+test("certificate verification, archive uploads and report dates show inline errors",async ({page})=>{
+  await page.goto("/verify");
+  const code = page.getByLabel("Verification code or QR link");
+  await code.fill("bad certificate link");
+  await page.getByRole("button",{name:"Verify certificate"}).click();
+  await expect(code).toHaveAccessibleDescription("Enter a verification code or a certificate QR link.");
+  await code.fill("00000000-0000-0000-0000-000000000000");
+  await expect(code).not.toHaveAttribute("aria-invalid","true");
+  await page.getByRole("button",{name:"Verify certificate"}).click();
+  await expect(page.getByRole("heading",{name:"Certificate unavailable"})).toBeVisible();
+
+  await staff(page,"STAFF002");
+  await page.goto("/portal/history");
+  const archive = page.getByRole("heading",{name:"Archive a certificate"}).locator("..");
+  const file = archive.getByLabel("Certificate PDF");
+  await file.setInputFiles({name:"not-a-pdf.pdf",mimeType:"application/pdf",buffer:png});
+  await archive.getByRole("button",{name:"Save historical certificate"}).click();
+  await expect(file).toHaveAccessibleDescription("Choose a PDF.");
+  await expect(archive.getByLabel("Member ID")).toHaveAccessibleDescription("Enter a four-digit member ID.");
+  await expect(archive.getByLabel("Original issue date")).toHaveAttribute("aria-invalid","true");
+  await expect(archive.getByLabel("Expiry date")).toHaveAttribute("aria-invalid","true");
+  await file.setInputFiles({name:"test.pdf",mimeType:"application/pdf",buffer:fakePdf});
+  await expect(file).not.toHaveAttribute("aria-invalid","true");
+  await archive.getByLabel("Member ID").fill("9999");
+  await archive.getByLabel("Original issue date").fill("2025-01-01");
+  await archive.getByLabel("Expiry date").fill("2026-01-01");
+  await archive.getByRole("button",{name:"Save historical certificate"}).click();
+  await expect(archive.getByLabel("Member ID")).toHaveAccessibleDescription("Member record not found.");
+
+  await page.goto("/portal/reports");
+  await page.getByLabel("Reporting period").selectOption("custom");
+  await page.getByLabel("Custom start").fill("2026-11-01");
+  const end = page.getByLabel("Custom end");
+  await end.fill("2026-10-31");
+  await page.getByRole("button",{name:"Apply dates"}).click();
+  await expect(end).toHaveAccessibleDescription("Choose a date on or after the start date.");
+  await end.fill("2026-11-30");
+  await expect(end).not.toHaveAttribute("aria-invalid","true");
+  await page.getByRole("button",{name:"Apply dates"}).click();
+  await expect(page).toHaveURL(/range=custom.*end=2026-11-30/);
 });
 
 test("applicant submits membership, three cash stages, staff approvals, credential delivery and QR verification",async ({browser,page}) => {
@@ -287,6 +375,12 @@ test("applicant submits membership, three cash stages, staff approvals, credenti
   for (const category of ["photo","signature"]) await upload(page.request,id,category,png);
   const request = "/portal/request/"+id;
   await page.reload();
+  const confirmedEmail = page.getByLabel("E-mail",{exact:true});
+  await confirmedEmail.fill("wrong-verified-email@example.test");
+  await page.getByRole("button",{name:"Submit request",exact:true}).click();
+  await expect(confirmedEmail).toHaveAccessibleDescription("Use your verified account email in the application.");
+  await confirmedEmail.fill(email);
+  await expect(confirmedEmail).not.toHaveAttribute("aria-invalid","true");
   await page.getByRole("button",{name:"Submit request",exact:true}).click();
   await expect(page.getByText("Payment due",{exact:true})).toBeVisible();
   const office = await browser.newPage({ baseURL:base });
@@ -322,33 +416,30 @@ test("applicant submits membership, three cash stages, staff approvals, credenti
   await office.close();
 });
 
-test("membership submission lists all missing fields and uploads and focuses the selected field", async ({page}) => {
+test("membership submission marks missing fields, groups and uploads in place", async ({page}) => {
   await page.setViewportSize({width:390,height:844});
   await page.goto("/portal/application");
   const submit = page.getByRole("button",{name:"Submit application"});
-  const issues = page.getByRole("main").getByRole("alert");
+  const invalid = page.locator("form.request-form [aria-invalid=true]");
   const firmName = page.getByLabel("1. Name of the firm (block letters)");
+  const photo = page.getByLabel("Passport-size photograph",{exact:true});
   const draftWrites:string[] = [];
   page.on("request",request=>{
     if (request.method()==="POST" && request.url().endsWith("/api/portal/application-save")) draftWrites.push(request.url());
   });
   await submit.click();
-  await expect(issues).toBeFocused();
-  await expect(issues.getByRole("button")).toHaveText([
-    "1. Name of the firm (block letters)","2. Registered address","4. Telephone (office)","E-mail",
-    "5. Name of the person representing the firm at Banglacraft","6. Designation","7. Status of the firm",
-    "8. Date of establishment","10. TIN number","13. Name and address of your bank","Applicant’s designation",
-    "Membership category","11. Established as","14. Main product line (at least one product)",
-    "Passport-size photograph (JPEG or PNG)","18. Signature of applicant","Representative’s national ID or voter ID",
-    "Trade licence","TIN certificate","Bank certificate","One year of company bank statements",
-  ]);
+  await expect(invalid).toHaveCount(21);
+  await expect(photo).toBeFocused();
+  await expect(firmName).toHaveAccessibleDescription("Complete this field.");
+  await expect(photo).toHaveAccessibleDescription("Upload a passport-size JPEG or PNG photograph.");
+  await expect(page.getByRole("group",{name:"11. Established as"})).toHaveAccessibleDescription("Select at least one activity.");
+  await expect(page.getByRole("main").getByRole("alert")).toHaveCount(0);
   expect(draftWrites).toHaveLength(0);
-  await issues.getByRole("button",{name:"1. Name of the firm (block letters)"}).click();
-  await expect(firmName).toBeFocused();
   await firmName.fill("Synthetic Validation Workshop");
+  await expect(firmName).not.toHaveAttribute("aria-invalid","true");
+  await expect(invalid).toHaveCount(20);
   await page.getByRole("radio",{name:"Other society"}).check();
-  await submit.click();
-  await expect(issues.getByRole("button",{name:"Other society name"})).toBeVisible();
+  await expect(page.getByLabel("Other society name")).toHaveAccessibleDescription("Enter the society’s name.");
 
   await page.getByRole("radio",{name:"Limited Company"}).check();
   await page.getByRole("checkbox",{name:"Manufacturer"}).check();
@@ -357,25 +448,30 @@ test("membership submission lists all missing fields and uploads and focuses the
   await page.getByRole("button",{name:"Add export record"}).click();
   const secondRow = page.getByRole("group",{name:"Export record 2"});
   await secondRow.getByLabel("Product",{exact:true}).fill("Bamboo baskets");
-  await page.getByLabel("Passport-size photograph",{exact:true}).setInputFiles({name:"portrait.png",mimeType:"image/png",buffer:png});
+  await photo.setInputFiles({name:"portrait.png",mimeType:"image/png",buffer:fakePdf});
+  await expect(photo).toHaveAccessibleDescription("Choose a JPEG or PNG photograph.");
+  await photo.setInputFiles({name:"portrait.png",mimeType:"image/png",buffer:png});
+  await expect(photo).not.toHaveAttribute("aria-invalid","true");
   await page.getByRole("button",{name:"Save draft"}).click();
   await expect(page).toHaveURL(/\/portal\/application\/[a-f0-9-]+\/edit$/);
   const id = page.url().split("/").at(-2)!;
   await page.reload();
   await submit.click();
-  for (const name of ["9. Export Registration Certificate number","15. Name and address of production units (manufacturers only)",
-    "Export Registration Certificate copy","Limited company memorandum","Export record 1 · Product","Export record 1 · Volume",
-    "Export record 2 · Year","Export record 2 · Country of export"]) {
-    await expect(issues.getByRole("button",{name,exact:true})).toBeVisible();
+  for (const name of ["9. Export Registration Certificate number","Production unit 1",
+    "Export Registration Certificate copy","Limited company memorandum"]) {
+    await expect(page.getByLabel(name)).toHaveAttribute("aria-invalid","true");
   }
-  await expect(issues.getByRole("button",{name:/Name of the firm|Other society|Passport-size photograph/})).toHaveCount(0);
-  await issues.getByRole("button",{name:"Export record 2 · Country of export"}).click();
-  await expect(secondRow.getByLabel("Country of export")).toBeFocused();
+  await expect(page.getByRole("group",{name:"Export record 1"}).getByLabel("Product",{exact:true})).toHaveAttribute("aria-invalid","true");
+  const country = secondRow.getByLabel("Country of export");
+  await expect(country).toHaveAccessibleDescription("Complete this field for this row.");
+  await country.fill("Japan");
+  await expect(country).not.toHaveAttribute("aria-invalid","true");
+  await expect(firmName).not.toHaveAttribute("aria-invalid","true");
+  await expect(photo).not.toHaveAttribute("aria-invalid","true");
   expect(draftWrites).toHaveLength(1);
   const rejected = await api(page.request,"application-submit",{id},400);
-  expect(rejected.error).toContain("2. Registered address");
-  expect(rejected.error).toContain("Limited company memorandum");
-  expect(rejected.error).not.toContain("Passport-size photograph");
+  expect(rejected.fields).toEqual(expect.arrayContaining([expect.objectContaining({name:"address"}),expect.objectContaining({name:"file-memorandum"})]));
+  expect(rejected.fields).not.toEqual(expect.arrayContaining([expect.objectContaining({name:"file-photo"})]));
 });
 
 test("an older membership draft retains its documents and requires an image for the photograph", async ({page}) => {
@@ -398,7 +494,7 @@ test("an older membership draft retains its documents and requires an image for 
   }
   await page.getByLabel("18. Signature of applicant").setInputFiles({name:"signature.png",mimeType:"image/png",buffer:png});
   await page.getByRole("button",{name:"Submit application"}).click();
-  await expect(page.getByRole("main").getByRole("alert").getByRole("button")).toHaveText(["Passport-size photograph (JPEG or PNG)"]);
+  await expect(page.getByLabel("Passport-size photograph",{exact:true})).toHaveAccessibleDescription("Upload a passport-size JPEG or PNG photograph.");
   await page.getByLabel("Passport-size photograph",{exact:true}).setInputFiles({name:"portrait.png",mimeType:"image/png",buffer:png});
   await page.getByRole("button",{name:"Submit application"}).click();
   await expect(page).toHaveURL(base+`/portal/application/${id}`);
@@ -409,10 +505,22 @@ test("an older membership draft retains its documents and requires an image for 
   expect(stored.data).toMatchObject({officialForm:true,business:"Cane products",licence:"TRADE-LEGACY",limited:false});
 });
 
-test("Cash Incentive keeps applications private and credits two approved charges in one checkout",async ({browser,page}) => {
+test("Cash Incentive keeps applications private and credits two approved charges in one checkout",async ({browser,page},testInfo) => {
+  const threshold = 80;
   await member(page,"0001");
+  await page.goto("/portal/new/cash-incentive");
+  await expect(page.getByRole("button",{name:"Submit request"})).toBeDisabled();
+  await api(page.request,"cash-settings",{percentage:threshold},403);
+  await db.query("update accounts set roles=array_append(roles,'admin') where staff_username='STAFF001' and not ('admin'=any(roles))");
   const operator = await browser.newPage({ baseURL:base });
   await staff(operator,"STAFF001");
+  await operator.getByRole("link",{name:"Cash Incentive settings"}).click();
+  await operator.getByLabel("Domestic-material threshold (%)").fill(String(threshold));
+  await operator.getByRole("button",{name:"Save threshold"}).click();
+  await expect(operator.getByText("Current threshold · More than 80%")).toBeVisible();
+  await api(operator.request,"cash-settings",{percentage:100},400);
+  await page.reload();
+  await expect(page.getByText(/৮০% এর ঊর্ধ্বে/)).toBeVisible();
   const profileImage = await operator.request.post(base+"/api/portal/member-signature",{headers:{origin:base},multipart:{
     serial:"0001",file:{name:"synthetic.png",mimeType:"image/png",buffer:png},
   }});
@@ -429,15 +537,20 @@ test("Cash Incentive keeps applications private and credits two approved charges
   const asset = await upload(page.request,id,"forwarding");
   for (const category of ["order","invoice","exp","packing","lading","shipping","prc"]) await upload(page.request,id,category);
   await upload(page.request,id,"invoice");
-  await api(page.request,"submit",{id});
+  await api(page.request,"submit",{id,declarationThreshold:threshold});
   const { rows:[submitted] } = await db.query("select signature,submitted_at,submitted_data from requests where id=$1",[id]);
   expect(submitted.submitted_at).toBeInstanceOf(Date);
   expect(submitted.submitted_data.invoice).toBe("INV1");
+  expect(submitted.submitted_data.cashExporterDeclaration).toContain("৮০% এর ঊর্ধ্বে");
+  const staleThreshold = 79;
+  await api(operator.request,"cash-settings",{percentage:staleThreshold});
   const request = "/portal/request/"+id;
   await operator.goto(request);
   await expect(operator.getByText("CONFIDENTIAL BUYER")).toBeVisible();
   const preview = await operator.request.get(base+`/api/files/${id}?type=preview`);
   expect(preview.status(),await preview.text().then(s=>s.slice(0,100))).toBe(200);
+  await testInfo.attach("Cash Incentive review copy",{body:await preview.body(),contentType:"application/pdf"});
+  await api(operator.request,"cash-settings",{percentage:threshold});
   await expect(operator.getByRole("link",{name:"invoice.pdf"})).toHaveCount(2);
   await api(operator.request,"decision",{id,action:"advance",fob:"263.49"});
   const reviewer = await browser.newPage({ baseURL:base });
@@ -466,7 +579,9 @@ test("Cash Incentive keeps applications private and credits two approved charges
   const submitAnother = async (invoice:string) => {
     const { id:other } = await api(page.request,"save",{kind:"cash-incentive",data:{ ...data,invoice }});
     for (const category of ["forwarding","order","invoice","exp","packing","lading","shipping","prc"]) await upload(page.request,other,category);
-    await api(page.request,"submit",{id:other});
+    const stale = await api(page.request,"submit",{id:other,declarationThreshold:staleThreshold},409);
+    expect(stale.error).toContain("review the current Cash Incentive declaration");
+    await api(page.request,"submit",{id:other,declarationThreshold:threshold});
     return other as string;
   };
   const second = await submitAnother("INV2");
@@ -479,9 +594,10 @@ test("Cash Incentive keeps applications private and credits two approved charges
   await expect(page.getByRole("cell",{name:"৳450"})).toBeVisible();
   await expect(page.getByRole("cell",{name:"৳720"})).toBeVisible();
   await expect(page.getByRole("cell",{name:"Submitted"})).toBeVisible();
-  const { rows:signatures } = await db.query("select id,signature from requests where id=any($1::uuid[])",[[id,second]]);
+  const { rows:signatures } = await db.query("select id,signature,submitted_data from requests where id=any($1::uuid[])",[[id,second]]);
   expect(signatures.find(row=>row.id===id)?.signature).toBe(submitted.signature);
   expect(signatures.find(row=>row.id===second)?.signature).not.toBe(submitted.signature);
+  expect(signatures.find(row=>row.id===second)?.submitted_data.cashExporterDeclaration).toContain("৮০% এর ঊর্ধ্বে");
   await verifyCashIncentiveCheckout(page,id,second,pending);
 
   await api(operator.request,"decision",{id:pending,action:"advance",fob:"263.49"});
@@ -566,6 +682,88 @@ async function verifyCashIncentiveCheckout(page:Page,first:string,second:string,
     }
   }
 }
+
+test("Certificate of Origin captures Form A references and preserves earlier request data",async ({page,browser},testInfo)=>{
+  await serviceMember(page);
+  const data = {
+    epb:"EPB-TEST-1",epbRegistration:"EPB-REG-2",exporter:"Synthetic Loom Exporter",exporterAddress:"Test Lane, Dhaka",
+    buyer:"Synthetic Importer",buyerAddress:"Test Avenue, Tokyo",country:"Japan",route:"Chattogram by sea",bill:"BOL-TEST-3",
+    billDate:"2026-11-20",vessel:"MV Sample",container:"CONT-TEST-4",item:"As per commercial invoice",goods:"50 cartons of jute bags",
+    purchaseOrder:"PO-TEST-5",style:"Woven tote",salesContract:"SC-TEST-6",salesContractDate:"2026-11-01",exp:"EXP-TEST-7",expDate:"2026-11-17",
+    bin:"BIN-TEST-8",shippingBill:"SB-TEST-9",shippingBillDate:"2026-11-19",origin:"P",hs:"420292",weight:"120 kg",netWeight:"110 kg",
+    quantity:"250 pieces",invoice:"INV-TEST-10",invoiceDate:"2026-11-18",
+  };
+  await page.goto("/portal/new/origin");
+  await expect(page.getByRole("heading",{name:"3. Means of transport and route"})).toBeVisible();
+  await expect(page.getByLabel("Place of declaration")).toHaveCount(0);
+  for (const [name,value] of Object.entries(data)) await page.locator(`[name="${name}"]`).fill(value);
+  await page.getByRole("button",{name:"Submit request"}).click();
+  await expect(page).toHaveURL(/\/portal\/request\/[a-f0-9-]+$/);
+  const id = page.url().split("/").at(-1)!;
+  const {rows:[submitted]} = await db.query("select data,state from requests where id=$1",[id]);
+  expect(submitted).toEqual({data,state:"operator"});
+
+  const {id:legacy} = await api(page.request,"save",{kind:"origin",data:{}});
+  const earlier = {declarationPlace:"Earlier declaration location",references:"Earlier reference numbers"};
+  await db.query("update requests set data=$2 where id=$1",[legacy,earlier]);
+  await api(page.request,"save",{id:legacy,kind:"origin",data:{...data}});
+  await page.goto(`/portal/request/${legacy}`);
+  await expect(page.getByText(earlier.declarationPlace,{exact:true})).toBeVisible();
+  await expect(page.getByText(earlier.references,{exact:true})).toBeVisible();
+  const office = await browser.newPage({baseURL:base});
+  await staff(office,"STAFF002");
+  await approveService(office,id,"Certificate of Origin",testInfo);
+  await office.close();
+});
+
+test("No Objection Certificate captures document numbers and dates separately",async ({page,browser},testInfo)=>{
+  await serviceMember(page);
+  const data = {
+    exporter:"Synthetic Craft Processor",exporterAddress:"Test Lane, Gazipur",bond:"BOND-TEST-1",bondDate:"2024-01-08",
+    beneficiary:"Synthetic Return Beneficiary",contract:"CONTRACT-TEST-2",contractDate:"2026-10-20",invoice:"INV-TEST-3",invoiceDate:"2026-11-02",
+    packing:"PACK-TEST-4",packingDate:"2026-11-03",hawb:"HAWB-TEST-5",mawb:"MAWB-TEST-6",mawbDate:"2026-11-09",weight:"124 kg",
+    boxes:"15",boxMarks:"01–15",currency:"EUR",invoiceValue:"2880.00",charges:"Processing and freight charged separately",
+  };
+  const line = {description:"Synthetic craft material",hs:"530310",quantity:"124",unit:"kg",unitValue:"23.23"};
+  await page.goto("/portal/new/noc");
+  await page.getByRole("button",{name:"Submit request"}).click();
+  await expect(page.getByLabel("Quantity",{exact:true})).toHaveAttribute("aria-invalid","true");
+  await expect(page.getByLabel("Signed request letter")).toHaveAccessibleDescription("Upload this required document.");
+  await expect(page.getByRole("checkbox",{name:/materials are returnable/})).toHaveAccessibleDescription("Confirm this declaration.");
+  for (const [name,value] of Object.entries(data)) await page.locator(`[name="${name}"]`).fill(value);
+  for (const [name,value] of Object.entries(line)) await page.locator(`[name="lines-${name}"]`).fill(value);
+  await page.getByRole("checkbox",{name:/materials are returnable/}).check();
+  for (const category of ["request","invoice","packing","airway"]) {
+    await page.locator(`[name="file-${category}"]`).setInputFiles({name:`${category}.pdf`,mimeType:"application/pdf",buffer:fakePdf});
+  }
+  await page.getByRole("button",{name:"Submit request"}).click();
+  await expect(page).toHaveURL(/\/portal\/request\/[a-f0-9-]+$/);
+  const id = page.url().split("/").at(-1)!;
+  const {rows:[submitted]} = await db.query("select data,state from requests where id=$1",[id]);
+  expect(submitted).toEqual({data:{...data,lines:[line],declaration:true,rounding:"2880.52"},state:"operator"});
+  const office = await browser.newPage({baseURL:base});
+  await staff(office,"STAFF002");
+  await approveService(office,id,"No Objection Certificate",testInfo);
+  await office.close();
+});
+
+test("letter request updates conditional field errors as the purpose changes",async ({page})=>{
+  await serviceMember(page);
+  await page.goto("/portal/new/letter");
+  const purpose = page.getByLabel("Purpose");
+  const event = page.getByLabel("Event and destination");
+  const activity = page.getByLabel("Business and export activity");
+  await purpose.selectOption("Event");
+  await page.getByRole("button",{name:"Submit request"}).click();
+  await expect(event).toHaveAttribute("aria-invalid","true");
+  await expect(page.getByLabel("Reason in your own words")).toHaveAttribute("aria-invalid","true");
+  await purpose.selectOption("Financing");
+  await expect(event).not.toHaveAttribute("aria-invalid","true");
+  await expect(activity).toHaveAttribute("aria-invalid","true");
+  await activity.fill("Synthetic handicraft exports");
+  await expect(activity).not.toHaveAttribute("aria-invalid","true");
+  await expect(page.getByLabel("Intended use and circular reference")).toHaveAttribute("aria-invalid","true");
+});
 
 test("a public visitor can submit a membership application without an account", async ({page,browser}) => {
   await page.setViewportSize({width:390,height:844});

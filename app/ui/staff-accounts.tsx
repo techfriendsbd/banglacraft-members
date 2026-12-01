@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { staffingRoles, type Account } from "../../lib/db";
 import { listStaff, staffRecord } from "../../lib/staff";
 import { ActionForm } from "./forms";
+import { CheckField, FieldGroup, FormField } from "./form-validation";
 
 const roleNames: Record<string,string> = { vendor:"Vendor",admin:"Admin",operator:"Operator",reviewer:"Reviewer",approver:"Approver" };
 
@@ -36,19 +37,18 @@ export async function StaffAccounts({ account,target }: {account:Account;target?
     <section className="panel">
       <ActionForm operation="staff-accounts" base={person ? {id:person.id} : undefined} label={creating ? "Create staff account" : "Save staff account"}>
         <div className="fields">
-          <label className="field"><span>Full name</span><input name="name" defaultValue={person?.name} maxLength={180} required/></label>
-          <label className="field"><span>Work email address</span><input type="email" name="email" defaultValue={person?.email} maxLength={180} required/></label>
-          <label className="field"><span>Username <small>Optional</small></span><input name="username" defaultValue={person?.staff_username || ""} minLength={8} maxLength={64}/></label>
-          <label className="field"><span>Phone <small>Optional</small></span><input name="phone" type="tel" maxLength={25} defaultValue={person?.phone || ""}/></label>
-          <label className="field"><span>Temporary password {!creating && <small>Leave blank to retain the existing password</small>}</span>
-            <input type="password" name="password" minLength={8} maxLength={128} autoComplete="new-password" required={creating}/>
-          </label>
+          <FormField label="Full name" name="name" defaultValue={person?.name} maxLength={180} required/>
+          <FormField label="Work email address" type="email" name="email" defaultValue={person?.email} maxLength={180} required/>
+          <FormField label={<>Username <small>Optional</small></>} name="username" defaultValue={person?.staff_username || ""} minLength={8} maxLength={64}/>
+          <FormField label={<>Phone <small>Optional</small></>} name="phone" type="tel" maxLength={25} defaultValue={person?.phone || ""}/>
+          <FormField label={<>Temporary password {!creating && <small>Leave blank to retain the existing password</small>}</>}
+            type="password" name="password" minLength={8} maxLength={128} autoComplete="new-password" required={creating}/>
         </div>
-        <fieldset className="goods-group"><legend>Staff roles</legend>
+        <FieldGroup name="roles" className="goods-group" legend="Staff roles">
           {staffingRoles.map(role=><label className="check-field" key={role}><input type="checkbox" name="roles" value={role}
             defaultChecked={person?.roles.includes(role) ?? false}/>{roleNames[role]}</label>)}
-        </fieldset>
-        <label className="check-field"><input type="checkbox" name="enabled" defaultChecked={person?.enabled ?? true}/>Enable sign-in</label>
+        </FieldGroup>
+        <CheckField name="enabled" defaultChecked={person?.enabled ?? true}>Enable sign-in</CheckField>
       </ActionForm>
     </section>
   </>;

@@ -1,20 +1,23 @@
 import type { PoolClient } from "pg";
 import { hashPassword, mail, mailConfigured, temporaryPassword, validEmail } from "./auth";
 import {
-  defaultTariff, documents, fiscalYear, forms, goodsFields, legacyMembershipFields, maximumFeeBands,
+  cashExporterDeclaration, defaultTariff, documents, fiscalYear, forms, goodsFields, legacyMembershipFields, legacyOriginFields,
   membershipExports, membershipProducts, titles, type Field,
 } from "./catalog";
-import { hasMembershipAttachment, membershipRowHasData, missingMembershipItems, type MembershipAttachment } from "./membership-validation";
+import { hasMembershipAttachment, membershipRowHasData, type MembershipAttachment } from "./membership-validation";
+import { cashDeclarationThreshold } from "./cash-settings";
+import { decimalPattern, documentError, documentLimit, documentMime, validDate } from "./field-validation";
+import { feeBandValidation } from "./action-validation";
+import { requestFieldIssues } from "./request-validation";
 import {
-  type Account, type PortalRequest, appOrigin, check, hasRole, idString, isoDate, mayRead,
+  type Account, type PortalRequest, appOrigin, check, checkField, checkFields, hasRole, idString, isoDate, mayRead,
   query, reference, requestOpen, restricted, transaction,
 } from "./db";
 
 type Data = PortalRequest["data"];
-export const uploadLimit = 35 * 1024 * 1024;
+export const uploadLimit = documentLimit;
 const activeStages = ["operator", "reviewer", "approver"];
 const services = ["cash-incentive", "letter", "origin", "noc"];
-const positive = /^[0-9]{1,9}(\.[0-9]{1,2})?$/;
 const get = (data: Data, key: string) => String(data[key] ?? "");
 export const stageFor = (account: Account, row: PortalRequest) => {
   if (!activeStages.includes(row.state)) return false;
@@ -48,36 +51,22 @@ export async function emailUpdate(row: PortalRequest, subject: string, path = `/
   const destination = path === "/portal/cart" ? "your Cash Incentive cart" : "the request";
   if (account) await mail(account.email, subject, `${subject} for ${reference(row.id)}. Sign in to view ${destination}: ${appOrigin()}${path}`).catch(console.error);
 }
-function sanitize(fields: Field[], candidate: Record<string, unknown>, final: boolean) {
+function sanitize(fields: Field[], candidate: Record<string, unknown>) {
   const data: Data = {};
-  for (const { key, label, type, optional, options } of fields) {
+  for (const { key, type } of fields) {
     if (type === "checkbox") {
       data[key] = candidate[key] === true;
-      check(!final || optional || data[key], label);
       continue;
     }
     const value = typeof candidate[key] === "string" ? candidate[key].trim() : "";
-    check(value.length <= (type === "textarea" ? 4000 : 300), `${label} is too long.`);
-    if (!value) {
-      check(!final || optional, `${label} is required.`);
-      continue;
-    }
-    const date = /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(value + "T00:00:00Z") : null;
-    const valid = options ? options.includes(value) : type === "decimal" ? positive.test(value) :
-      type === "capital" ? /^[0-9]{1,15}(\.[0-9]{1,2})?$/.test(value) :
-      type === "integer" ? /^[0-9]{1,8}$/.test(value) : type === "tel" ? /^\+?[0-9][0-9 ()-]{5,24}$/.test(value) :
-      type === "year" ? /^[1-9][0-9]{3}$/.test(value) :
-      type === "date" ? date && Number.isFinite(date.valueOf()) && date.toISOString().startsWith(value) :
-      type === "email" ? validEmail(value) : true;
-    check(valid, `Enter a valid value for ${label.toLowerCase()}.`);
-    data[key] = value;
+    if (value) data[key] = value;
   }
   return data;
 }
-const legacyMembershipRequired = new Set(["company","category","address","tin","representative","title","email","phone"]);
 
-function membershipHistory(data: Data) {
-  return Object.fromEntries(legacyMembershipFields.filter(field => Object.hasOwn(data,field.key)).map(field => [field.key,data[field.key]]));
+function requestHistory(kind:string, data:Data) {
+  const fields = kind === "membership" ? legacyMembershipFields : kind === "origin" ? legacyOriginFields : [];
+  return Object.fromEntries(fields.filter(field => Object.hasOwn(data,field.key)).map(field => [field.key,data[field.key]]));
 }
 
 function clean(kind: string, value: unknown, final: boolean, {previous,attachments}: {
@@ -86,13 +75,12 @@ function clean(kind: string, value: unknown, final: boolean, {previous,attachmen
   check(value && typeof value === "object" && !Array.isArray(value), "Enter request details.");
   const candidate = value as Record<string, unknown>;
   const fields = forms[kind].flatMap(section => section.fields);
-  const legacyStaffEdit = kind === "membership" && final && previous && previous.officialForm !== true;
+  const legacyStaffEdit = kind === "membership" && final && !!previous && previous.officialForm !== true;
   const completeMembership = kind === "membership" && final && !legacyStaffEdit;
-  if (completeMembership) {
-    const missing = missingMembershipItems(candidate,attachments && (category=>hasMembershipAttachment(attachments,category)));
-    check(!missing.length, `Complete all required items. ${missing.map(item=>item.label).join(" · ")}`);
-  }
-  const data = sanitize(legacyStaffEdit ? fields.map(field => ({...field,optional:!legacyMembershipRequired.has(field.key)})) : fields, candidate, final);
+  checkFields(requestFieldIssues(kind,candidate,final,{
+    legacyMembership:legacyStaffEdit, hasAttachment:attachments && (category=>hasMembershipAttachment(attachments,category)),
+  }));
+  const data = sanitize(fields,candidate);
   if (kind === "membership") {
     for (const table of [membershipProducts,membershipExports]) {
       const rows = candidate[table.key] ?? [];
@@ -101,7 +89,7 @@ function clean(kind: string, value: unknown, final: boolean, {previous,attachmen
         check(row && typeof row === "object" && !Array.isArray(row), `Enter a valid ${table.rowLabel.toLowerCase()}.`);
         const values = row as Record<string,unknown>;
         if (!membershipRowHasData(table.fields,values)) return [];
-        return [sanitize(table.fields,values,completeMembership) as Record<string,string>];
+        return [sanitize(table.fields,values) as Record<string,string>];
       });
       if (entries.length) data[table.key] = entries;
     }
@@ -111,22 +99,16 @@ function clean(kind: string, value: unknown, final: boolean, {previous,attachmen
       delete data.productionUnit;
       delete data.secondProductionUnit;
     }
-    if (previous) Object.assign(data,membershipHistory(previous));
   }
+  if (previous) Object.assign(data,requestHistory(kind,previous));
   if (kind === "noc") {
     const goods = Array.isArray(candidate.lines) ? candidate.lines : [];
     check(goods.length <= 25 && (!final || goods.length > 0), "Add between 1 and 25 goods lines.");
-    data.lines = goods.map((line) => sanitize(goodsFields, line && typeof line === "object" ? line : {}, final) as Record<string,string>);
+    data.lines = goods.map((line) => sanitize(goodsFields, line && typeof line === "object" ? line : {}) as Record<string,string>);
     if (final) {
-      check(/^[A-Z]{3}$/.test(get(data,"currency")), "Enter a three-letter currency code.");
       const goodsTotal = data.lines.reduce((sum, line) => sum + Number(line.quantity) * Number(line.unitValue), 0);
-      check(goodsTotal > 0 && Number(data.invoiceValue) > 0, "Invoice and goods values must be positive.");
       if (Math.abs(goodsTotal - Number(data.invoiceValue)) > 0.005) data.rounding = goodsTotal.toFixed(2);
     }
-  }
-  if (final && kind === "letter") {
-    if (data.purpose === "Event") check(data.representative && data.title && data.event, "Enter the representative, designation, and event details.");
-    if (data.purpose === "Financing") check(data.business && data.finance, "Enter the business activity and intended use.");
   }
   return data;
 }
@@ -148,7 +130,7 @@ export async function save(account: Account, body: Record<string, unknown>) {
     if (id) {
       const row = await lookup(client,id);
       check(row.kind === kind && mayRead(account,row) && ["draft","corrections"].includes(row.state), "This request cannot be edited.", 403);
-      const updated = kind === "membership" ? { ...membershipHistory(row.data),...data } : data;
+      const updated = { ...requestHistory(kind,row.data),...data };
       await client.query("update requests set data=$2,updated_at=now() where id=$1", [row.id,updated]);
       await audit(client,row,account,account.kind,"Draft updated");
       return { id: row.id };
@@ -161,14 +143,11 @@ export async function save(account: Account, body: Record<string, unknown>) {
   });
 }
 export async function upload(account: Account, requestId: unknown, category: string, file: File) {
-  check(file.size > 0 && file.size <= uploadLimit, "Upload a file smaller than 35 MB.");
+  const field = `file-${category}`;
+  const mime = documentMime(new Uint8Array(await file.slice(0,8).arrayBuffer()));
+  const invalid = documentError(file.size,mime,category);
+  checkField(!invalid,field,invalid || "Choose a valid document.");
   const buffer = Buffer.from(await file.arrayBuffer());
-  const mime = buffer.subarray(0,5).toString() === "%PDF-" ? "application/pdf" :
-    buffer.subarray(0,3).equals(Buffer.from([255,216,255])) ? "image/jpeg" :
-    buffer.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])) ? "image/png" : "";
-  check(mime,"Upload a PDF, JPEG, or PNG.");
-  if (category === "signature") check(mime !== "application/pdf" && file.size < 5*1024*1024,"Upload a JPEG or PNG signature under 5 MB.");
-  if (category === "photo") check(mime !== "application/pdf","Upload the photograph as a JPEG or PNG.");
   return transaction(async client => {
     const row = await lookup(client,requestId);
     const staffProfile = row.kind === "profile" && category === "signature" && stageFor(account,row);
@@ -176,7 +155,7 @@ export async function upload(account: Account, requestId: unknown, category: str
       "This request cannot accept uploads.", 403);
     check(documents[row.kind]?.some(item => item.key === category), "Unknown document category.");
     const { rows: [usage] } = await client.query("select count(*)::int as count,coalesce(sum(octet_length(content)),0)::int as bytes from assets where request_id=$1", [row.id]);
-    check(usage.count < 40 && usage.bytes + file.size <= 300*1024*1024, "This request has reached its upload limit.");
+    checkField(usage.count < 40 && usage.bytes + file.size <= 300*1024*1024,field,"This request has reached its upload limit.");
     const name = file.name.replace(/[\u0000-\u001f\\/]/g,"_").slice(0,180);
     const { rows: [asset] } = await client.query("insert into assets(request_id,company_id,category,name,mime,content) values($1,$2,$3,$4,$5,$6) returning id,name,category,mime",
       [row.id,row.company_id,category,name,mime,buffer]);
@@ -195,10 +174,7 @@ export async function submit(account: Account, body: Record<string, unknown>) {
     check(account.kind !== "staff" && requestOpen(row.kind) && mayRead(account,row) && ["draft","corrections"].includes(row.state), "This request cannot be submitted.", 403);
     const attachments = documents[row.kind]?.length ? await requestAttachments(client,row.id) : [];
     const data = clean(row.kind,row.data,true,{attachments});
-    if (row.kind === "membership") Object.assign(data,membershipHistory(row.data));
-    else for (const item of documents[row.kind] || []) {
-      check(item.optional || attachments.some(asset=>asset.category===item.key),`Upload ${item.label.toLowerCase()}.`);
-    }
+    Object.assign(data,requestHistory(row.kind,row.data));
     let signature = row.signature;
     if (account.kind === "member") {
       const { rows: [member] } = await client.query("select m.*,c.signature,a.email from memberships m join companies c on c.id=m.company_id join accounts a on a.id=$2 where m.company_id=$1 for update of m", [row.company_id,account.id]);
@@ -209,6 +185,10 @@ export async function submit(account: Account, body: Record<string, unknown>) {
       if (row.kind === "cash-incentive") {
         signature ??= member.signature;
         check(signature, "Upload your authorized signature through Update Profile before submitting.", 409);
+        const threshold = await cashDeclarationThreshold(client);
+        check(threshold !== null,"The Secretariat must set the Cash Incentive declaration before submission.",409);
+        check(body.declarationThreshold === threshold,"Reload the form to review the current Cash Incentive declaration before submitting.",409);
+        data.cashExporterDeclaration = cashExporterDeclaration(threshold);
       }
       if (row.kind === "renewal") {
         check(member.status === "active" && (member.paid_through === null || member.paid_through < fiscalYear()), "Your membership is already paid for this year or needs staff attention.", 409);
@@ -219,7 +199,7 @@ export async function submit(account: Account, body: Record<string, unknown>) {
     if (row.kind === "enquiry") check(process.env.ENQUIRY_TO || process.env.PORTAL_TEST === "1", "The office inbox is currently unavailable.", 503);
     if (row.kind === "membership") {
       const email = get(data,"email").toLowerCase();
-      check(account.kind === "guest" || (account.kind === "applicant" && account.email_verified && email === account.email), "Use your verified account email in the application.");
+      checkField(account.kind === "guest" || (account.kind === "applicant" && account.email_verified && email === account.email),"email","Use your verified account email in the application.");
       await client.query("select id from accounts where id=$1 for update", [account.id]);
       const { rows } = await client.query("select id from requests where account_id=$1 and kind='membership' and id<>$2 and state not in ('draft','declined')", [account.id,row.id]);
       check(!rows.length,"An application is already in progress.",409);
@@ -260,7 +240,7 @@ export async function updateRequest(account: Account, body: Record<string, unkno
     check(authorized,"You cannot take action on this request at its current stage.",403);
     const role = row.state === "operator" && !hasRole(account,"operator") ? account.roles.find(value => ["admin","vendor"].includes(value))! : row.state;
     if (action === "correct" || action === "decline") {
-      check(note,"Enter a reason for your decision.");
+      checkField(note,"note","Enter a reason for your decision.");
       check(action !== "decline" || row.state === "approver","Only an Approver can decline a request.",403);
       const state = action === "correct" ? "corrections" : "declined";
       if (state === "declined" && row.kind === "membership") {
@@ -297,17 +277,20 @@ export async function updateRequest(account: Account, body: Record<string, unkno
     let amount = row.amount;
     if (row.kind === "cash-incentive" && row.state === "operator") {
       const fob = String(body.fob || "");
-      check(positive.test(fob) && Number(fob) > 0,"Enter verified net FOB in USD.");
+      checkField(decimalPattern.test(fob) && Number(fob) > 0,"fob","Enter verified net FOB in USD.");
       const fee = await currentFee(client);
       const band = fee.bands.find(([ceiling]) => Number(fob) <= ceiling);
-      check(band,"The value exceeds the verified fee schedule. Contact the Secretary.");
+      checkField(band,"fob","The value exceeds the verified fee schedule. Contact the Secretary.");
       amount = band[1];
       summary = { fob, feeVersion: fee.id, ceiling: band[0] };
     }
     if (row.kind === "letter" && row.state !== "approver") {
       const ref = String(body.reference || row.summary.reference || "").trim().slice(0,120);
       const prose = String(body.prose || row.summary.prose || "").trim().slice(0,6000);
-      check(ref && prose,"Enter the reference number and final English letter text.");
+      checkFields([
+        ...(ref ? [] : [{name:"reference",message:"Enter the reference number."}]),
+        ...(prose ? [] : [{name:"prose",message:"Enter the final English letter text."}]),
+      ]);
       summary = { reference:ref,prose };
     }
     if (row.kind === "origin" && row.state === "approver") {
@@ -341,7 +324,7 @@ export async function updateRequest(account: Account, body: Record<string, unkno
       check(mailConfigured(),"Configure credential delivery before approving a new member.",503);
       const {rows:[applicant]} = await client.query<{kind:Account["kind"]}>("select kind from accounts where id=$1 for update",[row.account_id]);
       if (applicant.kind === "guest") {
-        check(body.confirmEmail === true || body.confirmEmail === "on","Confirm the registered email with the applicant before approving.");
+        checkField(body.confirmEmail === true || body.confirmEmail === "on","confirmEmail","Confirm the registered email with the applicant before approving.");
         const email = get(row.data,"email").toLowerCase();
         check(validEmail(email),"Enter a valid email address for the applicant.");
         await client.query("update accounts set name=$2,email=$3,email_verified=true where id=$1",[row.account_id,get(row.data,"representative"),email]);
@@ -380,23 +363,10 @@ export async function editFee(account: Account, body: Record<string, unknown>) {
       await client.query("insert into audit(actor,role,action,detail) values($1,'approver','Fee version published',$2)",[account.id,JSON.stringify({ version:id })]);
     });
   } else {
-    const effective = String(body.effective || "");
-    check(/^\d{4}-\d{2}-\d{2}$/.test(effective) && effective>=isoDate(),"Choose a current or future effective date.");
-    const rows = Array.isArray(body.bands) ? body.bands : typeof body.bands==="string" ?
-      body.bands.split(/\r?\n/).map(line=>line.trim() ? line.split(",") : ["",""]) : [];
-    const bands: number[][] = [];
-    rows.forEach((row,index) => {
-      check(Array.isArray(row) && row.length===2 && row.every(value=>typeof value==="string"),`Enter a ceiling and charge in row ${index+1}.`);
-      const [ceiling,charge] = row.map(value=>value.trim());
-      if (!ceiling && !charge) return;
-      check(ceiling && charge,`Complete both values in row ${index+1}, or leave the whole row blank.`);
-      check(/^[0-9]{1,9}$/.test(ceiling) && Number(ceiling)>(bands.at(-1)?.[0] ?? 0),
-        `Enter a whole-number USD ceiling greater than the previous band in row ${index+1}.`);
-      check(/^[0-9]{1,9}$/.test(charge) && Number(charge)>=10 && Number(charge)<=500000,
-        `Enter a whole-number BDT charge from 10 to 500,000 in row ${index+1}.`);
-      bands.push([Number(ceiling),Number(charge)]);
-    });
-    check(bands.length>=1 && bands.length<=maximumFeeBands,`Enter between 1 and ${maximumFeeBands} fee bands.`);
+    const effective = String(body.effective || "").trim();
+    const {bands,issues} = feeBandValidation(body.bands);
+    if (!validDate(effective) || effective<isoDate()) issues.unshift({name:"effective",message:"Choose a current or future effective date."});
+    checkFields(issues);
     await transaction(async client => {
       const { rows: [fee] } = await client.query("insert into fee_versions(effective,bands,state,actor) values($1,$2,'draft',$3) returning id",
         [effective,JSON.stringify(bands),account.id]);

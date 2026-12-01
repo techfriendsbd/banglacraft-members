@@ -4,7 +4,7 @@ import type { PoolClient } from "pg";
 import QRCode from "qrcode";
 import { chromium } from "playwright-core";
 import { mail } from "./auth";
-import { forms, titles } from "./catalog";
+import { titles } from "./catalog";
 import { type PortalRequest, appOrigin, check, isoDate, query, reference, transaction } from "./db";
 import { audit, createMember, emailUpdate } from "./workflow";
 
@@ -39,7 +39,8 @@ table{border-collapse:collapse;width:100%;table-layout:fixed}td,th{padding:5px 7
 .sign{display:flex;justify-content:space-between;margin-top:16px;align-items:end;gap:12px}.sign img,.exporter img{display:block;max-width:110px;height:43px;object-fit:contain}
 .exporter{text-align:right;margin:4px 0 7px;break-inside:avoid}.exporter img{margin-left:auto}.prose{white-space:pre-wrap;overflow-wrap:anywhere}.cash{font-size:9pt}
 .cash h1{font:700 14pt 'Noto Sans Bengali',sans-serif}.cash td,.cash th{padding:3px 6px}.cash p{margin:4px 0}.cash .exporter img{height:30px}
-.cash .declaration{break-inside:avoid}.cash .sign{break-inside:avoid}
+.cash .declaration,.cash .sign,.cash .template-notice{break-inside:avoid}
+.cash .template-notice{border:1px solid #bac7bd;padding:5px 7px;margin-top:10px;text-align:center}
 .member{height:177mm;border:6px double #587352;padding:9mm 15mm;text-align:center;background:#fcfbf4;position:relative}
 .member header{text-align:left}.member h1{font-size:28pt;margin-top:14mm}.member h2{font:700 23pt Georgia;margin:8px 0}
 .member .qr{position:absolute;width:65px;height:65px;right:8mm;top:5mm}.member header{padding-right:27mm}
@@ -50,7 +51,9 @@ table{border-collapse:collapse;width:100%;table-layout:fixed}td,th{padding:5px 7
 .origin .origin-row{display:grid;grid-auto-columns:1fr;grid-auto-flow:column;border-top:1px solid #bdcbbf;border-left:1px solid #bdcbbf}
 .origin .origin-row:last-of-type{border-bottom:1px solid #bdcbbf}
 .origin .origin-cell{min-height:68px;border-right:1px solid #bdcbbf;padding:9px 11px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:10pt}
-.origin .origin-cell b{display:block;margin-bottom:5px;color:#214438}.origin footer{margin-top:10px;font-size:8pt}`;
+.origin .origin-cell b{display:block;margin-bottom:5px;color:#214438}.origin footer{margin-top:10px;font-size:8pt}
+.noc{font-size:10pt}.noc h2{font-size:11pt;margin:14px 0 6px}.noc th,.noc td{padding:4px 7px}
+.noc .goods th{width:auto}.noc tr,.noc .sign{break-inside:avoid}.noc .document-date{white-space:nowrap}`;
 const office = "Fare Diya Complex (3rd Floor), 11/8/E, Free School Street, Panthapath, Dhaka-1205";
 async function markup(row: PortalRequest, company: { name:string; serial:string; profile:Record<string,string>; category:string }, certId:string, issue:string, preview = false, client?: PoolClient) {
   const item = row.data;
@@ -58,7 +61,7 @@ async function markup(row: PortalRequest, company: { name:string; serial:string;
   const pair = (key: string, value: unknown) => `<tr><th>${escape(key)}</th><td>${escape(value)}</td></tr>`;
   const table = (rows: string[]) => "<table>"+rows.join("")+"</table>";
   const { secretary,president,seal } = await signers(row.kind,preview);
-  const signing = `<div class="sign">${secretary || testing() ? `<span>${img(secretary,"Secretary’s signature")}Secretary</span>` : ""}${img(seal,"Banglacraft seal")}${president || testing() ? `<span>${img(president,"President’s signature")}President</span>` : ""}</div>`;
+  const signing = `<div class="sign">${secretary || testing() ? `<span>${img(secretary,"Secretary’s signature")}Secretary</span>` : ""}${img(seal,"Banglacraft seal")}${president || (testing() && row.kind!=="noc") ? `<span>${img(president,"President’s signature")}President</span>` : ""}</div>`;
   const logo = dataUrl("image/png",await readFile("public/brand/logo.png"));
   const header = `<header><div><strong>BANGLACRAFT</strong><small>Bangladesh Handicrafts Manufacturers and Exporters Association<br>${office}</small></div>${img(logo,"Banglacraft")}</header>`;
   const date = `<div class="meta"><span>${escape(row.summary.reference || reference(row.id))}</span><span>${issue}</span></div>`;
@@ -78,6 +81,7 @@ async function markup(row: PortalRequest, company: { name:string; serial:string;
     const signature = dataUrl(asset.mime,asset.content);
     const signatureDate = isoDate(row.submitted_at || row.created_at);
     const sig = `<div class="exporter">${img(signature,"Exporter’s authorized signature")}রপ্তানিকারকের স্বাক্ষর ও তারিখ · ${signatureDate}</div>`;
+    const declaration = row.submitted_data?.cashExporterDeclaration || "রপ্তানিকারকের ঘোষণা। উপরে প্রদত্ত তথ্য এবং স্থানীয় উপকরণ ও সরবরাহকারীর বিবরণ সঠিক।";
     body = `<main class="cash">${header}${watermark}${date}<h1>নগদ সহায়তার সনদপত্র</h1>${table([
       pair("১। রপ্তানিকারক প্রতিষ্ঠানের নাম ও ঠিকানা",pick("exporter","exporterAddress")),
       pair("২। রপ্তানি চুক্তি বা ঋণপত্র",pick("contract","contractDate","contractValue")),
@@ -91,30 +95,51 @@ async function markup(row: PortalRequest, company: { name:string; serial:string;
       pair("১০। প্রত্যাবাসিত রপ্তানিমূল্য",pick("proceeds","proceedsDate")),
       pair("১১। প্রত্যাবাসিত রপ্তানিমূল্যের সনদ",pick("prc","prcDate")),
       pair("১২। নিট এফওবি মূল্য (USD)",row.summary.fob || pick("fob")),
-    ])}<div class="declaration">${sig}<p>রপ্তানিকারকের ঘোষণা। উপরে প্রদত্ত তথ্য এবং স্থানীয় উপকরণ ও সরবরাহকারীর বিবরণ সঠিক।</p>${sig}
-    <p>বাংলাক্রাফটের প্রত্যয়ন। দাখিলকৃত তথ্য ও সহায়ক দলিল পর্যালোচনা করে এই সনদ প্রদান করা হলো।</p></div>${preview ? "" : signing}</main>`;
+    ])}<div class="declaration">${sig}<p>${escape(declaration)}</p>${sig}
+    <p>রপ্তানীকারকের উপরোক্ত ঘোষণাদির যথার্থতা যাচাইয়ান্তে সঠিক পাওয়া গিয়াছে, ঘোষণা মোতাবেক সঠিক মূল্যে সংগৃহীত উৎপাদন উপকরণাদি সঠিক পরিমাণ ব্যবহারের মাধ্যমে উৎপাদিত হাতে তৈরী পণ্য রপ্তানী করা হইয়াছে। ঘোষিত রপ্তানীমূল্য যুক্তিযুক্ত ও বিদ্যমান আন্তর্জাতিক বাজার মূল্যের সঙ্গে সংগতিপূর্ণ পাওয়া গিয়াছে এবং বিদেশী ক্রেতার যথার্থতা/বিশ্বাসযোগ্যতা সম্পর্কেও নিশ্চিত হওয়া গিয়াছে। প্রত্যাবাসিত মূল্যের অনুকূলে উপরোক্ত রপ্তানীকারককে নগদ সহায়তা প্রদানের জন্য সুপারিশ করা হইল।</p></div>${preview ? "" : signing}
+    <p class="template-notice">কোন প্রকার ঘষামাজা, কাটাছেঁড়া, বা সংশোধন করা হইলে এই প্রত্যয়নপত্র বাতিল বলিয়া গণ্য হইবে।</p></main>`;
   } else if (row.kind === "origin") {
     const cell = (label:string, value:string) => `<div class="origin-cell"><b>${escape(label)}</b>${escape(value)}</div>`;
     const grid = (...cells:string[]) => `<div class="origin-row">${cells.join("")}</div>`;
+    const line = (label:string,...keys:string[]) => {
+      const value = pick(...keys);
+      return value ? `${label} ${value}` : "";
+    };
     body = `<main class="origin">${header}${watermark}<div class="origin-top"><div><h1>Certificate of Origin</h1>
       Generalized System of Preferences<br>Combined declaration and certificate</div><span class="form-type">FORM A</span></div>
       <div class="origin-ref"><span>EPB reference · <b>${escape(item.epb)}</b></span><span>Issued in Bangladesh · ${issue}</span></div>
-      ${grid(cell("1. Goods consigned from",pick("exporter","exporterAddress","epbRegistration")),
+      ${grid(cell("1. Goods consigned from",[pick("exporter","exporterAddress"),line("EPB registration", "epbRegistration")].join("\n")),
               cell("2. Goods consigned to",pick("buyer","buyerAddress","country")))}
-      ${grid(cell("3. Means of transport and route",pick("route","bill","vessel","container")))}
+      ${grid(cell("3. Means of transport and route",[pick("route"),line("Bill of lading", "bill","billDate"),line("Vessel","vessel"),line("Container","container")].filter(Boolean).join("\n")))}
       ${grid(cell("4. Item or commercial invoice reference",pick("item","invoice")),
-              cell("5. Packages and description of goods",pick("goods","references")))}
-      ${grid(cell("6. Origin criterion and HS code",pick("origin","hs")),cell("7. Weight or quantity",pick("weight")),
+              cell("5. Packages and description of goods",[pick("goods"),line("PO","purchaseOrder"),line("Style","style"),line("S/C","salesContract","salesContractDate"),line("EXP","exp","expDate"),line("BIN","bin"),line("Shipping bill","shippingBill","shippingBillDate"),pick("references")].filter(Boolean).join("\n")))}
+      ${grid(cell("6. Origin criterion and HS code",pick("origin","hs")),cell("7. Gross weight or other quantity",[pick("weight"),line("Net weight","netWeight"),line("Quantity","quantity")].filter(Boolean).join("\n")),
               cell("8. Invoice number and date",pick("invoice","invoiceDate")))}
-      <div class="origin-row">${cell("9. Certification",`Banglacraft certifies, on the basis of the checks carried out, that the exporter’s declaration is correct. ${company.name} is an active member of Banglacraft. Membership ID ${company.serial}. ${pick("declarationPlace")}.`)}
+      <div class="origin-row">${cell("9. Certification",`Banglacraft certifies, on the basis of the checks carried out, that the exporter’s declaration is correct. ${company.name}${company.profile.address || item.exporterAddress ? ` (${company.profile.address || item.exporterAddress})` : ""} is an active member of Banglacraft. Membership ID ${company.serial}.`)}
         <div class="origin-cell"><b>Authorized signature and seal</b>${signing}</div></div><footer>${office}</footer></main>`;
   } else if (row.kind === "letter") {
     body = `${header}${watermark}${date}<h1>Letter of Certification</h1><p>${escape(item.recipient || "To whom it may concern")}</p>
       <p><b>${escape(company.name)}</b> · Membership ID ${escape(company.serial)}</p><p class="prose">${escape(row.summary.prose)}</p>${signing}`;
   } else {
-    body = `${header}${watermark}${date}<h1>No Objection Certificate</h1><p>Banglacraft has no objection to the free-of-cost import of the listed materials under bond for processing and return to the stated beneficiary, subject to applicable requirements. No payment is due for the materials and no letter of credit is involved.</p>
-      ${table(forms.noc.flatMap(section => section.fields).filter(field => field.type !== "checkbox").map(field => pair(field.label,item[field.key])))}<h2>Goods</h2>
-      ${table((Array.isArray(item.lines) ? item.lines : []).map(line => pair(line.description,[line.hs,line.quantity,line.unit,line.unitValue].join(" · "))))}${signing}`;
+    const applicant = pick("exporter","exporterAddress");
+    const dated = (key:string,dateKey:string) => `${escape(item[key])}${item[dateKey] ? ` · <span class="document-date">${escape(item[dateKey])}</span>` : ""}`;
+    const shipments = table([
+      pair("Commercial invoice",pick("invoice","invoiceDate")),pair("Packing list",pick("packing","packingDate")),
+      ...(item.hawb ? [pair("House air waybill",item.hawb)] : []),pair("Master air waybill",pick("mawb","mawbDate")),
+      pair("Net weight",item.weight),pair("Boxes",pick("boxes","boxMarks")),
+    ]);
+    const goods = Array.isArray(item.lines) ? item.lines : [];
+    body = `<main class="noc">${header}${watermark}${date}<h1>No Objection Certificate</h1>
+      <p>This is to certify that <b>${escape(applicant)}</b> holds bond licence ${dated("bond","bondDate")}.</p>
+      <p>${escape(item.beneficiary)} supplied raw materials on a free-of-cost, returnable basis under processing contract ${dated("contract","contractDate")}.</p>
+      ${shipments}<h2>Description of goods</h2>
+      <table class="goods"><thead><tr><th>Description</th><th>HS code</th><th>Quantity</th><th>Import value per unit (${escape(item.currency)})</th></tr></thead>
+        <tbody>${goods.map(line=>`<tr><td>${escape(line.description)}</td><td>${escape(line.hs)}</td><td>${escape(line.quantity)} ${escape(line.unit)}</td><td>${escape(line.unitValue)}</td></tr>`).join("")}</tbody>
+        <tfoot><tr><th colspan="3">Declared invoice total (${escape(item.currency)})</th><td>${escape(item.invoiceValue)}</td></tr></tfoot>
+      </table>
+      ${item.charges ? `<p>Processing and transport charges · ${escape(item.charges)}</p>` : ""}
+      <p>The applicant will process the raw materials and return the finished or processed goods to the beneficiary. No letter of credit is involved and no payment is due for the materials.</p>
+      <p>Banglacraft has no objection to releasing these raw materials under bond on a free-of-cost, returnable basis.</p>${signing}</main>`;
   }
   return `<!doctype html><html lang="${row.kind === "cash-incentive" ? "bn" : "en"}"><meta charset="utf-8"><style>${styles}</style><body>${body}</body></html>`;
 }

@@ -2,7 +2,7 @@ import Link from "next/link";
 import { Download, FileText, ShieldCheck } from "lucide-react";
 import { certificateName } from "../../lib/certificates";
 import {
-  documents, forms, legacyMembershipFields, membershipActivities, membershipActivityLabel, membershipExports,
+  documents, forms, legacyMembershipFields, legacyOriginFields, membershipActivities, membershipActivityLabel, membershipExports,
   membershipProductionFields, membershipProducts, membershipSignatureLabel, moneyLabel, titles, type Field,
 } from "../../lib/catalog";
 import { hasRole, isoDate, reference, requestOpen, type Account, type PortalRequest } from "../../lib/db";
@@ -11,6 +11,7 @@ import { requestDetails } from "../../lib/read-model";
 import { stageFor } from "../../lib/workflow";
 import { Status } from "./common";
 import { ActionForm, AwaitIssuance, CheckoutForm } from "./forms";
+import { CheckField, FormField } from "./form-validation";
 
 export function dateLabel(value: string | Date) {
   if (!value) return "—";
@@ -52,6 +53,7 @@ export function RecordView({ details, account }: {details:Awaited<ReturnType<typ
   const requestPath = publicApplication ? "/portal/application" : "/portal/request";
   const cashIncentive = row.kind==="cash-incentive";
   const membership = row.kind==="membership";
+  const earlierFields = membership ? legacyMembershipFields : row.kind==="origin" ? legacyOriginFields : [];
   const photo = membership ? assets.findLast(asset=>asset.category==="photo" && asset.mime.startsWith("image/")) : undefined;
   const selectedActivities = membershipActivities.filter(field=>row.data[field.key]===true).map(field=>field.label);
   const lastSubmission = timeline.findIndex(entry=>entry.action==="Submitted" || entry.action==="Corrections requested");
@@ -84,35 +86,33 @@ export function RecordView({ details, account }: {details:Awaited<ReturnType<typ
     {allowed && <section className="panel decision-panel"><div className="section-heading"><div><h2>Review and decide</h2><p>Current stage · {row.state}</p></div>
       {!limited && row.state!=="approver" && <Link className="btn btn-outline" href={`/portal/request/${row.id}/edit`}>Edit request details</Link>}</div>
       <ActionForm operation="decision" base={{id:row.id,action:"advance"}} label={row.state==="approver" ? "Approve" : row.state==="operator" ? "Send to Reviewer" : "Send to Approver"}>
-        {row.kind==="cash-incentive" && row.state==="operator" && <label className="field"><span>Verified net FOB (USD)</span><input required name="fob" inputMode="decimal" defaultValue={String(row.summary.fob || row.data.fob || "")}/></label>}
-        {row.guest_application && row.state==="approver" && <label className="check-field"><input name="confirmEmail" type="checkbox" required/>
-          I confirmed the registered email address with the applicant.</label>}
-        {membership && ["reviewer","approver"].includes(row.state) && <label className="field">
-          <span>{row.state==="reviewer" ? committeeRecommendation : presidentApproval}<small>Office note · Optional</small></span>
-          <textarea name="note" rows={3} maxLength={2000}/>
-        </label>}
+        {row.kind==="cash-incentive" && row.state==="operator" && <FormField label="Verified net FOB (USD)" required name="fob" inputMode="decimal" defaultValue={String(row.summary.fob || row.data.fob || "")}/>}
+        {row.guest_application && row.state==="approver" && <CheckField name="confirmEmail" required>
+          I confirmed the registered email address with the applicant.</CheckField>}
+        {membership && ["reviewer","approver"].includes(row.state) && <FormField label={<>{row.state==="reviewer" ? committeeRecommendation : presidentApproval}<small>Office note · Optional</small></>}
+          as="textarea" name="note" rows={3} maxLength={2000}/>}
         {row.kind==="letter" && row.state!=="approver" && <>
-          <label className="field"><span>Reference number</span><input name="reference" required defaultValue={String(row.summary.reference || "")}/></label>
-          <label className="field"><span>English letter draft</span><textarea rows={6} name="prose" maxLength={6000} defaultValue={String(row.summary.prose || "")} key={String(row.summary.prose || "")} required/></label></>}
+          <FormField label="Reference number" name="reference" required defaultValue={String(row.summary.reference || "")}/>
+          <FormField label="English letter draft" as="textarea" rows={6} name="prose" maxLength={6000} defaultValue={String(row.summary.prose || "")} key={String(row.summary.prose || "")} required/></>}
       </ActionForm>
       {row.kind==="letter" && row.state!=="approver" && process.env.OLLAMA_URL && <ActionForm operation="decision" base={{id:row.id,action:"draft-letter"}} label="Generate draft with Ollama" secondary/>}
       <details className="decision-options"><summary>Request corrections</summary><ActionForm operation="decision" label="Send correction request" base={{id:row.id,action:"correct"}} secondary>
-        <label className="field"><span>Reason</span><textarea name="note" maxLength={2000} rows={3} required/></label></ActionForm></details>
+        <FormField label="Reason" as="textarea" name="note" maxLength={2000} rows={3} required/></ActionForm></details>
       {row.state==="approver" && <details className="decision-options"><summary>Decline request</summary><ActionForm operation="decision" label="Decline request" base={{id:row.id,action:"decline"}} secondary>
-        <label className="field"><span>Reason</span><textarea name="note" maxLength={2000} rows={3} required/></label></ActionForm></details>}
+        <FormField label="Reason" as="textarea" name="note" maxLength={2000} rows={3} required/></ActionForm></details>}
     </section>}
-    {recordCash && <section className="panel"><h2>Record office cash</h2><ActionForm operation="cash" base={{id:row.id,action:"record"}} label="Send receipt for review">
-      <div className="fields"><label className="field"><span>Receipt reference</span><input name="reference" required/></label><label className="field"><span>Amount received (BDT)</span><input inputMode="numeric" name="amount" defaultValue={row.amount} required/></label>
-      <label className="field"><span>Receipt date</span><input name="date" type="date" max={isoDate()} defaultValue={isoDate()} required/></label></div>
+    {recordCash && <section className="panel"><h2>Record office cash</h2><ActionForm operation="cash" base={{id:row.id,action:"record",expectedAmount:row.amount}} label="Send receipt for review">
+      <div className="fields"><FormField label="Receipt reference" name="reference" required/><FormField label="Amount received (BDT)" inputMode="numeric" name="amount" defaultValue={row.amount} required/>
+      <FormField label="Receipt date" name="date" type="date" max={isoDate()} defaultValue={isoDate()} required/></div>
     </ActionForm></section>}
     {payments.length>0 && <section className="panel"><h2>Payments</h2><div className="stack">{payments.map(p=><div className="payment-row" key={p.id}>
       <div><strong>{p.channel==="cash" ? "Office cash" : p.channel==="test" ? "Test payment" : "Online payment"} · ৳{moneyLabel(p.amount)}</strong><p className="muted">{p.stage}{p.reference && ` · ${p.reference}`}{p.receipt_date && ` · ${dateLabel(p.receipt_date)}`}</p>
         {!staff && cashIncentive && p.channel!=="cash" && <Link className="text-link" href={`/portal/cart/payment/${p.id}`}>View checkout</Link>}</div>
       {row.state==="payment" && !limited && p.stage==="recorded" && hasRole(account,"reviewer") && <ActionForm operation="cash" base={{id:row.id,payment:p.id,action:"review"}} label="Verify receipt" secondary/>}
       {row.state==="payment" && p.stage==="reviewed" && hasRole(account,"approver") && <ActionForm operation="cash" base={{id:row.id,payment:p.id,action:"confirm"}} label="Confirm receipt"/>}
-      {row.state==="payment" && p.stage==="risk review" && hasRole(account,"approver") && <ActionForm operation="cash" base={{id:row.id,payment:p.id,action:"clear-risk"}} label="Confirm customer verification"><label className="field"><span>Customer verification evidence</span><textarea name="note" required minLength={10}/></label></ActionForm>}
+      {row.state==="payment" && p.stage==="risk review" && hasRole(account,"approver") && <ActionForm operation="cash" base={{id:row.id,payment:p.id,action:"clear-risk"}} label="Confirm customer verification"><FormField label="Customer verification evidence" as="textarea" name="note" required minLength={10}/></ActionForm>}
       {p.stage==="refund due" && hasRole(account,"approver") && <ActionForm operation="cash" base={{id:row.id,payment:p.id,action:"refund"}} label="Record completed refund">
-        <label className="field"><span>Refund receipt reference</span><input name="reference" required/></label></ActionForm>}
+        <FormField label="Refund receipt reference" name="reference" required/></ActionForm>}
     </div>)}</div></section>}
     {!limited && <div className={`content-grid record-grid${membership ? " membership-record" : ""}`}>
       <section className="panel"><h2>Submitted details</h2>
@@ -129,8 +129,8 @@ export function RecordView({ details, account }: {details:Awaited<ReturnType<typ
           {membership && section.fields.includes(membershipActivities[0]) && selectedActivities.length>0 &&
             <dl className="fee-list"><div><dt>{membershipActivityLabel}</dt><dd>{selectedActivities.join(", ")}</dd></div></dl>}
         </div>)}
-        {membership && legacyMembershipFields.some(field=>Object.hasOwn(row.data,field.key)) &&
-          <div className="record-section"><h3>Earlier application details</h3><DetailFields fields={legacyMembershipFields} data={row.data}/></div>}
+        {earlierFields.some(field=>Object.hasOwn(row.data,field.key)) &&
+          <div className="record-section"><h3>Earlier application details</h3><DetailFields fields={earlierFields} data={row.data}/></div>}
         {Array.isArray(row.data.lines) && <><h3>Goods lines</h3><ul>{row.data.lines.map((line,index)=><li key={index}>{[line.description,line.hs,line.quantity,line.unit,line.unitValue].join(" · ")}</li>)}</ul>{row.data.rounding && <div className="notice">Goods line total {String(row.data.rounding)} differs from the invoice total.</div>}</>}
         {row.kind==="letter" && row.summary.prose && <><h3>Letter draft · {row.summary.reference}</h3><p className="pre-line">{row.summary.prose}</p></>}
         {row.kind==="renewal" && <p>Annual membership dues for the year ending June {row.year}.</p>}

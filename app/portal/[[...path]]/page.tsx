@@ -3,6 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { Bell, Building2, ClipboardList, Download, FileCheck2, HandCoins, Layers3, LockKeyhole, Search, ShieldCheck, UsersRound } from "lucide-react";
 import { accountHome, currentAccount, currentGuestAccount, manualVerificationCode, minimumPasswordLength } from "../../../lib/auth";
 import { certificateName } from "../../../lib/certificates";
+import { cashDeclarationThreshold } from "../../../lib/cash-settings";
 import { fiscalYear, forms, moneyLabel, titles } from "../../../lib/catalog";
 import { hasRole, InputError, isSuperAdmin, isoDate, manualTesting, portalAccountAllowed, portalMode, query, reference, requestOpen, type Account, type PortalRequest } from "../../../lib/db";
 import { cashIncentiveCart, cashIncentivePayment, certificates, notifications, officeQueue, recent, report, requestDetails } from "../../../lib/read-model";
@@ -10,7 +11,8 @@ import { checkoutMethod } from "../../../lib/payments";
 import { memberRecord, members } from "../../../lib/register";
 import { feeVersions, stageFor } from "../../../lib/workflow";
 import { officeAddress, ServiceCards, Status, T } from "../../ui/common";
-import { ActionForm, AwaitIssuance, NewPasswordInput, RequestForm, TestVerificationCode } from "../../ui/forms";
+import { ActionForm, AwaitIssuance, NewPasswordInput, ReportFilterForm, RequestForm, TestVerificationCode } from "../../ui/forms";
+import { CheckField, FormField } from "../../ui/form-validation";
 import { CashCart } from "../../ui/cash-cart";
 import { PublicFrame } from "../../ui/public";
 import { dateLabel, RecordView } from "../../ui/record";
@@ -23,9 +25,9 @@ export const metadata = { title:"Member workspace",robots:{ index:false,follow:f
 type SearchParams = Record<string,string | string[] | undefined>;
 
 function Input({ name,label,type="text",initial,required=true,autoComplete }: {name:string;label:string;type?:string;initial?:string;required?:boolean;autoComplete?:string}) {
-  return <label className="field"><span>{label}</span><input name={name} type={type} defaultValue={initial} required={required}
+  return <FormField label={label} name={name} type={type} defaultValue={initial} required={required}
     autoComplete={autoComplete}
-    maxLength={type==="password" ? 128 : 180} inputMode={name==="code" ? "numeric" : undefined}/></label>;
+    maxLength={type==="password" ? 128 : 180} inputMode={name==="code" ? "numeric" : undefined}/>;
 }
 function AuthPage({ screen,reset,passwordMinimum,testCode }: {screen:string;reset:boolean;passwordMinimum:number;testCode?:string}) {
   const titles:Record<string,string> = {"sign-in":"Sign in","register":"Create an applicant account","recover":"Recover your password","password":"Change your password","code":"Enter your verification code"};
@@ -129,18 +131,18 @@ async function MemberProfile({ serial,account }: {serial:string;account:Account}
     <section className="panel"><h2>Company record</h2>
     {edit ? <ActionForm operation="member" base={{serial}} label="Save member record"><div className="fields">
       <Input name="name" label="Company name" initial={row.name}/><Input name="through" label="Dues paid through (June year)" initial={String(row.paid_through || "")} required={false}/>
-      <label className="field"><span>Category</span><select name="category" defaultValue={row.category || ""}><option value="">Unverified</option><option value="ordinary">Ordinary</option><option value="associate">Associate</option></select></label>
-      <label className="field"><span>Membership status</span><select name="status" defaultValue={row.status}><option value="unverified">Unverified</option><option value="active">Active</option><option value="inactive">Inactive</option></select></label>
+      <FormField as="select" label="Category" name="category" defaultValue={row.category || ""}><option value="">Unverified</option><option value="ordinary">Ordinary</option><option value="associate">Associate</option></FormField>
+      <FormField as="select" label="Membership status" name="status" defaultValue={row.status}><option value="unverified">Unverified</option><option value="active">Active</option><option value="inactive">Inactive</option></FormField>
       <Input name="address" label="Registered address" initial={row.profile.address} required={false}/><Input name="phone" label="Phone" initial={row.profile.phone} type="tel" required={false}/>
       {secretary ? <><Input name="representative" label="Representative" initial={row.representative}/><Input name="email" label="Registered email" initial={row.email || ""} type="email" required={false}/>
       <Input name="password" label="New temporary password" type="password" autoComplete="new-password" required={false}/>
-      <label className="check-field"><input type="checkbox" name="verified" defaultChecked={row.email_verified}/> Registered address verified with the representative</label></> :
+      <CheckField name="verified" defaultChecked={row.email_verified}>Registered address verified with the representative</CheckField></> :
       <><input type="hidden" name="representative" value={row.representative}/><input type="hidden" name="email" value={row.email || ""}/>{row.email_verified && <input type="hidden" name="verified" value="on"/>}
       <p>{row.representative} · {row.email || "Email unavailable"}</p></>}
     </div></ActionForm> : <p>{row.representative} · {row.email || "Email unavailable"} · {row.category || "Category unverified"}</p>}
     </section>
     {edit && <section className="panel"><h2>Authorized signature</h2>{row.signature && <p><a className="text-link" href={`/api/files/${row.signature}`}>Download current signature</a></p>}
-      <ActionForm operation="member-signature" base={{serial}} label="Upload signature" multipart><label className="field"><span>Signature image (JPEG or PNG)</span><input type="file" name="file" accept="image/png,image/jpeg" required/></label></ActionForm></section>}
+      <ActionForm operation="member-signature" base={{serial}} label="Upload signature" multipart><FormField label="Signature image (JPEG or PNG)" type="file" name="file" accept="image/png,image/jpeg" required/></ActionForm></section>}
     <div className="content-grid record-grid"><section className="panel"><h2>Membership archive</h2>
       {archive.length===0 && receipts.length===0 && <Empty text="No historical documents or receipts recorded."/>}
       <ul className="file-list">{archive.map(cert=><li key={cert.id}><FileCheck2 size={18}/><a href={`/api/files/${cert.id}?type=certificate`}>Membership Certificate · {dateLabel(cert.issued_on)}</a></li>)}
@@ -158,8 +160,8 @@ async function Reports({ search }: {search:SearchParams}) {
   const count = (status:string) => groups.find(row=>row.status===status)?.total || 0;
   const total = (field:string) => groups.reduce((sum,row)=>sum+Number(row[field]),0);
   return <><Heading title="Reports" sub="Membership standing, service volumes, and verified collections."/>
-    <section className="panel"><form className="filter-bar" method="get"><label className="field"><span>Reporting period</span><select name="range" defaultValue={mode}><option value="fiscal">July–June membership year</option><option value="calendar">Calendar year</option><option value="custom">Custom range</option></select></label>
-      <Input name="start" label="Custom start" type="date" initial={start} required={false}/><Input name="end" label="Custom end" type="date" initial={end} required={false}/><button className="btn">Apply dates</button></form>
+    <section className="panel"><ReportFilterForm><FormField as="select" label="Reporting period" name="range" defaultValue={mode}><option value="fiscal">July–June membership year</option><option value="calendar">Calendar year</option><option value="custom">Custom range</option></FormField>
+      <Input name="start" label="Custom start" type="date" initial={start} required={false}/><Input name="end" label="Custom end" type="date" initial={end} required={false}/><button className="btn">Apply dates</button></ReportFilterForm>
       <p className="muted">{dateLabel(start)} to {dateLabel(end)}</p></section>
     <div className="stats">{[["Active",count("active")],["Inactive",count("inactive")],["Unverified",count("unverified")],["Paid dues",total("paid")],["Unpaid active",total("due")],["Outstanding",`৳${moneyLabel(total("due")*5000)}`]].map(([name,value])=><div className="stat" key={name}><span>{name}</span><strong>{value}</strong></div>)}</div>
     <section className="panel"><h2>Service activity</h2>{services.length ? <div className="table-scroll"><table><thead><tr><th>Service</th><th>Received</th><th>Served</th><th>Open</th><th>Awaiting payment</th></tr></thead><tbody>
@@ -186,7 +188,7 @@ function History() {
     <div className="content-grid"><section className="panel"><h2>Record a receipt</h2><ActionForm operation="historical" base={{kind:"receipt"}} label="Save historical receipt" multipart>
       <Input name="serial" label="Member ID"/><Input name="reference" label="Receipt reference"/><Input name="date" label="Original receipt date" type="date"/><Input name="year" label="Membership year ending in June"/><Input name="amount" label="Amount (BDT)"/>
     </ActionForm></section><section className="panel"><h2>Archive a certificate</h2><ActionForm operation="historical" base={{kind:"certificate"}} label="Save historical certificate" multipart>
-      <Input name="serial" label="Member ID"/><Input name="date" label="Original issue date" type="date"/><Input name="expires" label="Expiry date" type="date"/><label className="field"><span>Certificate PDF</span><input type="file" name="file" accept="application/pdf" required/></label>
+      <Input name="serial" label="Member ID"/><Input name="date" label="Original issue date" type="date"/><Input name="expires" label="Expiry date" type="date"/><FormField label="Certificate PDF" type="file" name="file" accept="application/pdf" required/>
     </ActionForm></section></div></>;
 }
 async function Cart({ account }: {account:Account}) {
@@ -269,6 +271,17 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
     if (!(hasRole(account,"admin","vendor") || account.office==="secretary")) notFound();
     return <Fees account={account}/>;
   }
+  if (screen==="cash-settings" && !id && hasRole(account,"admin")) {
+    const percentage = await cashDeclarationThreshold();
+    return <><Heading title="Cash Incentive settings" sub="Set the domestic-material threshold for new exporter declarations."/>
+      <section className="panel">
+        <p>{percentage===null ? "The domestic-material threshold is awaiting configuration." : `Current threshold · More than ${percentage}%`}</p>
+        <ActionForm operation="cash-settings" label="Save threshold" key={percentage ?? "unset"}>
+          <FormField className="fee-effective" label="Domestic-material threshold (%)"
+            name="percentage" type="number" min={0} max={99} step={1} required defaultValue={percentage ?? undefined}/>
+        </ActionForm>
+      </section></>;
+  }
   if (screen==="history" && !id && hasRole(account,"operator")) return <History/>;
   if (screen==="cart" && account.kind==="member") {
     if (!id) return <Cart account={account}/>;
@@ -300,7 +313,8 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
       if (id==="profile") Object.assign(initial,{ company:member.name,representative:account.name,email:account.email || "",phone:member.profile.phone || "",address:member.profile.address || "",title:member.profile.title || "" });
       if (id==="letter") Object.assign(initial,{ representative:account.name,title:member.profile.title || "" });
     }
-    return <><Heading title={titles[id]} sub={id==="enquiry" ? officeAddress : "Complete the required fields and save your progress at any time."}/><RequestForm kind={id} initial={initial}/></>;
+    const threshold = id==="cash-incentive" ? await cashDeclarationThreshold() : null;
+    return <><Heading title={titles[id]} sub={id==="enquiry" ? officeAddress : "Complete the required fields and save your progress at any time."}/><RequestForm kind={id} initial={initial} declarationThreshold={threshold}/></>;
   }
   if (screen==="request" && id && (!action || action==="edit")) {
     const details = await requestDetails(account,id);
@@ -308,8 +322,9 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
     if (action==="edit") {
       const mayEdit = staff ? !limited && row.state!=="approver" && stageFor(account,row) : requestOpen(row.kind) && ["draft","corrections"].includes(row.state);
       if (!mayEdit) notFound();
+      const threshold = row.kind==="cash-incentive" && !staff ? await cashDeclarationThreshold() : null;
       return <><Link className="text-link" href={`/portal/request/${row.id}`}>Back to request</Link><Heading title={titles[row.kind]} sub={reference(row.id)}/>
-        <RequestForm kind={row.kind} id={row.id} initial={row.data} assets={details.assets} staff={staff} correction={row.state==="corrections"}/></>;
+        <RequestForm kind={row.kind} id={row.id} initial={row.data} assets={details.assets} staff={staff} correction={row.state==="corrections"} declarationThreshold={threshold}/></>;
     }
     return <RecordView details={details} account={account}/>;
   }

@@ -5,6 +5,7 @@ import { useState } from "react";
 import { moneyLabel } from "../../lib/catalog";
 import type { CheckoutMethod } from "../../lib/payments";
 import { CheckoutForm } from "./forms";
+import { FieldGroup } from "./form-validation";
 import { Status } from "./common";
 
 type Application = {
@@ -41,8 +42,8 @@ export function CashCart({ applications, method }: {applications:Application[];m
       </tr>)}</tbody>
     </table></div>;
 
-  return method && hasPayable ? <CheckoutForm method={method} amount={total} disabled={selected.length === 0}>
-    {table}
+  return method && hasPayable ? <CheckoutForm method={method} amount={total}>
+    <FieldGroup name="ids" legend="Applications to pay for" className="cart-checkout-options">{table}</FieldGroup>
     <div aria-live="polite" className="cart-total"><strong>Checkout total</strong><p className="amount">৳{moneyLabel(total)}</p></div>
   </CheckoutForm> : <>
     {table}

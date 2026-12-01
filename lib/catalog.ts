@@ -9,7 +9,7 @@ export type Field = { key: string; label: string; type?: string; optional?: bool
 export type Section = { title: string; fields: Field[] };
 const field = (key: string, label: string, type?: string, optional = false): Field => ({ key, label, type, optional });
 const note = (key: string, label: string, optional = false) => field(key, label, "textarea", optional);
-const date = (key: string, label: string) => field(key, label, "date");
+const date = (key: string, label: string, optional = false) => field(key, label, "date", optional);
 const money = (key: string, label: string) => field(key, label, "decimal");
 const choice = (key: string, label: string, options: string[]): Field => ({ key, label, options });
 
@@ -67,6 +67,14 @@ export const legacyMembershipFields = [
   note("business", "Business activities", true), field("licence", "Trade licence number", "text", true),
   field("limited", "Limited company", "checkbox", true),
 ];
+export const legacyOriginFields = [
+  field("declarationPlace", "Place of declaration"), field("references", "Document references"),
+];
+
+export function cashExporterDeclaration(percentage:number) {
+  const threshold = new Intl.NumberFormat("bn-BD",{useGrouping:false}).format(percentage);
+  return `এতদ্বারা প্রত্যয়ন করা যাইতেছে যে, দেশে উৎপাদিত উপকরণাদির ${threshold}% এর ঊর্ধ্বে (০৬% হারে নগদ সহায়তার দাবির ক্ষেত্রে) ব্যবহার করিয়া উৎপাদিত হাতে তৈরী পণ্য রপ্তানীর বিপরীতে নগদ সহায়তার জন্য উপরোক্ত অনুচ্ছেদ সমূহের বক্তব্য সঠিক ও নির্ভুল। বিদেশী ক্রেতা/আমদানিকারকের ক্রয়াদেশের যথার্থতা/বিশ্বাসযোগ্যতা সম্পর্কেও নিশ্চিত করা হইল।`;
+}
 
 export const forms: Record<string, Section[]> = {
   "cash-incentive": [
@@ -76,16 +84,22 @@ export const forms: Record<string, Section[]> = {
     { title: "Export proceeds", fields: [field("exp", "EXP number"), date("expDate", "EXP date"), money("expValue", "EXP value (USD)"), money("proceeds", "Realized export proceeds (USD)"), date("proceedsDate", "Realization date"), field("prc", "PRC number"), date("prcDate", "PRC issue date"), money("fob", "Net FOB, field 12 (USD)")] },
   ],
   origin: [
-    { title: "Exporter and consignee", fields: [field("exporter", "Exporter"), note("exporterAddress", "Exporter address"), field("epb", "EPB reference number"), field("epbRegistration", "EPB registration number"), field("buyer", "Consignee"), note("buyerAddress", "Consignee address"), field("country", "Destination country")] },
-    { title: "Transport and goods", fields: [note("route", "Transport and route"), field("bill", "Bill of lading", "text", true), field("vessel", "Vessel", "text", true), field("container", "Container", "text", true), field("item", "Item number"), note("goods", "Packages and description of goods"), field("references", "PO, S/C, EXP, BIN and shipping bill references", "text", true), field("origin", "Origin criterion"), field("hs", "HS code"), field("weight", "Gross weight or other quantity")] },
-    { title: "Invoice and declaration", fields: [field("invoice", "Invoice number"), date("invoiceDate", "Invoice date"), field("declarationPlace", "Place of declaration")] },
+    { title: "1. Goods consigned from", fields: [field("epb", "EPB reference number"), field("epbRegistration", "EPB registration number"), field("exporter", "Exporter"), note("exporterAddress", "Exporter address")] },
+    { title: "2. Goods consigned to", fields: [field("buyer", "Consignee"), note("buyerAddress", "Consignee address"), field("country", "Destination country")] },
+    { title: "3. Means of transport and route", fields: [note("route", "Transport and route"), field("bill", "Bill of lading number", "text", true), date("billDate", "Bill of lading date", true), field("vessel", "Vessel", "text", true), field("container", "Container", "text", true)] },
+    { title: "4. Item number", fields: [field("item", "Item number or commercial invoice reference")] },
+    { title: "5. Packages and description of goods", fields: [note("goods", "Packages and description of goods"), field("purchaseOrder", "Purchase order number", "text", true), field("style", "Style", "text", true), field("salesContract", "Sales contract number", "text", true), date("salesContractDate", "Sales contract date", true), field("exp", "EXP number", "text", true), date("expDate", "EXP date", true), field("bin", "BIN", "text", true), field("shippingBill", "Shipping bill number", "text", true), date("shippingBillDate", "Shipping bill date", true)] },
+    { title: "6. Origin criterion and HS code", fields: [field("origin", "Origin criterion"), field("hs", "HS code")] },
+    { title: "7. Gross weight or other quantity", fields: [field("weight", "Gross weight or other quantity"), field("netWeight", "Net weight and unit", "text", true), field("quantity", "Quantity and unit", "text", true)] },
+    { title: "8. Invoice number and date", fields: [field("invoice", "Invoice number"), date("invoiceDate", "Invoice date")] },
   ],
   letter: [
     { title: "Purpose and recipient", fields: [choice("purpose", "Purpose", ["Event", "Financing", "Other"]), field("recipient", "Recipient", "text", true), note("reason", "Reason in your own words")] },
     { title: "Event or financing details", fields: [field("representative", "Representative name", "text", true), field("title", "Representative title", "text", true), field("passport", "Passport details", "text", true), field("event", "Event and destination", "text", true), note("business", "Business and export activity", true), note("finance", "Intended use and circular reference", true)] },
   ],
   noc: [
-    { title: "Applicant and contract", fields: [field("exporter", "Applicant"), field("bond", "Bond licence"), note("beneficiary", "Beneficiary details"), field("contract", "Processing contract"), field("invoice", "Commercial invoice"), field("packing", "Packing list"), field("hawb", "House air waybill", "text", true), field("mawb", "Master air waybill"), field("weight", "Net weight and unit"), field("boxes", "Number of boxes", "integer")] },
+    { title: "Applicant and processing contract", fields: [field("exporter", "Applicant"), note("exporterAddress", "Applicant address", true), field("bond", "Bond licence number"), date("bondDate", "Bond licence date", true), note("beneficiary", "Beneficiary details"), field("contract", "Processing contract number"), date("contractDate", "Processing contract date", true)] },
+    { title: "Invoice and shipment documents", fields: [field("invoice", "Commercial invoice number"), date("invoiceDate", "Commercial invoice date", true), field("packing", "Packing list number"), date("packingDate", "Packing list date", true), field("hawb", "House air waybill number", "text", true), field("mawb", "Master air waybill number"), date("mawbDate", "Master air waybill date", true), field("weight", "Net weight and unit"), field("boxes", "Number of boxes", "integer"), field("boxMarks", "Box marks or range", "text", true)] },
     { title: "Value and declarations", fields: [field("currency", "Invoice currency (ISO code)"), money("invoiceValue", "Invoice total"), note("charges", "Processing and transport charges", true), { key: "declaration", label: "The materials are returnable, supplied without a letter of credit, and no payment is due for the materials.", type: "checkbox" }] },
   ],
   membership: [
