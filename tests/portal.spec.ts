@@ -1,14 +1,20 @@
 import { expect, test, type APIRequestContext, type Page, type TestInfo } from "@playwright/test";
 import { mock } from "node:test";
 import pg from "pg";
+import { POST as paymentReturn } from "../app/api/payments/[event]/route";
+import { cardTestAmount } from "../lib/catalog";
 import { issueRequests } from "../lib/certificates";
 import type { Account } from "../lib/db";
 import { cashAction, gatewayNotification, membershipSandboxReturn, membershipSandboxVerification, startMembershipSandbox, startPayment } from "../lib/payments";
+import { report } from "../lib/read-model";
 
 const base = process.env.PLAYWRIGHT_BASE_URL || "http://127.0.0.1:3215";
 const db = new pg.Pool({ connectionString:process.env.DATABASE_URL });
 const fakePdf = Buffer.from("%PDF-1.4\nDevelopment attachment\n%%EOF");
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XKx0AAAAASUVORK5CYII=","base64");
+test("card tests charge the first two digits of the fee", () => {
+  expect([20000,43590,125000,45,450].map(cardTestAmount)).toEqual([20,43,12,45,45]);
+});
 async function api(context:APIRequestContext, route:string, body:object, status = 200) {
   const result = await context.post(base+"/api/portal/"+route,{ headers:{ origin:base },data:body });
   expect(result.status(),await result.text()).toBe(status);
@@ -532,38 +538,52 @@ test("an older membership draft retains its documents and requires an image for 
 
 async function verifyMembershipSandbox(id:string) {
   const {rows:[applicant]} = await db.query<Account>("select a.* from accounts a join requests r on r.account_id=a.id where r.id=$1",[id]);
-  const config = {SSL_MEMBERSHIP_SANDBOX_REQUEST:id,SSL_TEST_STORE:"synthetic",SSL_TEST_PASSWORD:"synthetic"};
+  const callbackOrigin = "https://banglacraft.org";
+  const config = {SSL_MEMBERSHIP_SANDBOX_REQUEST:id,SSL_TEST_STORE:"synthetic",SSL_TEST_PASSWORD:"synthetic",SSL_CALLBACK_ORIGIN:callbackOrigin,SSL_TEST_CARD_CHANNEL:"visacard"};
   const previous = Object.keys(config).map(key=>[key,process.env[key]] as const);
   Object.assign(process.env,config);
   const callback = new FormData();
+  let offerVisa = false;
   const fetch = mock.method(globalThis,"fetch",(input:URL|string,init?:RequestInit)=>{
     const url = new URL(input);
     expect(url.origin).toBe("https://sandbox.sslcommerz.com");
     if (url.pathname.endsWith("validationserverAPI.php")) {
-      const amount = url.searchParams.get("val_id")==="wrong-amount" ? "5000" : "20000";
+      const amount = url.searchParams.get("val_id")==="wrong-amount" ? "20000" : "20";
       return Promise.resolve(Response.json({status:"VALID",tran_id:callback.get("tran_id"),amount,currency:"BDT",risk_level:"0"}));
     }
     const body = init?.body as URLSearchParams;
-    expect(body.get("total_amount")).toBe("20000");
+    expect(body.get("total_amount")).toBe("20");
+    expect(body.get("multi_card_name")).toBe("visacard");
     expect(body.get("cus_email")).toBe("payment-test@example.test");
-    expect(body.get("fail_url")).toBe(base+"/api/payments/sandbox-failure");
+    expect(body.get("fail_url")).toBe(callbackOrigin+"/api/payments/sandbox-failure");
+    expect(body.get("ipn_url")).toBe(callbackOrigin+"/api/payments/sandbox-ipn");
     callback.set("tran_id",body.get("tran_id")!);
-    return Promise.resolve(Response.json({status:"SUCCESS",GatewayPageURL:"https://sandbox.sslcommerz.com/checkout"}));
+    const desc = [{gw:"bkash",redirectGatewayURL:"https://sandbox.sslcommerz.com/wallet"}];
+    if (offerVisa) desc.push({gw:"visacard",redirectGatewayURL:"https://sandbox.sslcommerz.com/visa"});
+    return Promise.resolve(Response.json({status:"SUCCESS",GatewayPageURL:"https://sandbox.sslcommerz.com/checkout",desc}));
   });
   try {
     await expect(startMembershipSandbox({...applicant,id},id)).rejects.toMatchObject({status:404});
     await expect(startMembershipSandbox(applicant,"00000000-0000-0000-0000-000000000000")).rejects.toMatchObject({status:404});
-    expect(await startMembershipSandbox(applicant,id)).toEqual({path:"https://sandbox.sslcommerz.com/checkout"});
+    await expect(startMembershipSandbox(applicant,id)).rejects.toMatchObject({status:502});
+    offerVisa = true;
+    expect(await startMembershipSandbox(applicant,id)).toEqual({path:"https://sandbox.sslcommerz.com/visa"});
     expect(await membershipSandboxReturn("failure",callback)).toBe("/portal/application?sandbox-payment=failure");
     expect(await membershipSandboxReturn("success",callback)).toBe("/portal/application?sandbox-payment=unverified");
     callback.set("val_id","wrong-amount");
     expect(await membershipSandboxReturn("success",callback)).toBe("/portal/application?sandbox-payment=unverified");
     expect(await membershipSandboxVerification(id)).toBeUndefined();
     callback.set("val_id","valid-sandbox");
+    const body = new URLSearchParams({tran_id:String(callback.get("tran_id")),val_id:"valid-sandbox",status:"VALID"});
+    const ipn = await paymentReturn(new Request(callbackOrigin+"/api/payments/sandbox-ipn",{
+      method:"POST",body,headers:{"content-length":String(body.toString().length)},
+    }),{params:Promise.resolve({event:"sandbox-ipn"})});
+    expect(ipn.status).toBe(200);
+    expect(await ipn.text()).toBe("OK");
     expect(await membershipSandboxReturn("success",callback)).toBe("/portal/application?sandbox-payment=success");
     expect(await membershipSandboxReturn("success",callback)).toBe("/portal/application?sandbox-payment=success");
     expect(await membershipSandboxVerification(id)).toEqual({risk_level:0});
-    expect(fetch.mock.callCount()).toBe(3);
+    expect(fetch.mock.callCount()).toBe(4);
     expect((await gatewayNotification("success",callback)).issuingIds).toEqual([]);
     expect((await db.query("select state from requests where id=$1",[id])).rows[0].state).toBe("payment");
     expect((await db.query("select 1 from payments where request_id=$1",[id])).rowCount).toBe(0);
@@ -579,7 +599,7 @@ async function verifyMembershipSandbox(id:string) {
 async function verifyMembershipCheckout(id:string) {
   const {rows:[applicant]} = await db.query<Account>("select a.* from accounts a join requests r on r.account_id=a.id where r.id=$1",[id]);
   const {rows:[operator]} = await db.query<Account>("select * from accounts where staff_username='STAFF002'");
-  const config = {SSL_MODE:"sandbox",SSL_TEST_STORE:"synthetic",SSL_TEST_PASSWORD:"synthetic"};
+  const config = {SSL_MODE:"sandbox",SSL_TEST_STORE:"synthetic",SSL_TEST_PASSWORD:"synthetic",SSL_TEST_REQUESTS:""};
   const previous = Object.entries(config).map(([key])=>[key,process.env[key]] as const);
   Object.assign(process.env,config);
   let transactionId = "";
@@ -603,6 +623,9 @@ async function verifyMembershipCheckout(id:string) {
     return Promise.resolve(Response.json({status:"VALID",tran_id:transactionId,amount,currency:"BDT",risk_level:"0",bank_tran_id:"Synthetic membership payment"}));
   });
   try {
+    process.env.SSL_TEST_REQUESTS = "00000000-0000-0000-0000-000000000000";
+    await expect(startPayment(applicant,{id})).rejects.toMatchObject({status:403});
+    process.env.SSL_TEST_REQUESTS = "";
     expect(await startPayment(applicant,{id})).toEqual({path:"https://sandbox.sslcommerz.com/checkout"});
     expect(await startPayment(applicant,{id})).toEqual({path:"https://sandbox.sslcommerz.com/checkout"});
     expect(attempts).toBe(1);
@@ -743,7 +766,7 @@ async function verifyCashIncentiveCheckout(page:Page,first:string,second:string,
   const { rows:[account] } = await db.query<Account>("select * from accounts where username='0001'");
   const { rows:[other] } = await db.query<Account>("select * from accounts where username='0003'");
   await db.query("update companies set profile=profile||'{\"phone\":\"01712345678\"}'::jsonb where id=$1",[account.company_id]);
-  const config = { SSL_MODE:"sandbox",SSL_TEST_STORE:"synthetic",SSL_TEST_PASSWORD:"synthetic" };
+  const config = { SSL_MODE:"sandbox",SSL_TEST_STORE:"synthetic",SSL_TEST_PASSWORD:"synthetic",SSL_TEST_REQUESTS:[first,second].join(","),SSL_TEST_CARD_CHANNEL:"visacard" };
   const previousConfig = Object.keys(config).map(key => [key,process.env[key]] as const);
   Object.assign(process.env,config);
   let transactionId = "";
@@ -752,15 +775,17 @@ async function verifyCashIncentiveCheckout(page:Page,first:string,second:string,
     expect(url.hostname).toBe("sandbox.sslcommerz.com");
     if (url.pathname.endsWith("/api.php")) {
       const payload = init?.body as URLSearchParams;
-      expect(payload.get("total_amount")).toBe("1170");
+      expect(payload.get("total_amount")).toBe("11");
+      expect(payload.get("multi_card_name")).toBe("visacard");
       expect(payload.get("currency")).toBe("BDT");
       transactionId = payload.get("tran_id")!;
-      return Promise.resolve(Response.json({ status:"SUCCESS",GatewayPageURL:"https://sandbox.sslcommerz.com/checkout",sessionkey:"synthetic-session" }));
+      return Promise.resolve(Response.json({ status:"SUCCESS",GatewayPageURL:"https://sandbox.sslcommerz.com/checkout",sessionkey:"synthetic-session",
+        desc:[{gw:"visacard",redirectGatewayURL:"https://sandbox.sslcommerz.com/visa"}] }));
     }
     if (url.pathname.endsWith("merchantTransIDvalidationAPI.php")) {
       return Promise.resolve(Response.json({ APIConnect:"DONE", status:"CANCELLED",tran_id:transactionId,sessionkey:"synthetic-session" }));
     }
-    const amount = url.searchParams.get("val_id")==="wrong-amount" ? "450" : "1170";
+    const amount = url.searchParams.get("val_id")==="wrong-amount" ? "1170" : "11";
     return Promise.resolve(Response.json({ status:"VALID",tran_id:transactionId,amount,currency:"BDT",risk_level:"0",bank_tran_id:"Synthetic checkout" }));
   });
   try {
@@ -777,15 +802,16 @@ async function verifyCashIncentiveCheckout(page:Page,first:string,second:string,
     const submissions = await Promise.allSettled([startPayment(account,{ids:[first,second]}),startPayment(account,{ids:[second,first]})]);
     expect(submissions.filter(result=>result.status==="fulfilled")).toHaveLength(1);
     expect(submissions.find(result=>result.status==="rejected")).toMatchObject({ reason:{ status:409 } });
-    const { rows:allocations } = await db.query(`select a.request_id,a.amount,p.stage from payment_allocations a
+    const { rows:allocations } = await db.query(`select a.request_id,a.amount,p.stage,p.gateway_test_amount from payment_allocations a
       join payments p on p.id=a.payment_id where p.gateway_id=$1 order by a.amount`,[transactionId]);
-    expect(allocations).toEqual([{request_id:first,amount:450,stage:"started"},{request_id:second,amount:720,stage:"started"}]);
+    expect(allocations).toEqual([{request_id:first,amount:450,stage:"started",gateway_test_amount:11},{request_id:second,amount:720,stage:"started",gateway_test_amount:11}]);
     returnForm.set("tran_id",transactionId);
     returnForm.set("val_id","wrong-amount");
     expect((await gatewayNotification("success",returnForm)).issuingIds).toEqual([]);
     const {rows:[before]} = await db.query("select count(*)::int as count from certificates where request_id=any($1::uuid[])",[[first,second]]);
     expect(before.count).toBe(0);
 
+    const collectionsBefore = (await report("2020-01-01","2099-12-31"))[2];
     returnForm.set("val_id","synthetic-valid");
     const verified = await gatewayNotification("ipn",returnForm);
     expect(verified.issuingIds.sort()).toEqual([first,second].sort());
@@ -797,8 +823,9 @@ async function verifyCashIncentiveCheckout(page:Page,first:string,second:string,
     const {rows:[ledger]} = await db.query(`select count(*)::int as count,sum(amount)::int as total from request_payments
       where request_id=any($1::uuid[]) and stage='credited'`,[[first,second,pending]]);
     expect(ledger).toEqual({count:2,total:1170});
+    expect((await report("2020-01-01","2099-12-31"))[2]).toEqual(collectionsBefore);
     await page.goto(verified.path);
-    await expect(page.getByRole("heading",{name:"Payment verified"})).toBeVisible();
+    await expect(page.getByRole("heading",{name:"Card test payment verified"})).toBeVisible();
     await expect(page.getByRole("link",{name:"Download certificate"})).toHaveCount(2);
     expect(fetch.mock.callCount()).toBe(6);
   } finally {

@@ -13,3 +13,4 @@
 /deploy/.portal.env
 /deploy/private/
 /playwright-report/
+/deploy/cloudflare/.wrangler/

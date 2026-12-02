@@ -8,7 +8,7 @@ import { fiscalYear, forms, moneyLabel, titles } from "../../../lib/catalog";
 import { hasRole, InputError, isSuperAdmin, isoDate, manualTesting, portalAccountAllowed, portalMode, query, reference, requestOpen, type Account, type PortalRequest } from "../../../lib/db";
 import { displayFormDate, parseFormDate } from "../../../lib/field-validation";
 import { cashIncentiveCart, cashIncentivePayment, certificates, notifications, officeQueue, recent, report, requestDetails } from "../../../lib/read-model";
-import { checkoutMethod, membershipSandboxAvailable, sandboxPaymentOutcome } from "../../../lib/payments";
+import { cardTestRequest, checkoutMethod, membershipSandboxAvailable, sandboxPaymentOutcome } from "../../../lib/payments";
 import { memberRecord, members } from "../../../lib/register";
 import { feeVersions, stageFor } from "../../../lib/workflow";
 import { officeAddress, ServiceCards, Status, T } from "../../ui/common";
@@ -193,25 +193,26 @@ function History() {
 }
 async function Cart({ account }: {account:Account}) {
   const rows = await cashIncentiveCart(account);
+  const applications = rows.map(row => ({ ...row,reference:reference(row.id),cardTest:cardTestRequest(row.id) }));
   return <><Heading title="Cash Incentive cart" sub="Track each application and pay approved charges together.">
     <Link className="btn" href="/portal/new/cash-incentive">Start an application</Link>
   </Heading><section className="panel">{rows.length ?
-    <CashCart applications={rows.map(row => ({ ...row,reference:reference(row.id) }))} method={checkoutMethod()}/> :
+    <CashCart applications={applications} method={checkoutMethod(applications.find(row => row.cardTest)?.id)}/> :
     <Empty text="Submitted Cash Incentive applications will appear here."/>}</section></>;
 }
 async function CartPayment({ account,id }: {account:Account;id:string}) {
   const { payment,applications } = await cashIncentivePayment(account,id);
   const messages:Record<string,string> = {
-    credited:payment.channel === "test" ? "Test payment confirmed" : "Payment verified", "risk review":"Payment under review", duplicate:"Payment requires reconciliation",
+    credited:payment.channel === "test" ? "Test payment confirmed" : payment.gateway_test_amount ? "Card test payment verified" : "Payment verified", "risk review":"Payment under review", duplicate:"Payment requires reconciliation",
     failed:"Payment did not complete", cancelled:"Payment cancelled",
   };
   const status = messages[payment.stage] || (payment.active ? "Awaiting payment confirmation" : "Checkout expired");
-  const resumeUrl = payment.active && payment.stage === "started" && checkoutMethod() === "sslcommerz" ? payment.url : null;
+  const resumeUrl = payment.active && payment.stage === "started" && checkoutMethod(applications[0]?.id) === "sslcommerz" ? payment.url : null;
   return <><Link className="text-link" href="/portal/cart">Back to Cash Incentive cart</Link>
     <Heading title="Cash Incentive payment" sub={reference(payment.id)}/>
     {(payment.active ||
       (payment.stage === "credited" && applications.some(row => row.state === "issuing"))) && <AwaitIssuance/>}
-    <section className="panel payment-panel"><div><h2>{status}</h2><p className="amount">৳{moneyLabel(payment.amount)}</p>
+    <section className="panel payment-panel"><div><h2>{status}</h2><p className="amount">৳{moneyLabel(payment.gateway_test_amount ?? payment.amount)}</p>
       {payment.reference && <p className="muted">Payment reference {payment.reference}</p>}</div>
       {resumeUrl && <a href={resumeUrl} className="btn">Continue to SSLCommerz</a>}</section>
     <section className="panel"><h2>Applications in this checkout</h2><div className="stack">

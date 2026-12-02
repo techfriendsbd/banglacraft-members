@@ -92,6 +92,7 @@ export function migrate() {
       create index if not exists payment_requests on payments(request_id);
       alter table payments alter column request_id drop not null;
       alter table payments add column if not exists checkout_company_id uuid references companies(id);
+      alter table payments add column if not exists gateway_test_amount integer check (gateway_test_amount between 10 and 99);
       do $$
       begin
         if not exists (select 1 from pg_constraint where conrelid='payments'::regclass and conname='payment_scope_check') then

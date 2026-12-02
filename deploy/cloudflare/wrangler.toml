@@ -1,0 +1,8 @@
+name = "banglacraft-payment-callbacks"
+main = "payment-callbacks.mjs"
+compatibility_date = "2026-11-01"
+workers_dev = true
+preview_urls = false
+
+[vars]
+PORTAL_ORIGIN = "https://members.banglacraft.org"

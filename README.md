@@ -24,6 +24,14 @@ The server uses root-owned copies of `deploy/compose.yaml` and `deploy/Caddyfile
 
 The app port binds to the VPS loopback interface. When DNS points `members.banglacraft.org` to the production VPS, set `COMPOSE_PROFILES=public` in the server environment file to enable Caddy. The next release starts the HTTPS proxy. Caddy obtains and renews the Let's Encrypt certificate through ACME, using the persistent `caddy-data` volume.
 
+### SSLCommerz callback routing
+
+The [Cloudflare Worker](deploy/cloudflare/payment-callbacks.mjs) forwards SSLCommerz callback POSTs to the portal and preserves its browser redirects. Run `npx wrangler deploy --temporary` from `deploy/cloudflare` for a short-lived `workers.dev` preview. Send a synthetic form POST with an invalid `tran_id` to `/api/payments/success` and expect a 303 to `https://members.banglacraft.org/portal/payment/status`. The corresponding POST to `/api/payments/ipn` should return `200 OK`. These probes create no payment attempts.
+
+For the permanent route, deploy the Worker in the organization’s Cloudflare account. Copy and verify the DNS records before switching nameservers. Use the proxied `banglacraft.org` record with XeonBD as the origin, and keep `members.banglacraft.org` pointing directly to Contabo. Use Full (strict) for the WordPress origin and attach `banglacraft.org/api/payments/*` as a Worker Route. If Cloudflare’s Browser Integrity Check blocks the gateway’s server notifications, exempt the callback paths only. Test WordPress, `www`, and mail after DNS delegation.
+
+Set `SSL_CALLBACK_ORIGIN=https://banglacraft.org` in the portal’s private environment after the route passes the synthetic probes. Check sandbox success and cancellation in a designated application. Confirm provider IPN delivery through the root domain before registering `https://banglacraft.org/api/payments/ipn` for live use. Check with SSLCommerz before replacing an existing IPN destination for the Store ID.
+
 ## Portal configuration and member register
 
 The public site and staff sign-in are available in the default deployment. In production, put runtime settings in the VPS's private `/opt/banglacraft-members/.portal.env` file. Restart the app service after changing it.
@@ -35,8 +43,11 @@ Members sign in with their four-digit ID and password. Member password recovery 
 | `PORTAL_OPEN=1` | Enable member sign-in and applicant registration after activation checks. |
 | `PORTAL_CASH_INCENTIVE=1` | With `PORTAL_OPEN` unset, enable Cash Incentive and its supporting profile and signature updates for verified members. |
 | `SMTP_URL`, `MAIL_FROM`, `ENQUIRY_TO` | Mail transport, approved sender, and Secretariat enquiry inbox. |
-| `SSL_MODE` | Set to `sandbox` for testbox verification or `live` once the store covers members.banglacraft.org. Leave unset to use staff-recorded office cash. |
-| `SSL_MEMBERSHIP_SANDBOX_REQUEST` | Optional UUID of one unpaid public application for a hosted sandbox checkout. Set `SSL_TEST_STORE` and `SSL_TEST_PASSWORD` while leaving `SSL_MODE` unset. The application's browser session displays the verified test result and review stages. Test verification is stored separately from the payment ledger. |
+| `SSL_MODE` | Use `sandbox` for testbox verification, `live-test` for authorized two-digit live checkout, or `live` for full-price checkout after handover. Leave unset to use staff-recorded office cash. |
+| `SSL_CALLBACK_ORIGIN` | HTTPS origin for SSLCommerz return and IPN URLs. Defaults to the portal origin. Browser returns still redirect to the portal origin. |
+| `SSL_TEST_REQUESTS` | Comma-separated request UUIDs for the two-digit card tests. Required for `live-test` checkout and optional in `sandbox`. Every request in a cart must be designated. |
+| `SSL_TEST_CARD_CHANNEL` | Direct card checkout channel used by the two-digit tests. Defaults to `visacard`. Use `mastercard` or `amexcard` for those cards. |
+| `SSL_MEMBERSHIP_SANDBOX_REQUEST` | Optional UUID of one unpaid public application for a hosted two-digit sandbox card checkout. Set `SSL_TEST_STORE` and `SSL_TEST_PASSWORD` while leaving `SSL_MODE` unset. The application's browser session displays the verified test result and review stages. Test verification is stored separately from the payment ledger. |
 | `SSL_TEST_STORE`, `SSL_TEST_PASSWORD` | Testbox credentials. |
 | `SSL_LIVE_STORE`, `SSL_LIVE_PASSWORD` | Live credentials. |
 | `SECRETARY_SIGNATURE`, `PRESIDENT_SIGNATURE`, `OFFICIAL_SEAL` | Absolute paths under `/run/banglacraft` to the approved JPEG or PNG files. The container reads them from the VPS's private directory. |
@@ -59,13 +70,13 @@ Staff and vendors use their work email address or an assigned username of at lea
 
 A Super Admin signs in through the Back Office and lands on **Staff accounts**. This role manages staff and vendor profiles, ordinary role assignments, access, and temporary passwords. It has no application, document, payment, member-register, or workflow access. Assign it on a dedicated roster row with `superadmin` as the sole role and leave `office` blank.
 
-Register the production IPN URL `https://members.banglacraft.org/api/payments/ipn` with SSLCommerz. Confirm a completed testbox transaction and review the official certificate layouts, the Cash Incentive declaration wording, and the remaining 12 tariff bands before opening the portal. The seeded tariff covers the 27 verified bands. Choose a Secretary with Approver access to publish new effective-dated fee versions.
+Register `/api/payments/ipn` on the configured callback origin with SSLCommerz. In `live-test` mode use only approved test records. A test charges the first two digits of the application fee or combined cart total, offers cards only, and follows the normal workflow when verified. The card charge is excluded from official collections. Settle or cancel test checkouts before switching to `live` at handover. Confirm a completed testbox transaction and review the official certificate layouts, the Cash Incentive declaration wording, and the remaining 12 tariff bands before opening the portal. The seeded tariff covers the 27 verified bands. Choose a Secretary with Approver access to publish new effective-dated fee versions.
 
 The Cash Incentive cart at `/portal/cart` lists submitted applications. Members select approved charges for one SSLCommerz checkout. The portal records the amount allocated to each application and releases a separate certificate for each once the full payment is verified. Back Office staff can still record office cash against individual applications.
 
 In the Back Office, an Admin sets the approved domestic-material threshold under **Cash Incentive settings**. Members can save drafts while the setting is empty. Submission requires the current declaration and records the full text for review and certificate issuance.
 
-For a Cash Incentive release, configure `SSL_MODE=live`, the live store credentials, the production mail sender, and the Secretary and President signatures and official seal. Confirm the live store is approved for `members.banglacraft.org` and register its IPN URL. Enable verified member accounts with confirmed membership status and dues, and provision staff for intake, review, and approval. Set `PORTAL_CASH_INCENTIVE=1` and recreate the app container when those inputs are ready.
+For a Cash Incentive release, configure `SSL_MODE=live`, the live store credentials, the production mail sender, and the Secretary and President signatures and official seal. Confirm SSLCommerz approves the portal and its configured callback origin, then register the matching IPN URL. Enable verified member accounts with confirmed membership status and dues, and provision staff for intake, review, and approval. Set `PORTAL_CASH_INCENTIVE=1` and recreate the app container when those inputs are ready.
 
 The public Banglacraft logo and handicraft photographs are from the association's public home page. The interface follows the accessibility and responsive interaction guidance from [UI/UX Pro Max](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill).
 

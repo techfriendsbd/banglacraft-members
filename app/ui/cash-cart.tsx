@@ -2,21 +2,23 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { moneyLabel } from "../../lib/catalog";
+import { cardTestAmount, moneyLabel } from "../../lib/catalog";
 import type { CheckoutMethod } from "../../lib/payments";
 import { CheckoutForm } from "./forms";
 import { FieldGroup } from "./form-validation";
 import { Status } from "./common";
 
 type Application = {
-  id:string; reference:string; state:string; amount:number; payment_id:string | null; payment_stage:string | null;
+  id:string; reference:string; state:string; amount:number; payment_id:string | null; payment_stage:string | null; cardTest:boolean;
 };
 
 export function CashCart({ applications, method }: {applications:Application[];method:CheckoutMethod}) {
   const [selection,setSelection] = useState<Set<string> | null>(null);
-  const isPayable = (row:Application) => row.state === "payment" && !row.payment_id;
+  const cardTest = method === "sslcommerz" && applications.some(row => row.cardTest);
+  const isPayable = (row:Application) => row.state === "payment" && !row.payment_id && (!cardTest || row.cardTest);
   const selected = applications.filter(row => isPayable(row) && (selection?.has(row.id) ?? true));
-  const total = selected.reduce((amount,row) => amount + row.amount,0);
+  const approvedTotal = selected.reduce((amount,row) => amount + row.amount,0);
+  const total = cardTest ? cardTestAmount(approvedTotal) : approvedTotal;
   const hasPayable = applications.some(isPayable);
   const showSelection = method && hasPayable;
 
@@ -42,9 +44,9 @@ export function CashCart({ applications, method }: {applications:Application[];m
       </tr>)}</tbody>
     </table></div>;
 
-  return method && hasPayable ? <CheckoutForm method={method} amount={total}>
+  return method && hasPayable ? <CheckoutForm method={method} amount={total} label={cardTest ? "Pay by card" : undefined}>
     <FieldGroup name="ids" legend="Applications to pay for" className="cart-checkout-options">{table}</FieldGroup>
-    <div aria-live="polite" className="cart-total"><strong>Checkout total</strong><p className="amount">৳{moneyLabel(total)}</p></div>
+    <div aria-live="polite" className="cart-total"><strong>{cardTest ? "Card test checkout total" : "Checkout total"}</strong><p className="amount">৳{moneyLabel(total)}</p></div>
   </CheckoutForm> : <>
     {table}
     {!method && hasPayable && <p className="muted">Contact the Secretariat to pay at the Banglacraft office.</p>}

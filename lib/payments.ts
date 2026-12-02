@@ -3,15 +3,32 @@ import type { PoolClient } from "pg";
 import { appOrigin, check, checkField, checkFields, hasRole, idString, isoDate, manualTesting, mayRead, reference, requestOpen, restricted, transaction, query, type Account, type PortalRequest } from "./db";
 import { actionFieldIssues } from "./action-validation";
 import { rateLimit } from "./auth";
+import { cardTestAmount } from "./catalog";
 import { audit, creditRequest } from "./workflow";
 
 type Payment = {
   id: string; request_id: string | null; checkout_company_id: string | null;
-  channel: string; stage: string; amount: number; actors: { url?: string; session?: string };
+  channel: string; stage: string; amount: number; gateway_test_amount: number | null;
+  actors: { url?: string; session?: string };
 };
 type CoveredRequest = PortalRequest & { allocated: number };
 type Gateway = {store:string;secret:string;base:string};
 const sandboxOrigin = "https://sandbox.sslcommerz.com";
+function testCardChannel() {
+  const channel = process.env.SSL_TEST_CARD_CHANNEL || "visacard";
+  check(["visacard","mastercard","amexcard"].includes(channel),"Select a supported card channel for testing.",503);
+  return channel;
+}
+
+function callbackOrigin() {
+  const configured = process.env.SSL_CALLBACK_ORIGIN;
+  if (!configured) return appOrigin();
+  check(URL.canParse(configured),"The payment callback address is invalid.",503);
+  const url = new URL(configured);
+  check(url.protocol === "https:" && (configured === url.origin || configured === url.origin + "/"),
+    "The payment callback address must be an HTTPS origin.",503);
+  return url.origin;
+}
 
 function sandboxGateway():Gateway|undefined {
   const {SSL_TEST_STORE:store,SSL_TEST_PASSWORD:secret} = process.env;
@@ -21,12 +38,20 @@ function sandboxGateway():Gateway|undefined {
 function gateway():Gateway|undefined {
   const mode = process.env.SSL_MODE;
   if (mode === "sandbox") return sandboxGateway();
-  if (mode !== "live" || process.env.PORTAL_TEST === "1") return;
+  if ((mode !== "live" && mode !== "live-test") || process.env.PORTAL_TEST === "1") return;
   const {SSL_LIVE_STORE:store,SSL_LIVE_PASSWORD:secret} = process.env;
   if (store && secret) return {store,secret,base:"https://securepay.sslcommerz.com"};
 }
 export type CheckoutMethod = "sslcommerz" | "test" | null;
-export const checkoutMethod = ():CheckoutMethod => gateway() ? "sslcommerz" : manualTesting() ? "test" : null;
+const scopedCardTesting = () => process.env.SSL_MODE === "live-test" ||
+  (process.env.SSL_MODE === "sandbox" && !!process.env.SSL_TEST_REQUESTS?.trim());
+export function cardTestRequest(id: string): boolean {
+  return scopedCardTesting() && !!process.env.SSL_TEST_REQUESTS?.split(",").some(value => value.trim().toLowerCase() === id);
+}
+export function checkoutMethod(id?: string): CheckoutMethod {
+  if (gateway()) return !scopedCardTesting() || (id && cardTestRequest(id)) ? "sslcommerz" : null;
+  return !scopedCardTesting() && manualTesting() ? "test" : null;
+}
 
 function membershipSandboxConfig() {
   const id = process.env.SSL_MEMBERSHIP_SANDBOX_REQUEST?.toLowerCase();
@@ -53,10 +78,10 @@ export async function membershipSandboxReturn(outcome:NonNullable<ReturnType<typ
   if (!sandbox || typeof tran!=="string" || !/^SB[a-f\d]{26}$/.test(tran)) return;
   // The guest session selects the application on return. Sandbox verification never credits the payment ledger.
   const path = "/portal/application?sandbox-payment=";
-  if (outcome!=="success") return path+outcome;
-  const validationId = form.get("val_id");
   const [attempt] = await query<{amount:number;verified_at:Date|null}>(`select amount,verified_at from membership_sandbox_attempts
     where transaction_id=$1 and request_id=$2`,[tran,sandbox.id]);
+  if (outcome!=="success") return attempt ? path+outcome : undefined;
+  const validationId = form.get("val_id");
   if (!attempt || typeof validationId!=="string" || !validationIdPattern.test(validationId)) return path+"unverified";
   if (attempt.verified_at) return path+outcome;
   const result = await validatedPayment(sandbox.config,validationId,tran,attempt.amount);
@@ -66,12 +91,17 @@ export async function membershipSandboxReturn(outcome:NonNullable<ReturnType<typ
   return path+outcome;
 }
 
-async function hostedCheckout(config:Gateway, payload:URLSearchParams) {
+async function hostedCheckout(config:Gateway, payload:URLSearchParams, cardChannel?:string) {
   payload.set("store_id",config.store);
   payload.set("store_passwd",config.secret);
+  if (cardChannel) payload.set("multi_card_name",cardChannel);
   const response = await fetch(config.base+"/gwprocess/v4/api.php",{method:"POST",body:payload,signal:AbortSignal.timeout(12000)});
   const result = await response.json();
-  const target = new URL(String(result.GatewayPageURL));
+  // The general hosted page can still offer wallets when the store ignores multi_card_name.
+  const location = cardChannel ? (Array.isArray(result.desc) ? result.desc : [])
+    .find((channel: {gw?:string;redirectGatewayURL?:string}) => channel?.gw === cardChannel)?.redirectGatewayURL : result.GatewayPageURL;
+  check(typeof location === "string" && URL.canParse(location),"The gateway could not start payment.",502);
+  const target = new URL(location);
   check(response.ok && result.status === "SUCCESS" && target.protocol === "https:" &&
     target.hostname.endsWith(".sslcommerz.com") && !target.username && !target.password,"The gateway could not start payment.",502);
   return {url:target.href,session:result.sessionkey};
@@ -84,19 +114,22 @@ export async function startMembershipSandbox(account:Account, value:unknown) {
   const [row] = await query<{amount:number}>("select amount from requests where id=$1 and account_id=$2 and kind='membership' and state='payment'",[id,account.id]);
   check(row && row.amount>0,"This application is unavailable for a test payment.",404);
   await rateLimit("membership-sandbox",account.id,20);
-  const callback = appOrigin()+"/api/payments/sandbox-";
+  const callback = callbackOrigin()+"/api/payments/sandbox-";
+  const cardChannel = testCardChannel();
+  const amount = cardTestAmount(row.amount);
+  check(amount>=10,"The card test needs at least two digits in the approved fee.",409);
   const tran = "SB"+randomBytes(13).toString("hex");
   const payload = new URLSearchParams({
-    total_amount:String(row.amount),currency:"BDT",tran_id:tran,
-    success_url:callback+"success",fail_url:callback+"failure",cancel_url:callback+"cancel",
+    total_amount:String(amount),currency:"BDT",tran_id:tran,
+    success_url:callback+"success",fail_url:callback+"failure",cancel_url:callback+"cancel",ipn_url:callback+"ipn",
     product_name:"Banglacraft membership test payment",product_category:"Test",product_profile:"non-physical-goods",
     cus_name:"Synthetic Payment Test",cus_email:"payment-test@example.test",cus_phone:"01700000000",
     cus_add1:"Dhaka",cus_country:"Bangladesh",shipping_method:"NO",num_of_item:"1",
   });
   try {
-    const {url} = await hostedCheckout(sandbox.config,payload);
+    const {url} = await hostedCheckout(sandbox.config,payload,cardChannel);
     check(new URL(url).origin===sandboxOrigin,"The sandbox returned an invalid checkout address.",502);
-    await query("insert into membership_sandbox_attempts(transaction_id,request_id,amount) values($1,$2,$3)",[tran,id,row.amount]);
+    await query("insert into membership_sandbox_attempts(transaction_id,request_id,amount) values($1,$2,$3)",[tran,id,amount]);
     return {path:url};
   } catch {
     check(false,"SSLCommerz could not open its sandbox checkout. Try again later.",502);
@@ -123,12 +156,12 @@ async function selectCheckout(client: PoolClient, account: Account, body: Record
   check(amount <= 2147483647,"Select fewer applications for this checkout.");
   return { cart,ids,rows,previous,amount };
 }
-async function createCheckout(client: PoolClient, account: Account, selection: Awaited<ReturnType<typeof selectCheckout>>, tran: string | null) {
+async function createCheckout(client: PoolClient, account: Account, selection: Awaited<ReturnType<typeof selectCheckout>>, tran: string | null, gatewayTestAmount: number | null = null) {
   const {cart,rows,ids,amount,previous} = selection;
   check(!previous,"A payment for this selection is already being processed. Refresh to see its status.",409);
-  const { rows:[payment] } = await client.query<Payment>(`insert into payments(request_id,checkout_company_id,channel,stage,amount,gateway_id,reference)
-    values($1,$2,$3,'created',$4,$5,$6) returning *`,[cart ? null : rows[0].id,cart ? account.company_id : null,
-    tran ? "online" : "test",amount,tran,tran ? null : "Test confirmation"]);
+  const { rows:[payment] } = await client.query<Payment>(`insert into payments(request_id,checkout_company_id,channel,stage,amount,gateway_id,reference,gateway_test_amount)
+    values($1,$2,$3,'created',$4,$5,$6,$7) returning *`,[cart ? null : rows[0].id,cart ? account.company_id : null,
+    tran ? "online" : "test",amount,tran,tran ? null : "Test confirmation",gatewayTestAmount]);
   if (cart) {
     await client.query(`insert into payment_allocations(payment_id,request_id,amount)
       select $1,id,amount from requests where id=any($2::uuid[])`,[payment.id,ids]);
@@ -138,16 +171,20 @@ async function createCheckout(client: PoolClient, account: Account, selection: A
 export async function startPayment(account: Account, body: Record<string, unknown>) {
   const config = gateway();
   check(config,"Online payment is currently unavailable. Contact the office about paying in person.",503);
+  const origin = callbackOrigin();
   const attempt = await transaction(async client => {
     const selection = await selectCheckout(client,account,body);
-    const {cart,rows,previous,amount} = selection;
+    const {cart,ids,rows,previous,amount} = selection;
+    const test = scopedCardTesting();
+    check(!test || ids.every(cardTestRequest),"Online card testing is unavailable for this selection.",403);
     if (!cart && previous?.stage === "started" && previous.actors.url) return { url:previous.actors.url };
+    const cardChannel = test ? testCardChannel() : undefined;
+    const testAmount = cardChannel ? cardTestAmount(amount) : null;
     const tran = "BC" + randomBytes(13).toString("hex");
-    const payment = await createCheckout(client,account,selection,tran);
-    return { row:rows[0],tran,amount,product:cart ? `Cash Incentive ${reference(payment.id)}` : reference(rows[0].id) };
+    const payment = await createCheckout(client,account,selection,tran,testAmount);
+    return { row:rows[0],tran,amount:testAmount ?? amount,cardChannel,product:cart ? `Cash Incentive ${reference(payment.id)}` : reference(rows[0].id) };
   });
   if (!attempt.row) return { path:attempt.url };
-  const origin = appOrigin();
   const [company] = await query("select profile from companies where id=$1",[attempt.row.company_id]);
   const details = company?.profile || attempt.row.data;
   const phone = String(details.phone || "").replace(/[^0-9+]/g,"");
@@ -163,7 +200,7 @@ export async function startPayment(account: Account, body: Record<string, unknow
     cus_add1:String(details.address || "Bangladesh").slice(0,50),cus_country:"Bangladesh",shipping_method:"NO",num_of_item:"1",
   });
   try {
-    const checkout = await hostedCheckout(config,payload);
+    const checkout = await hostedCheckout(config,payload,attempt.cardChannel);
     await query("update payments set stage='started',actors=$2 where gateway_id=$1 and stage='created'",
       [attempt.tran,JSON.stringify(checkout)]);
     return { path:checkout.url };
@@ -191,7 +228,7 @@ async function credit(client: PoolClient, payment: Payment, rows: CoveredRequest
   await client.query("update payments set stage='credited',settled_at=now() where id=$1",[payment.id]);
   const issuingIds: string[] = [];
   for (const row of rows) {
-    if (await creditRequest(client,payment.id,row,actor,payment.channel === "test")) issuingIds.push(row.id);
+    if (await creditRequest(client,payment.id,row,actor,payment.channel === "test" || payment.gateway_test_amount !== null)) issuingIds.push(row.id);
   }
   return issuingIds;
 }
@@ -248,7 +285,7 @@ export async function gatewayNotification(event: string, form: FormData) {
   if (!config || !["success","ipn"].includes(event) || !validationIdPattern.test(validationId)) {
     return { path,issuingIds:[] };
   }
-  const result = await validatedPayment(config,validationId,tran,attempt.amount);
+  const result = await validatedPayment(config,validationId,tran,attempt.gateway_test_amount ?? attempt.amount);
   if (!result) return { path,issuingIds:[] };
   const issuingIds = await transaction(async client => {
     const rows = await lockCoveredRequests(client,attempt.id);
@@ -312,7 +349,7 @@ export async function cashAction(account: Account, body: Record<string, unknown>
       check(payment.stage === "refund due","This payment is unavailable for a refund.",409);
       checkField(refund,"reference","Enter the completed refund receipt reference.",409);
       await client.query("update payments set stage='refunded',refunded_at=now() where id=$1",[payment.id]);
-      await audit(client,row,account,stage,"Full refund recorded",{ reference:refund, amount:payment.amount });
+      await audit(client,row,account,stage,"Full refund recorded",{ reference:refund, amount:payment.gateway_test_amount ?? payment.amount });
       return { id,issuingIds:[] };
     }
     check(row.state === "payment","There is no payment due.",409);

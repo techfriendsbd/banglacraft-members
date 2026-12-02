@@ -159,6 +159,10 @@ export function fiscalYear(date = new Date()) {
   const year = Number(dhaka.find(part => part.type === "year")?.value);
   return year + (Number(dhaka.find(part => part.type === "month")?.value) >= 7 ? 1 : 0);
 }
+export function cardTestAmount(amount: number) {
+  return Number(String(amount).slice(0, 2));
+}
+
 export function moneyLabel(amount: number) {
   return new Intl.NumberFormat("en-BD", { maximumFractionDigits: 2 }).format(amount);
 }

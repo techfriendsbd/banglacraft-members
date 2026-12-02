@@ -7,12 +7,16 @@ export async function POST(request: Request, context: { params: Promise<{ event:
   const { event } = await context.params;
   const length = Number(request.headers.get("content-length"));
   const sandboxOutcome = event.startsWith("sandbox-") ? sandboxPaymentOutcome(event.slice("sandbox-".length)) : undefined;
-  if ((!sandboxOutcome && !["success","failure","cancel","ipn"].includes(event)) || !length || length > 64000) return new Response(null,{ status:400 });
+  const sandboxIpn = event === "sandbox-ipn";
+  if ((!sandboxOutcome && !sandboxIpn && !["success","failure","cancel","ipn"].includes(event)) || !length || length > 64000) return new Response(null,{ status:400 });
   try {
     const form = await request.formData();
-    if (sandboxOutcome) {
-      const path = await membershipSandboxReturn(sandboxOutcome,form);
-      return path ? Response.redirect(new URL(path,appOrigin()),303) : new Response(null,{status:404});
+    if (sandboxOutcome || sandboxIpn) {
+      const status = form.get("status");
+      const path = await membershipSandboxReturn(sandboxOutcome ?? (status === "FAILED" ? "failure" : status === "CANCELLED" ? "cancel" : "success"),form);
+      if (!path) return new Response(null,{status:404});
+      if (sandboxIpn) return path.endsWith("=unverified") ? new Response(null,{status:400}) : new Response("OK");
+      return Response.redirect(new URL(path,appOrigin()),303);
     }
     const result = await gatewayNotification(event,form);
     if (result.issuingIds.length) after(() => issueRequests(result.issuingIds));

@@ -20,8 +20,8 @@ export const cashIncentiveCart = (account: Account) => query<{
 export async function cashIncentivePayment(account: Account, value: string) {
   const id = idString(value);
   const [payment] = await query<{
-    id:string; stage:string; channel:string; amount:number; reference:string | null; url:string | null; active:boolean | null;
-  }>(`select p.id,p.stage,p.channel,p.amount,p.reference,p.actors->>'url' as url,
+    id:string; stage:string; channel:string; amount:number; gateway_test_amount:number | null; reference:string | null; url:string | null; active:boolean | null;
+  }>(`select p.id,p.stage,p.channel,p.amount,p.gateway_test_amount,p.reference,p.actors->>'url' as url,
     (select bool_or(active_online) from request_payments where id=p.id) as active
     from payments p where p.id=$1 and (p.channel='online' or ($3 and p.channel='test')) and (p.checkout_company_id=$2 or exists (
       select 1 from requests r where r.id=p.request_id and r.company_id=$2 and r.kind='cash-incentive'))`,[id,account.company_id,manualTesting()]);
@@ -60,7 +60,9 @@ export async function requestDetails(account: Account, value: string) {
     check(hasRole(account,"approver") && ["approver","payment","issuing","issued","declined"].includes(row.state),"Request not found.",404);
     const safe: PortalRequest = { id:row.id,account_id:"",company_id:null,kind:row.kind,state:row.state,amount:row.amount,year:row.year,created_at:row.created_at,updated_at:row.updated_at,
       data:{}, summary:{ fob:row.summary.fob,ceiling:row.summary.ceiling,review:row.summary.review }, signature:null };
-    const payments = await query("select id,stage,channel,amount from request_payments where request_id=$1 and stage in ('reviewed','risk review','duplicate')",[row.id]);
+    const payments = await query(`select rp.id,rp.stage,rp.channel,rp.amount,p.gateway_test_amount
+      from request_payments rp join payments p on p.id=rp.id
+      where rp.request_id=$1 and rp.stage in ('reviewed','risk review','duplicate')`,[row.id]);
     return { row:safe,assets:[],timeline:[],payments,certificate:null,limited:true };
   }
   const [assets,timeline,payments,cert] = await Promise.all([
@@ -69,8 +71,10 @@ export async function requestDetails(account: Account, value: string) {
       case when $2 then a.detail else jsonb_build_object('note',case when a.action in ('Corrections requested','Declined') then a.detail->>'note' end) end as detail,
       case when $2 then ac.name else null end as actor from audit a left join accounts ac on ac.id=a.actor
       where request_id=$1 and ($2 or a.action not in ('AI letter draft created','Request details edited')) order by a.id desc`,[id,account.kind === "staff"]),
-    query(`select id,stage,channel,amount,reference,receipt_date::text,settled_at,active_online from request_payments
-      where request_id=$1 and (stage not in ('created','failed') or ($2 and active_online)) order by created_at desc`,[id,["cash-incentive","membership"].includes(row.kind)]),
+    query(`select rp.id,rp.stage,rp.channel,rp.amount,p.gateway_test_amount,rp.reference,rp.receipt_date::text,rp.settled_at,rp.active_online
+      from request_payments rp join payments p on p.id=rp.id
+      where rp.request_id=$1 and (rp.stage not in ('created','failed') or ($2 and rp.active_online))
+      order by rp.created_at desc`,[id,["cash-incentive","membership"].includes(row.kind)]),
     query("select id,kind,issued_on::text from certificates where request_id=$1",[id]),
   ]);
   return { row,assets,timeline,payments,certificate:cert[0],limited:false };
@@ -88,7 +92,8 @@ export async function report(start: string, end: string, year = fiscalYear()) {
     query(`with ledger as (
       select r.kind,p.channel,p.amount,coalesce(p.receipt_date,(p.settled_at at time zone 'Asia/Dhaka')::date) as credited,
       (p.refunded_at at time zone 'Asia/Dhaka')::date as refunded from request_payments p join requests r on r.id=p.request_id
-      where p.stage in ('credited','refund due','refunded')
+      join payments checkout on checkout.id=p.id
+      where p.stage in ('credited','refund due','refunded') and checkout.gateway_test_amount is null
       union all select 'renewal','historical',amount,receipt_date,null from historical_receipts
     ) select kind,channel,coalesce(sum(amount) filter(where credited between $1 and $2),0)::int as gross,
       coalesce(sum(amount) filter(where refunded between $1 and $2),0)::int as refunds from ledger
