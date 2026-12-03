@@ -216,13 +216,12 @@ body:has(.attachment-dialog[open]){overflow:hidden}
 .attachment-controls{column-gap:14px}
 .attachment-tools output,.attachment-toolbar>output{color:var(--muted);font-size:.85rem;font-variant-numeric:tabular-nums}
 .attachment-toolbar button:disabled{opacity:.4;cursor:default}
-.attachment-viewport{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;touch-action:none;background:var(--quiet)}
+.attachment-viewport{flex:1;min-height:0;overflow:hidden;overscroll-behavior:contain;touch-action:none;background:var(--quiet)}
 .attachment-viewport:focus-visible{outline-offset:-4px}
 .attachment-viewport.can-pan{cursor:grab}
 .attachment-viewport.is-panning{cursor:grabbing;user-select:none}
-.attachment-stage{width:max-content;height:max-content;min-width:100%;min-height:100%;display:grid;place-items:center;padding:16px}
-.attachment-frame{position:relative}
-.attachment-media{position:absolute;left:50%;top:50%;display:grid;place-items:stretch;user-select:none}
+.attachment-stage{position:relative;width:100%;height:100%;display:grid;place-items:center;padding:16px}
+.attachment-media{position:absolute;display:grid;place-items:stretch;user-select:none}
 .attachment-media img,.attachment-media canvas{display:block;width:100%;height:100%;max-width:none;pointer-events:none;background:white}
 .attachment-media img{object-fit:contain}
 .attachment-password{max-width:min(300px,75vw);padding:16px;background:var(--surface);border:1px solid var(--line);border-radius:8px}

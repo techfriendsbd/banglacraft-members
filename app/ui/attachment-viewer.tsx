@@ -2,12 +2,14 @@
 
 import { ChevronLeft, ChevronRight, FileText, Maximize, Minus, Plus, RotateCcw, RotateCw, X } from "lucide-react";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
-import { useEffect, useId, useRef, useState, type PointerEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type PointerEvent } from "react";
 
 export type SupportingFile = { name: string; mime: string; href: string; label?: string };
 export type SupportingGroup = { label?: string; files: SupportingFile[] };
 const previewTypes = ["application/pdf", "image/jpeg", "image/png"];
 const unavailable = "This attachment could not be opened. Close the viewer and try again.";
+const fitView = {zoom:1,x:0,y:0};
+const panKeys:Record<string,readonly [number,number]> = {ArrowLeft:[-40,0],ArrowRight:[40,0],ArrowUp:[0,-40],ArrowDown:[0,40]};
 
 export function SupportingDocuments({ groups, preview }: { groups: SupportingGroup[]; preview: boolean }) {
   const [selected,setSelected] = useState<number|null>(null);
@@ -58,12 +60,16 @@ function PdfCanvas({ page, scale, error }: { page: PDFPageProxy; scale: number; 
     const { width,height } = page.getViewport({scale:1});
     const renderScale = Math.min(scale*window.devicePixelRatio, 4096/Math.max(width,height), Math.sqrt(12000000/(width*height)));
     const viewport = page.getViewport({scale:renderScale});
-    canvas.width = Math.max(1,Math.ceil(viewport.width));
-    canvas.height = Math.max(1,Math.ceil(viewport.height));
+    let task: ReturnType<PDFPageProxy["render"]> | undefined;
     let active = true;
-    const task = page.render({canvas,viewport});
-    void task.promise.catch(() => { if (active) error(unavailable); });
-    return () => { active = false; task.cancel(); };
+    // Let the existing bitmap scale with the gesture before repainting it at the new resolution.
+    const repaint = window.setTimeout(() => {
+      canvas.width = Math.max(1,Math.ceil(viewport.width));
+      canvas.height = Math.max(1,Math.ceil(viewport.height));
+      task = page.render({canvas,viewport});
+      void task.promise.catch(() => { if (active) error(unavailable); });
+    },90);
+    return () => { active = false; window.clearTimeout(repaint); task?.cancel(); };
   },[page,scale,error]);
   return <canvas ref={ref} role="img" aria-label={`PDF page ${page.pageNumber}`}/>;
 }
@@ -77,12 +83,12 @@ function DocumentPreview({ file }: { file: SupportingFile }) {
   const [image,setImage] = useState<{width:number;height:number}>();
   const [error,setError] = useState("");
   const [password,setPassword] = useState<{ enter: (value: string) => void; incorrect: boolean }>();
-  const [zoom,setZoom] = useState(1);
+  const [view,setView] = useState(fitView);
   const [rotations,setRotations] = useState<Record<number,number>>({});
   const [area,setArea] = useState({width:0,height:0});
   const [panning,setPanning] = useState(false);
   const viewport = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ id:number;x:number;y:number;left:number;top:number }>(null);
+  const drag = useRef<{ id:number;pointerX:number;pointerY:number;startX:number;startY:number }>(null);
 
   useEffect(() => {
     if (!isPdf) return;
@@ -130,18 +136,50 @@ function DocumentPreview({ file }: { file: SupportingFile }) {
   const naturalHeight = dimensions?.height ?? 0;
   const rotatedWidth = sideways ? naturalHeight : naturalWidth;
   const rotatedHeight = sideways ? naturalWidth : naturalHeight;
-  const scale = dimensions && area.width && area.height ?
-    zoom*Math.min(Math.max(1,area.width-32)/rotatedWidth,Math.max(1,area.height-32)/rotatedHeight,2) : 0;
+  const fittedScale = dimensions && area.width && area.height ?
+    Math.min(Math.max(1,area.width-32)/rotatedWidth,Math.max(1,area.height-32)/rotatedHeight,2) : 0;
+  const scale = fittedScale*view.zoom;
+  const canInteract = scale>0 && !error;
+  const withinView = useCallback((position:typeof fitView) => {
+    const width = rotatedWidth*fittedScale*position.zoom;
+    const height = rotatedHeight*fittedScale*position.zoom;
+    // Leave an edge in reach when the document is dragged toward the sides.
+    const limitX = Math.max(0,(area.width+width)/2-Math.min(32,width));
+    const limitY = Math.max(0,(area.height+height)/2-Math.min(32,height));
+    return {...position,x:Math.min(limitX,Math.max(-limitX,position.x)),y:Math.min(limitY,Math.max(-limitY,position.y))};
+  },[rotatedWidth,rotatedHeight,fittedScale,area.width,area.height]);
+  const position = withinView(view);
 
-  function fit() {
-    setZoom(1);
-    viewport.current?.scrollTo(0,0);
-  }
+  const zoomAt = useCallback((factor:number,anchorX=0,anchorY=0) => {
+    setView(previous => {
+      const current = withinView(previous);
+      const zoom = Math.min(5,Math.max(0.5,current.zoom*factor));
+      if (zoom===current.zoom) return previous;
+      const ratio = zoom/current.zoom;
+      return withinView({zoom,x:anchorX+(current.x-anchorX)*ratio,y:anchorY+(current.y-anchorY)*ratio});
+    });
+  },[withinView]);
+
+  useEffect(() => {
+    const node = viewport.current;
+    if (!node || !canInteract) return;
+    const onWheel = (event:WheelEvent) => {
+      if (!event.deltaY) return;
+      event.preventDefault();
+      if (drag.current) return;
+      const bounds = node.getBoundingClientRect();
+      const unit = event.deltaMode===1 ? 16 : event.deltaMode===2 ? bounds.height : 1;
+      const delta = Math.max(-300,Math.min(300,event.deltaY*unit));
+      zoomAt(Math.exp(-delta/450),event.clientX-bounds.left-bounds.width/2,event.clientY-bounds.top-bounds.height/2);
+    };
+    node.addEventListener("wheel",onWheel,{passive:false});
+    return () => node.removeEventListener("wheel",onWheel);
+  },[canInteract,zoomAt]);
 
   function changePage(number:number) {
     setError("");
     setPageNumber(number);
-    viewport.current?.scrollTo(0,0);
+    setView(current => ({...current,x:0,y:0}));
   }
 
   function rotate(angle:number) {
@@ -150,10 +188,11 @@ function DocumentPreview({ file }: { file: SupportingFile }) {
 
   function startPan(event:PointerEvent<HTMLDivElement>) {
     const node = event.currentTarget;
-    if (!event.isPrimary || event.button!==0 || !scale || error ||
-        (node.scrollWidth<=node.clientWidth && node.scrollHeight<=node.clientHeight)) return;
+    if (!event.isPrimary || (event.button!==0 && event.button!==1) || !canInteract) return;
+    event.preventDefault();
+    node.focus({preventScroll:true});
     node.setPointerCapture(event.pointerId);
-    drag.current = {id:event.pointerId,x:event.clientX,y:event.clientY,left:node.scrollLeft,top:node.scrollTop};
+    drag.current = {id:event.pointerId,pointerX:event.clientX,pointerY:event.clientY,startX:position.x,startY:position.y};
     setPanning(true);
   }
 
@@ -165,23 +204,33 @@ function DocumentPreview({ file }: { file: SupportingFile }) {
         <button className="icon-button" type="button" aria-label="Next page" title="Next page" disabled={!pdf || pageNumber>=pdf.numPages} onClick={() => changePage(pageNumber+1)}><ChevronRight size={20}/></button>
       </div>}
       <div className="attachment-tools" role="group" aria-label="Zoom">
-        <button className="icon-button" type="button" aria-label="Zoom out" title="Zoom out" disabled={!scale || !!error || zoom<=0.5} onClick={() => setZoom(value => Math.max(0.5,value/1.25))}><Minus size={20}/></button>
-        <output aria-label="Zoom level">{Math.round(zoom*100)}%</output>
-        <button className="icon-button" type="button" aria-label="Zoom in" title="Zoom in" disabled={!scale || !!error || zoom>=5} onClick={() => setZoom(value => Math.min(5,value*1.25))}><Plus size={20}/></button>
-        <button className="icon-button" type="button" aria-label="Fit to window" title="Fit to window" disabled={!scale || !!error} onClick={fit}><Maximize size={18}/></button>
+        <button className="icon-button" type="button" aria-label="Zoom out" title="Zoom out" disabled={!canInteract || view.zoom<=0.5} onClick={() => zoomAt(1/1.25)}><Minus size={20}/></button>
+        <output aria-label="Zoom level">{Math.round(view.zoom*100)}%</output>
+        <button className="icon-button" type="button" aria-label="Zoom in" title="Zoom in" disabled={!canInteract || view.zoom>=5} onClick={() => zoomAt(1.25)}><Plus size={20}/></button>
+        <button className="icon-button" type="button" aria-label="Fit to window" title="Fit to window" disabled={!canInteract} onClick={() => setView(fitView)}><Maximize size={18}/></button>
       </div>
       <div className="attachment-tools" role="group" aria-label="Rotation">
         <button className="icon-button" type="button" aria-label="Rotate left" title="Rotate left" disabled={!scale || !!error} onClick={() => rotate(-90)}><RotateCcw size={18}/></button>
         <button className="icon-button" type="button" aria-label="Rotate right" title="Rotate right" disabled={!scale || !!error} onClick={() => rotate(90)}><RotateCw size={18}/></button>
       </div>
     </div>
-    <div ref={viewport} role="region" aria-label="Document view" tabIndex={0}
-      className={`attachment-viewport${panning ? " is-panning" : zoom>1 ? " can-pan" : ""}`}
+    <div ref={viewport} role="region" aria-label="Document view" aria-description="Drag or use arrow keys to pan. Scroll to zoom." tabIndex={0}
+      className={`attachment-viewport${panning ? " is-panning" : canInteract ? " can-pan" : ""}`}
       onPointerDown={startPan} onPointerMove={event => {
-        if (drag.current?.id!==event.pointerId) return;
-        event.currentTarget.scrollLeft = drag.current.left+drag.current.x-event.clientX;
-        event.currentTarget.scrollTop = drag.current.top+drag.current.y-event.clientY;
-      }} onLostPointerCapture={() => { drag.current = null; setPanning(false); }}>
+        const start = drag.current;
+        if (start?.id!==event.pointerId) return;
+        const x = start.startX+event.clientX-start.pointerX;
+        const y = start.startY+event.clientY-start.pointerY;
+        setView(current => withinView({...current,x,y}));
+      }} onLostPointerCapture={() => { drag.current = null; setPanning(false); }} onKeyDown={event => {
+        const step = panKeys[event.key];
+        if (!canInteract || event.target!==event.currentTarget || !step) return;
+        event.preventDefault();
+        setView(previous => {
+          const current = withinView(previous);
+          return withinView({...current,x:current.x+step[0],y:current.y+step[1]});
+        });
+      }}>
       <div className="attachment-stage">
         {error ? <p className="notice" role="alert">{error}</p> : password ?
           <form className="attachment-password stack" onSubmit={event => {
@@ -191,8 +240,7 @@ function DocumentPreview({ file }: { file: SupportingFile }) {
           }}><label>{password.incorrect ? "Incorrect PDF password. Try again." : "Enter the password for this PDF"}
             <input type="password" name="password" autoComplete="off" required/></label><button className="btn" type="submit">Open PDF</button></form> : <>
           {!scale && <p role="status">Loading preview…</p>}
-          <div className="attachment-frame" style={{width:rotatedWidth*scale,height:rotatedHeight*scale}}>
-            <div className="attachment-media" style={{width:naturalWidth*scale,height:naturalHeight*scale,transform:`translate(-50%,-50%) rotate(${rotation}deg)`}}>
+            <div className="attachment-media" style={{left:`calc(50% + ${position.x}px)`,top:`calc(50% + ${position.y}px)`,width:naturalWidth*scale,height:naturalHeight*scale,transform:`translate(-50%,-50%) rotate(${rotation}deg)`}}>
               {isPdf ? currentPage && !!scale && <PdfCanvas key={pageNumber} page={currentPage} scale={scale} error={setError}/> :
                 // eslint-disable-next-line @next/next/no-img-element
                 <img src={source} alt={file.name} draggable={false} onError={() => setError(unavailable)} onLoad={event => {
@@ -200,7 +248,6 @@ function DocumentPreview({ file }: { file: SupportingFile }) {
                   setImage({width,height});
                 }}/>}
             </div>
-          </div>
         </>}
       </div>
     </div>
