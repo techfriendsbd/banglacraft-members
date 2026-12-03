@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Download, FileText, ShieldCheck } from "lucide-react";
+import { Download, ShieldCheck } from "lucide-react";
 import { certificateName } from "../../lib/certificates";
 import {
   cardTestAmount, documents, forms, legacyMembershipFields, legacyOriginFields, membershipActivities, membershipActivityLabel, membershipExports,
@@ -14,6 +14,7 @@ import { Status } from "./common";
 import { ActionForm, AwaitIssuance, CheckoutForm } from "./forms";
 import { MembershipStatusUpdates } from "./membership-status-updates";
 import { CheckField, FormField } from "./form-validation";
+import { SupportingDocuments, type SupportingGroup } from "./attachment-viewer";
 
 export function dateLabel(value: string | Date) {
   if (!value) return "—";
@@ -122,6 +123,17 @@ export function RecordView({ details, account, sandboxOutcome }: {
   const requestPath = publicApplication ? "/portal/application" : "/portal/request";
   const cashIncentive = row.kind==="cash-incentive";
   const membership = row.kind==="membership";
+  const supportingGroups: SupportingGroup[] = cashIncentive ? [
+    ...(row.signature ? [{ files:[{ name:"Cash Incentive review PDF",mime:"application/pdf",href:`/api/files/${row.id}?type=preview` }] }] : []),
+    ...documents[row.kind].map(doc => ({
+      label:doc.label,
+      files:assets.filter(asset => asset.category===doc.key).map(asset => ({...asset,href:`/api/files/${asset.id}`})),
+    })),
+  ].filter(group => group.files.length>0) : assets.length ? [{files:assets.map(asset => ({
+    name:asset.name,mime:asset.mime,href:`/api/files/${asset.id}${publicApplication ? "?application=1" : ""}`,
+    label:membership && asset.category==="application" ? "Application form" :
+      membership && asset.category==="signature" ? membershipSignatureLabel : documents[row.kind]?.find(doc=>doc.key===asset.category)?.label,
+  }))}] : [];
   const earlierFields = membership ? legacyMembershipFields : row.kind==="origin" ? legacyOriginFields : [];
   const photo = membership ? assets.findLast(asset=>asset.category==="photo" && asset.mime.startsWith("image/")) : undefined;
   const selectedActivities = membershipActivities.filter(field=>row.data[field.key]===true).map(field=>field.label);
@@ -214,21 +226,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
         {Array.isArray(row.data.lines) && <><h3>Goods lines</h3><ul>{row.data.lines.map((line,index)=><li key={index}>{[line.description,line.hs,line.quantity,line.unit,line.unitValue].join(" · ")}</li>)}</ul>{row.data.rounding && <div className="notice">Goods line total {String(row.data.rounding)} differs from the invoice total.</div>}</>}
         {row.kind==="letter" && row.summary.prose && <><h3>Letter draft · {row.summary.reference}</h3><p className="pre-line">{row.summary.prose}</p></>}
         {row.kind==="renewal" && <p>Annual membership dues for the year ending June {row.year}.</p>}
-        {(assets.length>0 || row.signature) && <><h3>Supporting documents</h3>
-          {cashIncentive ? <>
-            {row.signature && <ul className="file-list"><li><FileText size={17}/><a href={`/api/files/${row.id}?type=preview`}>Cash Incentive review PDF</a></li></ul>}
-            {documents[row.kind].map(doc => {
-              const files = assets.filter(asset => asset.category===doc.key);
-              return files.length>0 && <div key={doc.key}><h4>{doc.label}</h4><ul className="file-list">
-                {files.map(asset => <li key={asset.id}><FileText size={17}/><a href={`/api/files/${asset.id}`}>{asset.name}</a></li>)}
-              </ul></div>;
-            })}
-          </> : <ul className="file-list">
-            {assets.map(asset=><li key={asset.id}><FileText size={17}/><a href={`/api/files/${asset.id}${publicApplication ? "?application=1" : ""}`}>{asset.name}</a>
-              <small>{membership && asset.category==="application" ? "Application form" :
-                membership && asset.category==="signature" ? membershipSignatureLabel : documents[row.kind]?.find(doc=>doc.key===asset.category)?.label}</small></li>)}
-          </ul>}
-        </>}
+        {supportingGroups.length>0 && <><h3>Supporting documents</h3><SupportingDocuments groups={supportingGroups} preview={staff}/></>}
       </section>
       <section className="panel">
         {staff && membership && <div className="record-section"><h2>For office use only</h2><dl className="fee-list">

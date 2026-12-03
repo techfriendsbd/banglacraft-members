@@ -86,6 +86,122 @@ async function upload(context:APIRequestContext,id:string,category:string,conten
   expect(result.status(),await result.text()).toBe(200);
   return result.json();
 }
+
+function twoPageAttachment() {
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 5 0 R /Resources <<>> >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 800 600] /Contents 6 0 R /Resources <<>> >>",
+    ...["1 0 0 rg 0 0 600 800 re f\n", "0 0 1 rg 0 0 800 600 re f\n"].map(stream =>
+      `<< /Length ${stream.length} >>\nstream\n${stream}endstream`),
+  ];
+  let data = "%PDF-1.4\n";
+  const offsets = objects.map((object,index) => {
+    const offset = data.length;
+    data += `${index+1} 0 obj\n${object}\nendobj\n`;
+    return offset;
+  });
+  const xref = data.length;
+  data += `xref\n0 ${objects.length+1}\n0000000000 65535 f \n`;
+  for (const offset of offsets) data += `${String(offset).padStart(10,"0")} 00000 n \n`;
+  return Buffer.from(data+`trailer\n<< /Size ${objects.length+1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+}
+
+test("Back Office previews separate PNG and JPG attachments and pages of a PDF", async ({page,browser}) => {
+  const {id} = await api(page.request,"application-save",{data:{company:"Synthetic Document Preview"}});
+  await page.goto("/membership");
+  const makeImage = (mimeType: string) => page.evaluate(type => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1200;
+    canvas.height = 900;
+    const context = canvas.getContext("2d")!;
+    context.fillStyle = type==="image/png" ? "#e6b382" : "#80abc4";
+    context.fillRect(0,0,1200,900);
+    context.fillStyle = "#283e31";
+    context.font = "bold 64px sans-serif";
+    context.fillText("Synthetic supporting document",110,200);
+    return canvas.toDataURL(type).split(",")[1];
+  },mimeType).then(data => Buffer.from(data,"base64"));
+  const files = [
+    { name:"Bank scan A.png",mimeType:"image/png",buffer:await makeImage("image/png") },
+    { name:"Bank scan B.jpg",mimeType:"image/jpeg",buffer:await makeImage("image/jpeg") },
+    { name:"Two-page bank statement.pdf",mimeType:"application/pdf",buffer:twoPageAttachment() },
+  ];
+  const ids: string[] = [];
+  for (const file of files) {
+    const response = await page.request.post(base+"/api/portal/application-upload",{headers:{origin:base},multipart:{id,category:"bank",file}});
+    expect(response.status(),await response.text()).toBe(200);
+    ids.push((await response.json()).id);
+  }
+  await db.query("update requests set state='operator' where id=$1",[id]);
+  const first = `/api/files/${ids[0]}`;
+  expect((await page.request.get(first+"?application=1&inline=1")).headers()["content-disposition"]).toMatch(/^attachment/);
+  const office = await browser.newPage({baseURL:base,viewport:{width:1280,height:880}});
+  let downloads = 0;
+  office.on("download",() => { downloads++; });
+  await staff(office,"STAFF001");
+  await office.goto(`/portal/request/${id}`);
+  const inline = await office.request.get(first+"?inline=1");
+  expect(inline.headers()["content-disposition"]).toMatch(/^inline/);
+  expect(inline.headers()["cache-control"]).toBe("private, no-store");
+  expect((await office.request.get(first)).headers()["content-disposition"]).toMatch(/^attachment/);
+  const opener = office.getByRole("button",{name:files[0].name});
+  await opener.click();
+  const viewer = office.getByRole("dialog");
+  await expect(viewer.getByRole("heading",{name:files[0].name})).toBeVisible();
+  await expect(viewer.getByRole("img",{name:files[0].name})).toBeVisible();
+  await expect(viewer.getByText("File 1 of 3")).toBeVisible();
+  const magnify = viewer.getByRole("button",{name:"Zoom in"});
+  for (let step=0;step<3;step++) await magnify.click();
+  await expect(viewer.getByLabel("Zoom level")).toHaveText("195%");
+  const view = viewer.getByRole("region",{name:"Document view"});
+  const box = (await view.boundingBox())!;
+  await office.mouse.move(box.x+box.width/2,box.y+box.height/2);
+  await office.mouse.down();
+  await office.mouse.move(box.x+box.width/2-110,box.y+box.height/2-100,{steps:8});
+  await office.mouse.up();
+  const scrolled = await view.evaluate(node => [node.scrollLeft,node.scrollTop]);
+  expect(scrolled[0]).toBeGreaterThan(70);
+  expect(scrolled[1]).toBeGreaterThan(70);
+  await viewer.getByRole("button",{name:"Rotate right"}).click();
+  await expect(viewer.locator(".attachment-media")).toHaveAttribute("style",/rotate\(90deg\)/);
+  await viewer.getByRole("button",{name:"Fit to window"}).click();
+  await expect(viewer.getByLabel("Zoom level")).toHaveText("100%");
+  await viewer.getByRole("button",{name:"Next attachment"}).click();
+  await expect(viewer.getByRole("img",{name:files[1].name})).toBeVisible();
+  await viewer.getByRole("button",{name:"Next attachment"}).click();
+  await expect(viewer.getByText("Page 1 of 2")).toBeVisible();
+  const color = (pageNumber:number) => viewer.getByRole("img",{name:`PDF page ${pageNumber}`}).evaluate((canvas:HTMLCanvasElement) =>
+    Array.from(canvas.getContext("2d")!.getImageData(canvas.width/2,canvas.height/2,1,1).data));
+  await expect.poll(() => color(1)).toEqual([255,0,0,255]);
+  await viewer.getByRole("button",{name:"Rotate left"}).click();
+  await expect(viewer.locator(".attachment-media")).toHaveAttribute("style",/rotate\(270deg\)/);
+  await viewer.getByRole("button",{name:"Next page"}).click();
+  await expect(viewer.getByText("Page 2 of 2")).toBeVisible();
+  await expect.poll(() => color(2)).toEqual([0,0,255,255]);
+  await viewer.getByRole("button",{name:"Previous page"}).click();
+  await expect(viewer.locator(".attachment-media")).toHaveAttribute("style",/rotate\(270deg\)/);
+  await office.keyboard.press("Escape");
+  await expect(viewer).toBeHidden();
+  await expect(opener).toBeFocused();
+  expect(downloads).toBe(0);
+
+  for (const identity of ["STAFF002","STAFF003"]) {
+    const reviewer = await browser.newPage({baseURL:base,viewport:{width:390,height:844}});
+    await staff(reviewer,identity);
+    await reviewer.goto(`/portal/request/${id}`);
+    await reviewer.getByRole("button",{name:files[1].name}).click();
+    const preview = reviewer.getByRole("dialog");
+    await expect(preview.getByRole("img",{name:files[1].name})).toBeVisible();
+    await expect(preview.getByRole("button",{name:"Close preview"})).toBeInViewport();
+    await reviewer.close();
+  }
+  const anonymous = await browser.newPage({baseURL:base});
+  expect((await anonymous.request.get(first+"?inline=1")).status()).toBe(401);
+  await anonymous.close();
+  await office.close();
+});
 async function fillMembership(page:Page, company:string, representative:string, email:string) {
   const fields = {
     "1. Name of the firm (block letters)":company,
@@ -814,7 +930,7 @@ test("Cash Incentive keeps applications private and credits two approved charges
   expect(preview.status(),await preview.text().then(s=>s.slice(0,100))).toBe(200);
   await testInfo.attach("Cash Incentive review copy",{body:await preview.body(),contentType:"application/pdf"});
   await api(operator.request,"cash-settings",{percentage:threshold});
-  await expect(operator.getByRole("link",{name:"invoice.pdf"})).toHaveCount(2);
+  await expect(operator.getByRole("button",{name:"invoice.pdf"})).toHaveCount(2);
   await api(operator.request,"decision",{id,action:"advance",fob:"263.49"});
   const reviewer = await browser.newPage({ baseURL:base });
   await staff(reviewer,"STAFF002");
@@ -827,7 +943,9 @@ test("Cash Incentive keeps applications private and credits two approved charges
   await expect(president.getByText("৳450")).toBeVisible();
   expect(await president.content()).not.toMatch(/CONFIDENTIAL BUYER|Private buyer address|CONFIDENTIAL BANK|Private supplier/);
   expect((await president.request.get(base+`/api/files/${asset.id}`)).status()).toBe(404);
+  expect((await president.request.get(base+`/api/files/${asset.id}?inline=1`)).status()).toBe(404);
   expect((await president.request.get(base+`/api/files/${id}?type=preview`)).status()).toBe(404);
+  expect((await president.request.get(base+`/api/files/${id}?type=preview&inline=1`)).status()).toBe(404);
   await api(president.request,"decision",{id,action:"edit",data},403);
   await president.getByRole("button",{name:"Approve",exact:true}).click();
   await expect(president.getByText("Payment due",{exact:true})).toBeVisible();
@@ -1118,7 +1236,7 @@ test("a public visitor can submit a membership application without an account", 
   await expect(office.getByRole("heading",{name:"For office use only"})).toBeVisible();
   await expect(office.getByRole("region",{name:"14. Main product line"}).getByRole("cell",{name:"Jute mats"})).toBeVisible();
   await expect(office.getByRole("region",{name:"16. Export performance in the past three years"}).getByRole("cell",{name:"Japan"})).toBeVisible();
-  await expect(office.getByRole("link",{name:"signature.png"})).toBeVisible();
+  await expect(office.getByRole("button",{name:"signature.png"})).toBeVisible();
   const officePortrait = office.getByRole("img",{name:"Representative’s passport-size photograph"});
   await expect.poll(()=>officePortrait.evaluate((node:HTMLImageElement)=>node.naturalWidth)).toBeGreaterThan(0);
   const {rows:[stored]} = await db.query(`select a.kind,a.email,a.email_verified,r.state from requests r join accounts a on a.id=r.account_id where r.id=$1`,[id]);

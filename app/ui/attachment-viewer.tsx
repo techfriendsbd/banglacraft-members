@@ -1,0 +1,208 @@
+"use client";
+
+import { ChevronLeft, ChevronRight, FileText, Maximize, Minus, Plus, RotateCcw, RotateCw, X } from "lucide-react";
+import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
+import { useEffect, useId, useRef, useState, type PointerEvent } from "react";
+
+export type SupportingFile = { name: string; mime: string; href: string; label?: string };
+export type SupportingGroup = { label?: string; files: SupportingFile[] };
+const previewTypes = ["application/pdf", "image/jpeg", "image/png"];
+const unavailable = "This attachment could not be opened. Close the viewer and try again.";
+
+export function SupportingDocuments({ groups, preview }: { groups: SupportingGroup[]; preview: boolean }) {
+  const [selected,setSelected] = useState<number|null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const opener = useRef<HTMLButtonElement>(null);
+  const title = useId();
+  const files = preview ? groups.flatMap(group => group.files).filter(file => previewTypes.includes(file.mime)) : [];
+  const file = selected === null ? undefined : files[selected];
+
+  return <>
+    {groups.map(group => <div key={group.label ?? group.files[0].href}>
+      {group.label && <h4>{group.label}</h4>}
+      <ul className="file-list">{group.files.map(item => <li key={item.href}>
+        <FileText size={17} aria-hidden="true"/>
+        {preview && previewTypes.includes(item.mime) ?
+          <button className="text-link attachment-link" type="button" aria-haspopup="dialog" onClick={event => {
+            opener.current = event.currentTarget;
+            setSelected(files.indexOf(item));
+            dialog.current?.showModal();
+          }}>{item.name}</button> : <a href={item.href}>{item.name}</a>}
+        {item.label && <small>{item.label}</small>}
+      </li>)}</ul>
+    </div>)}
+    {preview && files.length>0 && <dialog ref={dialog} className="attachment-dialog" aria-labelledby={title} onClose={() => {
+      setSelected(null);
+      opener.current?.focus();
+    }}>
+      <header className="attachment-header"><h2 id={title}>{file?.name ?? "Attachment preview"}</h2>
+        <button autoFocus className="icon-button" type="button" aria-label="Close preview" onClick={() => dialog.current?.close()}><X size={22}/></button>
+      </header>
+      {file && selected!==null && <>
+        {files.length>1 && <div className="attachment-toolbar" role="group" aria-label="Attachments">
+          <button className="icon-button" type="button" aria-label="Previous attachment" title="Previous attachment" disabled={selected===0} onClick={() => setSelected(selected-1)}><ChevronLeft size={20}/></button>
+          <output>File {selected+1} of {files.length}</output>
+          <button className="icon-button" type="button" aria-label="Next attachment" title="Next attachment" disabled={selected===files.length-1} onClick={() => setSelected(selected+1)}><ChevronRight size={20}/></button>
+        </div>}
+        <DocumentPreview key={file.href} file={file}/>
+      </>}
+    </dialog>}
+  </>;
+}
+
+function PdfCanvas({ page, scale, error }: { page: PDFPageProxy; scale: number; error: (message: string) => void }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas || scale<=0) return;
+    const { width,height } = page.getViewport({scale:1});
+    const renderScale = Math.min(scale*window.devicePixelRatio, 4096/Math.max(width,height), Math.sqrt(12000000/(width*height)));
+    const viewport = page.getViewport({scale:renderScale});
+    canvas.width = Math.max(1,Math.ceil(viewport.width));
+    canvas.height = Math.max(1,Math.ceil(viewport.height));
+    let active = true;
+    const task = page.render({canvas,viewport});
+    void task.promise.catch(() => { if (active) error(unavailable); });
+    return () => { active = false; task.cancel(); };
+  },[page,scale,error]);
+  return <canvas ref={ref} role="img" aria-label={`PDF page ${page.pageNumber}`}/>;
+}
+
+function DocumentPreview({ file }: { file: SupportingFile }) {
+  const isPdf = file.mime === "application/pdf";
+  const source = `${file.href}${file.href.includes("?") ? "&" : "?"}inline=1`;
+  const [pdf,setPdf] = useState<PDFDocumentProxy>();
+  const [pageNumber,setPageNumber] = useState(1);
+  const [page,setPage] = useState<PDFPageProxy>();
+  const [image,setImage] = useState<{width:number;height:number}>();
+  const [error,setError] = useState("");
+  const [password,setPassword] = useState<{ enter: (value: string) => void; incorrect: boolean }>();
+  const [zoom,setZoom] = useState(1);
+  const [rotations,setRotations] = useState<Record<number,number>>({});
+  const [area,setArea] = useState({width:0,height:0});
+  const [panning,setPanning] = useState(false);
+  const viewport = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ id:number;x:number;y:number;left:number;top:number }>(null);
+
+  useEffect(() => {
+    if (!isPdf) return;
+    let active = true;
+    let task: PDFDocumentLoadingTask | undefined;
+    void import("pdfjs-dist").then(async library => {
+      if (!active) return;
+      const directory = `/vendor/pdfjs/${library.version}/`;
+      library.GlobalWorkerOptions.workerSrc = directory+"pdf.worker.min.mjs";
+      library.GlobalWorkerOptions.rendererSrc = directory+"pdf.renderer.min.mjs";
+      task = library.getDocument({
+        url:source, cMapUrl:directory+"cmaps/", cMapPacked:true, iccUrl:directory+"iccs/",
+        standardFontDataUrl:directory+"standard_fonts/", wasmUrl:directory+"wasm/",
+      });
+      task.onPassword = (enter: (value: string) => void, reason: number) => {
+        if (active) setPassword({enter,incorrect:reason===library.PasswordResponses.INCORRECT_PASSWORD});
+      };
+      const loaded = await task.promise;
+      if (active) setPdf(loaded);
+    }).catch(() => { if (active) setError(unavailable); });
+    return () => { active = false; void task?.destroy().catch(() => {}); };
+  },[isPdf,source]);
+
+  useEffect(() => {
+    if (!pdf) return;
+    let active = true;
+    void pdf.getPage(pageNumber).then(loaded => { if (active) setPage(loaded); })
+      .catch(() => { if (active) setError("This PDF page could not be displayed."); });
+    return () => { active = false; };
+  },[pdf,pageNumber]);
+
+  useEffect(() => {
+    const node = viewport.current;
+    if (!node) return;
+    const resize = new ResizeObserver(() => setArea({width:node.clientWidth,height:node.clientHeight}));
+    resize.observe(node);
+    return () => resize.disconnect();
+  },[]);
+
+  const currentPage = page?.pageNumber === pageNumber ? page : undefined;
+  const dimensions = isPdf ? currentPage?.getViewport({scale:1}) : image;
+  const rotation = rotations[pageNumber] ?? 0;
+  const sideways = rotation%180!==0;
+  const naturalWidth = dimensions?.width ?? 0;
+  const naturalHeight = dimensions?.height ?? 0;
+  const rotatedWidth = sideways ? naturalHeight : naturalWidth;
+  const rotatedHeight = sideways ? naturalWidth : naturalHeight;
+  const scale = dimensions && area.width && area.height ?
+    zoom*Math.min(Math.max(1,area.width-32)/rotatedWidth,Math.max(1,area.height-32)/rotatedHeight,2) : 0;
+
+  function fit() {
+    setZoom(1);
+    viewport.current?.scrollTo(0,0);
+  }
+
+  function changePage(number:number) {
+    setError("");
+    setPageNumber(number);
+    viewport.current?.scrollTo(0,0);
+  }
+
+  function rotate(angle:number) {
+    setRotations(previous => ({...previous,[pageNumber]:((previous[pageNumber] ?? 0)+angle+360)%360}));
+  }
+
+  function startPan(event:PointerEvent<HTMLDivElement>) {
+    const node = event.currentTarget;
+    if (!event.isPrimary || event.button!==0 || !scale || error ||
+        (node.scrollWidth<=node.clientWidth && node.scrollHeight<=node.clientHeight)) return;
+    node.setPointerCapture(event.pointerId);
+    drag.current = {id:event.pointerId,x:event.clientX,y:event.clientY,left:node.scrollLeft,top:node.scrollTop};
+    setPanning(true);
+  }
+
+  return <>
+    <div className="attachment-toolbar attachment-controls">
+      {isPdf && <div className="attachment-tools" role="group" aria-label="PDF pages">
+        <button className="icon-button" type="button" aria-label="Previous page" title="Previous page" disabled={pageNumber<=1} onClick={() => changePage(pageNumber-1)}><ChevronLeft size={20}/></button>
+        <output>{pdf ? `Page ${pageNumber} of ${pdf.numPages}` : "PDF"}</output>
+        <button className="icon-button" type="button" aria-label="Next page" title="Next page" disabled={!pdf || pageNumber>=pdf.numPages} onClick={() => changePage(pageNumber+1)}><ChevronRight size={20}/></button>
+      </div>}
+      <div className="attachment-tools" role="group" aria-label="Zoom">
+        <button className="icon-button" type="button" aria-label="Zoom out" title="Zoom out" disabled={!scale || !!error || zoom<=0.5} onClick={() => setZoom(value => Math.max(0.5,value/1.25))}><Minus size={20}/></button>
+        <output aria-label="Zoom level">{Math.round(zoom*100)}%</output>
+        <button className="icon-button" type="button" aria-label="Zoom in" title="Zoom in" disabled={!scale || !!error || zoom>=5} onClick={() => setZoom(value => Math.min(5,value*1.25))}><Plus size={20}/></button>
+        <button className="icon-button" type="button" aria-label="Fit to window" title="Fit to window" disabled={!scale || !!error} onClick={fit}><Maximize size={18}/></button>
+      </div>
+      <div className="attachment-tools" role="group" aria-label="Rotation">
+        <button className="icon-button" type="button" aria-label="Rotate left" title="Rotate left" disabled={!scale || !!error} onClick={() => rotate(-90)}><RotateCcw size={18}/></button>
+        <button className="icon-button" type="button" aria-label="Rotate right" title="Rotate right" disabled={!scale || !!error} onClick={() => rotate(90)}><RotateCw size={18}/></button>
+      </div>
+    </div>
+    <div ref={viewport} role="region" aria-label="Document view" tabIndex={0}
+      className={`attachment-viewport${panning ? " is-panning" : zoom>1 ? " can-pan" : ""}`}
+      onPointerDown={startPan} onPointerMove={event => {
+        if (drag.current?.id!==event.pointerId) return;
+        event.currentTarget.scrollLeft = drag.current.left+drag.current.x-event.clientX;
+        event.currentTarget.scrollTop = drag.current.top+drag.current.y-event.clientY;
+      }} onLostPointerCapture={() => { drag.current = null; setPanning(false); }}>
+      <div className="attachment-stage">
+        {error ? <p className="notice" role="alert">{error}</p> : password ?
+          <form className="attachment-password stack" onSubmit={event => {
+            event.preventDefault();
+            password.enter(String(new FormData(event.currentTarget).get("password") ?? ""));
+            setPassword(undefined);
+          }}><label>{password.incorrect ? "Incorrect PDF password. Try again." : "Enter the password for this PDF"}
+            <input type="password" name="password" autoComplete="off" required/></label><button className="btn" type="submit">Open PDF</button></form> : <>
+          {!scale && <p role="status">Loading preview…</p>}
+          <div className="attachment-frame" style={{width:rotatedWidth*scale,height:rotatedHeight*scale}}>
+            <div className="attachment-media" style={{width:naturalWidth*scale,height:naturalHeight*scale,transform:`translate(-50%,-50%) rotate(${rotation}deg)`}}>
+              {isPdf ? currentPage && !!scale && <PdfCanvas key={pageNumber} page={currentPage} scale={scale} error={setError}/> :
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={source} alt={file.name} draggable={false} onError={() => setError(unavailable)} onLoad={event => {
+                  const {naturalWidth:width,naturalHeight:height} = event.currentTarget;
+                  setImage({width,height});
+                }}/>}
+            </div>
+          </div>
+        </>}
+      </div>
+    </div>
+  </>;
+}

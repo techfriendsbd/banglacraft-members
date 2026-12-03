@@ -15,11 +15,12 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     const account = await (guest ? requireGuestAccount() : requireAccount());
     const id = idString((await context.params).id);
     const kind = search.get("type");
+    const staffPreview = account.kind === "staff" && search.get("inline") === "1";
     check(!guest || !kind,"Document not found.",404);
     if (kind === "preview") {
       const [row] = await query<PortalRequest>("select * from requests where id=$1",[id]);
       check(row && row.kind === "cash-incentive" && row.signature && mayRead(account,row) && !restricted(account,row.kind),"Document not found.",404);
-      return file(await cashPreview(row),"application/pdf","Cash Incentive Review Copy.pdf");
+      return file(await cashPreview(row),"application/pdf","Cash Incentive Review Copy.pdf",staffPreview);
     }
     if (kind === "certificate") {
       const [record] = await query(`select c.company_id,c.kind,r.account_id from certificates c left join requests r on r.id=c.request_id where c.id=$1`,[id]);
@@ -34,8 +35,10 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     if (asset.id) check(mayRead(account,asset as PortalRequest) && !restricted(account,asset.kind),"Document not found.",404);
     else check(account.kind === "staff" || account.company_id !== null && account.company_id === asset.company_id,"Document not found.",404);
     const [data] = await query("select content from assets where id=$1",[id]);
-    const portrait = asset.kind === "membership" && asset.category === "photo" && ["image/jpeg","image/png"].includes(asset.mime) && search.get("inline") === "1";
-    return file(data.content,asset.mime,asset.name,portrait);
+    const image = ["image/jpeg","image/png"].includes(asset.mime);
+    const portrait = image && asset.kind === "membership" && asset.category === "photo" && search.get("inline") === "1";
+    const preview = staffPreview && (image || asset.mime === "application/pdf");
+    return file(data.content,asset.mime,asset.name,portrait || preview);
   } catch (error) {
     if (error instanceof InputError) return new Response(error.message,{ status:error.status });
     console.error("Document download failed",error);
