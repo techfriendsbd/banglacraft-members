@@ -5,6 +5,7 @@ import {
   annualMembershipDues, membershipExports, membershipJoiningFee, membershipProducts, titles, type Field,
 } from "./catalog";
 import { hasMembershipAttachment, membershipRowHasData, type MembershipAttachment } from "./membership-validation";
+import { publishMembershipHandoff } from "./membership-realtime";
 import { cashDeclarationThreshold } from "./cash-settings";
 import { decimalPattern, documentError, documentLimit, documentMime, validDate } from "./field-validation";
 import { feeBandValidation } from "./action-validation";
@@ -337,6 +338,9 @@ export async function updateRequest(account: Account, body: Record<string, unkno
     if (state === "payment") await notice(client,row,"Your request was approved. Payment is due.");
     return { row,state };
   });
+  if (result.row.kind === "membership" && result.row.state === "operator" && result.state === "reviewer") {
+    await publishMembershipHandoff(result.row.id);
+  }
   if (result.state === "payment") await emailUpdate(result.row,"Payment requested",
     result.row.kind === "cash-incentive" ? "/portal/cart" : undefined);
   if (result.state === "corrections") await emailUpdate(result.row,"Corrections requested");

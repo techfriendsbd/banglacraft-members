@@ -1,0 +1,4 @@
+:3000 {
+	reverse_proxy /ws/membership-status/* websocket:3001
+	reverse_proxy app:3000
+}

@@ -4,8 +4,8 @@ const config: NextConfig = {
   output: "standalone",
   agentRules: false,
   devIndicators: false,
-  allowedDevOrigins: ["127.0.0.1"],
-  serverExternalPackages: ["playwright-core", "pg"],
+  allowedDevOrigins: ["127.0.0.1", "edge"],
+  serverExternalPackages: ["playwright-core", "pg", "ioredis"],
   poweredByHeader: false,
   async headers() {
     return [{ source: "/:path*", headers: [

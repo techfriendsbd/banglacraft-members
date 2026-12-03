@@ -2,5 +2,6 @@
 	tls {
 		issuer acme https://acme-v02.api.letsencrypt.org/directory
 	}
+	reverse_proxy /ws/membership-status/* websocket:3001
 	reverse_proxy app:3000
 }

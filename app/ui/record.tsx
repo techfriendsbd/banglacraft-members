@@ -12,6 +12,7 @@ import { requestDetails } from "../../lib/read-model";
 import { stageFor } from "../../lib/workflow";
 import { Status } from "./common";
 import { ActionForm, AwaitIssuance, CheckoutForm } from "./forms";
+import { MembershipStatusUpdates } from "./membership-status-updates";
 import { CheckField, FormField } from "./form-validation";
 
 export function dateLabel(value: string | Date) {
@@ -29,7 +30,7 @@ const sandboxMessages = {
 };
 const membershipSteps = [
   {state:"operator",label:"Operator verification"},
-  {state:"reviewer",label:"Review"},
+  {state:"reviewer",label:"Reviewer"},
   {state:"approver",label:"Approval"},
 ];
 
@@ -38,7 +39,7 @@ function MembershipProgress({step,sandbox = false,risk = false}: {step:number;sa
     <h3>{sandbox ? "Sandbox review workflow" : "Membership review progress"}</h3>
     <dl className="fee-list">
       <div><dt>Payment verification</dt><dd>Complete</dd></div>
-      {membershipSteps.map(({state,label},index)=><div key={state}><dt>{label}</dt>
+      {membershipSteps.map(({state,label},index)=><div key={state}><dt>{sandbox && state==="reviewer" ? "Review" : label}</dt>
         <dd aria-current={index===step ? "step" : undefined}>{index<step ? "Complete" : index===step ? risk ? "Risk check required" : "Current step" : "Pending"}</dd>
       </div>)}
     </dl>
@@ -132,6 +133,8 @@ export function RecordView({ details, account, sandboxOutcome }: {
   const allowed = stageFor(account,row);
   const memberEdit = !staff && requestOpen(row.kind) && ["draft","corrections"].includes(row.state);
   const membershipPayment = membership && !staff && row.state==="payment";
+  const applicantMembership = membership && (publicApplication || account.kind==="applicant");
+  const paidMembership = membership && !staff && payments.some(payment=>payment.stage==="credited");
   const membershipReview = row.state==="issuing" || row.state==="issued" ? membershipSteps.length :
     membershipSteps.findIndex(step=>step.state===row.state);
   const recordCash = staff && hasRole(account,"operator") && !limited && row.state==="payment" &&
@@ -140,14 +143,16 @@ export function RecordView({ details, account, sandboxOutcome }: {
     <div className="workspace-title"><div><p className="eyebrow">{reference(row.id)}</p><h1>{titles[row.kind]}</h1></div>
       <div className="actions"><Status value={row.state}/>{cashIncentive && !staff && row.state!=="payment" &&
         <Link className="btn btn-outline" href="/portal/cart">View Cash Incentive cart</Link>}</div></div>
+    {applicantMembership && <span className="visually-hidden" role="status">{paidMembership && row.state==="reviewer" ? "Operator verification complete. Reviewer is the current step." : ""}</span>}
+    {applicantMembership && process.env.REDIS_URL && ["payment","operator"].includes(row.state) &&
+      <MembershipStatusUpdates id={row.id} guest={publicApplication}/>}
     {certificate && <article className="notice success"><ShieldCheck size={22}/><div><strong>Certificate ready to download</strong><p><a className="text-link" href={`/api/files/${certificate.id}?type=certificate`}><Download size={17}/>Download {certificateName(certificate.kind)}</a></p></div></article>}
     {row.state==="issuing" && <div className="notice"><AwaitIssuance/>Approval is recorded. The certificate will appear here when it is ready.
       {!publicApplication && (!staff || hasRole(account,"operator","approver")) && <ActionForm operation="decision" base={{id:row.id,action:"retry"}} label="Retry issuance" secondary/>}</div>}
     {publicApplication && row.state!=="draft" && <p className="notice">{membershipPayment ? "Application details saved. Use this browser to return to payment and check your status." :
       "Application received. Keep your reference and use this browser to check its status."}</p>}
     {membershipPayment && <MembershipPayment details={details} publicApplication={publicApplication} sandboxOutcome={sandboxOutcome}/>}
-    {membership && !staff && membershipReview>=0 && payments.some(payment=>payment.stage==="credited") &&
-      <section className="panel"><MembershipProgress step={membershipReview}/></section>}
+    {paidMembership && membershipReview>=0 && <section className="panel"><MembershipProgress step={membershipReview}/></section>}
     {row.state==="payment" && !membershipPayment && <div className="panel payment-panel"><div><h2>Payment due</h2><p className="amount">৳{moneyLabel(row.amount)}</p>
       {!cashIncentive && <p className="muted">Membership year ending June {row.year}</p>}</div>
       {!staff && requestOpen(row.kind) && (cashIncentive ? <Link className="btn" href="/portal/cart">View Cash Incentive cart</Link> : method ?

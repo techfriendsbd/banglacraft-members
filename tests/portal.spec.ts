@@ -1,6 +1,8 @@
-import { expect, test, type APIRequestContext, type Page, type TestInfo } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page, type TestInfo, type WebSocket as BrowserSocket } from "@playwright/test";
+import { createHash, randomBytes } from "node:crypto";
 import { mock } from "node:test";
 import pg from "pg";
+import WebSocket from "ws";
 import { POST as paymentReturn } from "../app/api/payments/[event]/route";
 import { cardTestAmount } from "../lib/catalog";
 import { issueRequests } from "../lib/certificates";
@@ -12,8 +14,65 @@ const base = process.env.PLAYWRIGHT_BASE_URL || "http://127.0.0.1:3215";
 const db = new pg.Pool({ connectionString:process.env.DATABASE_URL });
 const fakePdf = Buffer.from("%PDF-1.4\nDevelopment attachment\n%%EOF");
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XKx0AAAAASUVORK5CYII=","base64");
+const testRealtime = process.env.PLAYWRIGHT_REALTIME === "1";
+
+async function watchMembership(page: Page) {
+  let connected: BrowserSocket | undefined;
+  const watch = (socket: BrowserSocket) => {
+    if (!socket.url().includes("/ws/membership-status/")) return;
+    socket.on("framereceived", ({ payload }) => { if (payload === "ready") connected = socket; });
+  };
+  page.on("websocket", watch);
+  try {
+    await page.reload();
+    await expect.poll(() => Boolean(connected), { timeout: 10000 }).toBe(true);
+    return () => connected!.waitForEvent("framereceived", { predicate: frame => frame.payload === "membership-updated", timeout: 5000 });
+  } finally {
+    page.off("websocket", watch);
+  }
+}
+
+async function expectReviewerProgress(page: Page, timeout = 5000) {
+  const progress = page.getByRole("heading", { name: "Membership review progress" }).locator("..");
+  const current = progress.locator('[aria-current="step"]');
+  await expect(current).toHaveText("Current step", { timeout });
+  await expect(current.locator("../dt")).toHaveText("Reviewer", { timeout });
+  await expect(progress.getByText("Operator verification", { exact: true }).locator("../dd")).toHaveText("Complete");
+  await expect(page.getByRole("status").filter({hasText:"Operator verification complete. Reviewer is the current step."})).toHaveCount(1);
+  await expect(page.getByText("Forwarded", { exact: true })).toBeVisible();
+}
+
+async function membershipHandshake(id: string, view: string, cookie?: string, origin = base) {
+  const url = new URL(`/ws/membership-status/${id}?view=${view}`, base);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  return new Promise<number>((resolve, reject) => {
+    const socket = new WebSocket(url, { origin, headers: cookie ? { cookie } : {}, handshakeTimeout: 5000 });
+    socket.once("error", reject);
+    socket.once("open", () => { socket.close(); resolve(101); });
+    socket.once("unexpected-response", (_request, response) => {
+      response.resume();
+      resolve(response.statusCode!);
+      socket.terminate();
+    });
+  });
+}
 test("card tests charge the first two digits of the fee", () => {
   expect([20000,43590,125000,45,450].map(cardTestAmount)).toEqual([20,43,12,45,45]);
+});
+
+test("membership handoff catches up while Redis is offline", async ({ browser, page }) => {
+  test.skip(process.env.PLAYWRIGHT_REALTIME_OUTAGE !== "1", "Requires the isolated Redis service to be stopped.");
+  const { id } = await api(page.request,"application-save",{data:{company:"Realtime Fallback Crafts"}});
+  await db.query("update requests set amount=20000,state='operator' where id=$1", [id]);
+  await db.query("insert into payments(request_id,channel,stage,amount,settled_at) values($1,'cash','credited',20000,now())", [id]);
+  const office = await browser.newPage({baseURL:base});
+  await staff(office,"STAFF002");
+  await page.goto(`/portal/application/${id}`);
+  await expect(page.locator('[aria-current="step"]').locator("../dt")).toHaveText("Operator verification");
+  expect(await membershipHandshake(id,"guest",`bc_application=${(await page.context().cookies()).find(cookie=>cookie.name==="bc_application")!.value}`)).toBe(503);
+  await api(office.request,"decision",{id,action:"advance"});
+  await expectReviewerProgress(page,20000);
+  await office.close();
 });
 async function api(context:APIRequestContext, route:string, body:object, status = 200) {
   const result = await context.post(base+"/api/portal/"+route,{ headers:{ origin:base },data:body });
@@ -407,12 +466,27 @@ test("applicant submits membership, three cash stages, staff approvals, credenti
   await office.getByRole("button",{name:"Confirm receipt"}).click();
   await expect(office.getByRole("button",{name:"Send to Reviewer"})).toBeVisible();
   const currentStep = page.locator('[aria-current="step"]').locator("..");
-  await page.reload();
+  const update = testRealtime ? await watchMembership(page) : null;
+  if (!update) await page.reload();
   await expect(currentStep).toContainText("Operator verification");
+  if (testRealtime) {
+    const { rows:[owner] } = await db.query("select account_id from requests where id=$1", [id]);
+    const { rows:[other] } = await db.query(`insert into accounts(username,name,kind,enabled,must_change)
+      values($1,'Other applicant','applicant',true,false) returning id`, [`other-${id}`]);
+    const expired = randomBytes(32).toString("base64url");
+    const unrelated = randomBytes(32).toString("base64url");
+    const hash = (token: string) => createHash("sha256").update(token).digest("hex");
+    await db.query("insert into sessions values($1,$2,now()-interval '1 second'),($3,$4,now()+interval '1 minute')",
+      [hash(expired),owner.account_id,hash(unrelated),other.id]);
+    expect(await membershipHandshake(id,"account",`bc_session=${expired}`)).toBe(404);
+    expect(await membershipHandshake(id,"account",`bc_session=${unrelated}`)).toBe(404);
+  }
+  const delivered = update?.();
   await office.getByRole("button",{name:"Send to Reviewer"}).click();
+  if (delivered) await delivered;
+  else await page.reload();
+  await expectReviewerProgress(page);
   await expect(office.getByRole("button",{name:"Send to Approver"})).toBeVisible();
-  await page.reload();
-  await expect(currentStep).toContainText("Review");
   await office.getByRole("button",{name:"Send to Approver"}).click();
   await expect(office.getByRole("button",{name:"Approve",exact:true})).toBeVisible();
   await page.reload();
@@ -1052,13 +1126,23 @@ test("a public visitor can submit a membership application without an account", 
   if (process.env.PORTAL_TEST === "1") {
     await api(office.request,"decision",{id,action:"advance"},403);
     await api(office.request,"cash",{id,action:"record",reference:`PUBLIC-${id}`,amount:20000,date:new Date().toISOString().slice(0,10)});
-    await page.reload();
+    const update = testRealtime ? await watchMembership(page) : null;
+    if (!update) await page.reload();
     await expect(page.getByText("Your payment is being verified.",{exact:false})).toBeVisible();
     await expect(page.getByRole("link",{name:"Arrange office payment",exact:true})).toHaveCount(0);
     const {rows:[payment]} = await db.query("select id from payments where request_id=$1",[id]);
     await api(office.request,"cash",{id,payment:payment.id,action:"review"});
     await api(office.request,"cash",{id,payment:payment.id,action:"confirm"});
+    if (testRealtime) {
+      expect(await membershipHandshake(id,"guest")).toBe(404);
+      const cookie = (await page.context().cookies()).find(value => value.name === "bc_application")!;
+      expect(await membershipHandshake(id,"guest",`${cookie.name}=${cookie.value}`,"https://example.test")).toBe(403);
+    }
+    const delivered = update?.();
     await api(office.request,"decision",{id,action:"advance"});
+    if (delivered) await delivered;
+    else await page.reload();
+    await expectReviewerProgress(page);
     await office.reload();
     await office.getByLabel(/Recommendation of the membership subcommittee/).fill("Recommended by the synthetic committee.");
     await office.getByRole("button",{name:"Send to Approver"}).click();

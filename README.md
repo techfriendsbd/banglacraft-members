@@ -22,6 +22,8 @@ GitHub Actions builds and smoke-tests the production image. On `main`, it publis
 
 The server uses root-owned copies of `deploy/compose.yaml` and `deploy/Caddyfile` in `/opt/banglacraft-members`, plus a private `.env` in the same directory. The SSH forced command is installed at `/usr/local/sbin/banglacraft-members-deploy`. The GitHub repository uses `VPS_HOST` and `VPS_KNOWN_HOST` as variables and `VPS_SSH_KEY` as a secret.
 
+Live membership updates use the Compose `websocket` and `redis` services. For the first rollout, release the compatible app image, install the updated Compose file on the VPS, and add the WebSocket route to the existing Caddy file. Start the stack with `docker compose up --detach --wait` using the released `APP_IMAGE`, then reload Caddy with `docker compose exec -T edge caddy reload --config /etc/caddy/Caddyfile`. Redis listens on a private Docker network. The portal stays usable if live updates go offline.
+
 The app port binds to the VPS loopback interface. When DNS points `members.banglacraft.org` to the production VPS, set `COMPOSE_PROFILES=public` in the server environment file to enable Caddy. The next release starts the HTTPS proxy. Caddy obtains and renews the Let's Encrypt certificate through ACME, using the persistent `caddy-data` volume.
 
 ### SSLCommerz callback routing
@@ -112,11 +114,13 @@ Choose **Pay with test confirmation** and accept the popup to exercise payment a
 Use an isolated disposable Compose project and set both `PORTAL_TEST=1` and `DEV_PORT=3215`. Test mode uses a synthetic mailbox, permits fixture accounts, and watermarks generated certificates.
 
 ```sh
-export COMPOSE_PROJECT_NAME=banglacraft-test PORTAL_TEST=1 DEV_PORT=3215 PORTAL_ORIGIN=http://127.0.0.1:3000
+export COMPOSE_PROJECT_NAME=banglacraft-test PORTAL_TEST=1 DEV_PORT=3215 PORTAL_ORIGIN=http://edge:3000
 docker compose up --detach --build --wait
 curl -fsS http://127.0.0.1:3215/api/health
 docker compose exec -T app node scripts/portal-data.mjs fixtures
-docker compose exec -T -e PLAYWRIGHT_BASE_URL=http://127.0.0.1:3000 app npm test
+docker compose exec -T -e PLAYWRIGHT_BASE_URL=http://edge:3000 -e PLAYWRIGHT_REALTIME=1 app npm test
 ```
 
 Use a fresh test database for each run because the tests exercise first sign-in, credential changes, and real workflow transitions against the synthetic records.
+
+To exercise the fallback in the isolated stack, stop Redis with `docker compose stop redis` and run `docker compose exec -T -e PLAYWRIGHT_BASE_URL=http://edge:3000 -e PLAYWRIGHT_REALTIME_OUTAGE=1 app npm test -- --grep 'membership handoff catches up'`. Start Redis again with `docker compose start redis`.

@@ -20,6 +20,9 @@ COPY --from=build --chown=node:node /app/.next/standalone ./
 COPY --from=build --chown=node:node /app/.next/static ./.next/static
 COPY --from=build --chown=node:node /app/public ./public
 COPY --from=build --chown=node:node /app/scripts/portal-data.mjs ./scripts/portal-data.mjs
+COPY --from=build --chown=node:node /app/scripts/membership-websocket.mjs ./scripts/membership-websocket.mjs
+COPY --from=build --chown=node:node /app/lib/membership-events.mjs ./lib/membership-events.mjs
+COPY --from=build --chown=node:node /app/node_modules/ws ./node_modules/ws
 COPY --from=build --chown=node:node /app/node_modules/csv-parse ./node_modules/csv-parse
 COPY --from=build --chown=node:node /app/node_modules/playwright-core ./node_modules/playwright-core
 RUN mkdir -p .next/cache && chown node:node .next/cache
