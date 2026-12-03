@@ -51,6 +51,14 @@ export async function officeQueue(account: Account, mode: string, page: number) 
           or (r.kind in ('cash-incentive','membership') and p.active_online))))
     ) order by r.updated_at desc limit 30 offset $4`,[restricted(account,"cash-incentive"),roles,mode,(page-1)*30]);
 }
+export type RequestAuditEntry = {
+  id: string; action: string; role: string; actor: string | null; created_at: Date;
+  detail: {
+    category?: string; asset?: string; name?: string; note?: string; fields?: string[];
+    fromState?: string; toState?: string; payment?: string; amount?: number; reference?: string; date?: string;
+  };
+};
+
 export async function requestDetails(account: Account, value: string) {
   const id = idString(value);
   const [row] = await query<PortalRequest>(`select r.*, exists(select 1 from accounts a where a.id=r.account_id and a.kind='guest') as guest_application
@@ -67,11 +75,18 @@ export async function requestDetails(account: Account, value: string) {
   }
   const [assets,timeline,payments,cert] = await Promise.all([
     query<{id:string;category:string;name:string;mime:string}>("select id,category,name,mime from assets where request_id=$1 order by created_at,id",[id]),
-    query(`select a.action,a.role,a.created_at,
-      case when $2 then a.detail else jsonb_build_object('note',case when a.action in ('Corrections requested','Declined') then a.detail->>'note' end) end as detail,
+    query<RequestAuditEntry>(`select a.id,a.action,a.role,a.created_at,
+      case when $2 then a.detail else jsonb_strip_nulls(jsonb_build_object(
+        'note',case when a.action in ('Corrections requested','Declined') then a.detail->>'note' end,
+        'category',case when a.action='Document uploaded' then a.detail->>'category' end,
+        'asset',case when a.action='Document uploaded' then a.detail->>'asset' end,
+        'name',case when a.action='Document uploaded' then a.detail->>'name' end,
+        'payment',case when a.action in ('Payment verified','Test payment confirmed') then a.detail->>'payment' end,
+        'amount',case when a.action in ('Submitted','Approved, payment requested','Cash receipt recorded','Full refund recorded') then a.detail->'amount' end,
+        'fromState',a.detail->>'fromState','toState',a.detail->>'toState')) end as detail,
       case when $2 then ac.name else null end as actor from audit a left join accounts ac on ac.id=a.actor
       where request_id=$1 and ($2 or a.action not in ('AI letter draft created','Request details edited')) order by a.id desc`,[id,account.kind === "staff"]),
-    query(`select rp.id,rp.stage,rp.channel,rp.amount,p.gateway_test_amount,rp.reference,rp.receipt_date::text,rp.settled_at,rp.active_online
+    query(`select rp.id,rp.stage,rp.channel,rp.amount,p.gateway_test_amount,p.checkout_company_id is not null as cart,rp.reference,rp.receipt_date::text,rp.settled_at,rp.active_online
       from request_payments rp join payments p on p.id=rp.id
       where rp.request_id=$1 and (rp.stage not in ('created','failed') or ($2 and rp.active_online))
       order by rp.created_at desc`,[id,["cash-incentive","membership"].includes(row.kind)]),

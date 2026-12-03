@@ -15,6 +15,7 @@ import { ActionForm, AwaitIssuance, CheckoutForm } from "./forms";
 import { MembershipStatusUpdates } from "./membership-status-updates";
 import { CheckField, FormField } from "./form-validation";
 import { SupportingDocuments, type SupportingGroup } from "./attachment-viewer";
+import { RequestHistory } from "./request-history";
 
 export function dateLabel(value: string | Date) {
   if (!value) return "—";
@@ -233,11 +234,8 @@ export function RecordView({ details, account, sandboxOutcome }: {
           <div><dt>{committeeRecommendation}</dt><dd>{committee ? committee.detail?.note || "Forwarded by Reviewer" : "Pending"}</dd></div>
           <div><dt>{presidentApproval}</dt><dd>{president ? president.detail?.note || president.action : "Pending"}</dd></div>
         </dl></div>}
-        <h2>{staff ? "Audit history" : "Request timeline"}</h2><ol className="timeline">
-        {timeline.map((entry,index)=><li key={index}><time>{dateLabel(entry.created_at)}</time><strong>{entry.action}</strong>
-          {entry.actor && <small>{entry.actor} · {entry.role}</small>}{entry.detail?.note && <p>{entry.detail.note}</p>}
-          {staff && entry.action==="Request details edited" && entry.detail?.fields?.length>0 && <p>Changed {entry.detail.fields.join(", ")}</p>}</li>)}
-      </ol></section>
+        <RequestHistory details={details} staff={staff}/>
+      </section>
     </div>}
   </>;
 }

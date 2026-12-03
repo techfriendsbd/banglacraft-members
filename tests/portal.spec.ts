@@ -39,7 +39,8 @@ async function expectReviewerProgress(page: Page, timeout = 5000) {
   await expect(current.locator("../dt")).toHaveText("Reviewer", { timeout });
   await expect(progress.getByText("Operator verification", { exact: true }).locator("../dd")).toHaveText("Complete");
   await expect(page.getByRole("status").filter({hasText:"Operator verification complete. Reviewer is the current step."})).toHaveCount(1);
-  await expect(page.getByText("Forwarded", { exact: true })).toBeVisible();
+  const history = page.getByRole("heading", {name:"Request timeline"}).locator("../ol");
+  await expect(history.getByText("Forwarded to Reviewer", { exact: true }).locator("..")).toContainText("Operator verification complete");
 }
 
 async function membershipHandshake(id: string, view: string, cookie?: string, origin = base) {
@@ -58,6 +59,44 @@ async function membershipHandshake(id: string, view: string, cookie?: string, or
 }
 test("card tests charge the first two digits of the fee", () => {
   expect([20000,43590,125000,45,450].map(cardTestAmount)).toEqual([20,43,12,45,45]);
+});
+
+test("request history explains older uploads, live test charges and handoffs without exposing office notes", async ({ browser,page }) => {
+  const {id} = await api(page.request,"application-save",{data:{company:"Synthetic Timeline Crafts"}});
+  const response = await page.request.post(base+"/api/portal/application-upload",{headers:{origin:base},multipart:{
+    id,category:"trade",file:{name:"Historic trade licence.png",mimeType:"image/png",buffer:png},
+  }});
+  expect(response.status(),await response.text()).toBe(200);
+  await db.query("update audit set detail=detail-'name' where request_id=$1 and action='Document uploaded'",[id]);
+  const {rows:[staffAccount]} = await db.query("select id,name from accounts where staff_username='STAFF002'");
+  const {rows:[payment]} = await db.query(`insert into payments(request_id,channel,stage,amount,gateway_test_amount,settled_at)
+    values($1,'online','credited',20000,20,now()) returning id`,[id]);
+  await db.query("update requests set amount=20000,state='reviewer' where id=$1",[id]);
+  await db.query(`insert into audit(request_id,actor,role,action,detail) values
+    ($1,null,'guest','Submitted','{}'),
+    ($1,null,'test','Test payment confirmed',jsonb_build_object('payment',$2::uuid,'amount',20000)),
+    ($1,$3,'operator','Corrections requested','{"note":"Please upload a clearer scan."}'),
+    ($1,$3,'operator','Forwarded','{"note":"Confidential office review."}')`,[id,payment.id,staffAccount.id]);
+
+  await page.goto(`/portal/application/${id}`);
+  const history = page.getByRole("heading",{name:"Request timeline"}).locator("../ol");
+  await expect(history.getByText("Trade licence · Historic trade licence.png",{exact:true})).toBeVisible();
+  await expect(history.getByText("Membership application submitted",{exact:true})).toBeVisible();
+  await expect(history.getByText("SSLCommerz · ৳20 · Awaiting Operator verification",{exact:true})).toBeVisible();
+  await expect(history.getByText("Forwarded to Reviewer",{exact:true})).toBeVisible();
+  await expect(history.getByText("Please upload a clearer scan.",{exact:true})).toBeVisible();
+  await expect(history.getByText("Confidential office review.",{exact:true})).toHaveCount(0);
+  await expect(history.getByText(staffAccount.name)).toHaveCount(0);
+  await expect(history.locator("time").first()).toHaveText(/\d{1,2}:\d{2}/);
+
+  const office = await browser.newPage({baseURL:base});
+  await staff(office,"STAFF002");
+  await office.goto(`/portal/request/${id}`);
+  const audit = office.getByRole("heading",{name:"Audit history"}).locator("../ol");
+  await expect(audit.getByText(`${staffAccount.name} · Operator`,{exact:true})).toHaveCount(2);
+  await expect(audit.getByText("Trade licence · Historic trade licence.png",{exact:true})).toBeVisible();
+  await expect(audit.getByText("Confidential office review.",{exact:true})).toBeVisible();
+  await office.close();
 });
 
 test("membership handoff catches up while Redis is offline", async ({ browser, page }) => {

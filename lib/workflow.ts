@@ -44,7 +44,7 @@ async function notice(client: PoolClient, row: PortalRequest, message: string, s
 }
 async function transition(client: PoolClient, row: PortalRequest, state: string, actor: Account | undefined, role: string, action: string, detail = {}) {
   await client.query("update requests set state=$2,updated_at=now() where id=$1", [row.id,state]);
-  await audit(client,row,actor,role,action,detail);
+  await audit(client,row,actor,role,action,{...detail,fromState:row.state,toState:state});
 }
 export async function emailUpdate(row: PortalRequest, subject: string, path = `/portal/request/${row.id}`) {
   if (!mailConfigured()) return;
@@ -160,7 +160,7 @@ export async function upload(account: Account, requestId: unknown, category: str
     const name = file.name.replace(/[\u0000-\u001f\\/]/g,"_").slice(0,180);
     const { rows: [asset] } = await client.query("insert into assets(request_id,company_id,category,name,mime,content) values($1,$2,$3,$4,$5,$6) returning id,name,category,mime",
       [row.id,row.company_id,category,name,mime,buffer]);
-    await audit(client,row,account,staffProfile ? row.state : account.kind,"Document uploaded",{ category, asset: asset.id });
+    await audit(client,row,account,staffProfile ? row.state : account.kind,"Document uploaded",{ category, asset: asset.id, name:asset.name });
     return asset;
   });
 }
@@ -217,7 +217,7 @@ export async function submit(account: Account, body: Record<string, unknown>) {
       submitted_data=case when kind='cash-incentive' then $2::jsonb end,
       summary=case when kind='cash-incentive' then '{}'::jsonb else summary end where id=$1`,
       [row.id,data,amount,previouslyPaid ? row.year : year,signature]);
-    await transition(client,row,state,account,account.kind,"Submitted",signature ? { signature } : {});
+    await transition(client,row,state,account,account.kind,"Submitted",{ ...(signature ? { signature } : {}), ...(state==="payment" ? { amount } : {}) });
     if (state === "operator") await notice(client,row,"A new request is ready for intake.",true);
     return { ...row,state,data };
   });
@@ -334,7 +334,7 @@ export async function updateRequest(account: Account, body: Record<string, unkno
     }
     await client.query("update requests set amount=$2,summary=$3 where id=$1",[row.id,amount,summary]);
     await transition(client,row,state,account,role,state === "payment" ? "Approved, payment requested" : row.state === "approver" ? "Approved" : "Forwarded",
-      restricted(account,row.kind) ? {} : { note, ...summary });
+      restricted(account,row.kind) ? {} : { note, ...summary, ...(state==="payment" ? { amount } : {}) });
     if (state === "payment") await notice(client,row,"Your request was approved. Payment is due.");
     return { row,state };
   });

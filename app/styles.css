@@ -243,7 +243,9 @@ body:has(.attachment-dialog[open]){overflow:hidden}
 .timeline li{display:grid;position:relative;margin-bottom:16px}
 .timeline li:before{content:"";position:absolute;top:7px;left:-20px;width:9px;height:9px;border-radius:50%;background:var(--brand)}
 .timeline li time,.timeline li small{color:var(--muted);font-size:.85rem}
+.timeline-meta{display:flex;flex-wrap:wrap;column-gap:8px;line-height:1.4;margin-bottom:.15rem}
 .timeline li p{margin:.25rem 0 0;overflow-wrap:anywhere}
+.timeline-context{color:var(--muted);font-size:.9rem}
 .timeline li:last-child{margin-bottom:0}
 .stats{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px}
 .stat{padding:12px;border:1px solid var(--line);background:var(--surface);border-radius:8px;overflow-wrap:anywhere}
