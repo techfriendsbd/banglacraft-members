@@ -7,7 +7,7 @@ import {
 } from "../../lib/catalog";
 import { hasRole, isoDate, reference, requestOpen, type Account, type PortalRequest } from "../../lib/db";
 import { displayFormDate } from "../../lib/field-validation";
-import { cardTestRequest, checkoutMethod, membershipSandboxAvailable, membershipSandboxVerification, type sandboxPaymentOutcome } from "../../lib/payments";
+import { cardTestRequest, checkoutMethod, membershipSandboxAvailable, membershipSandboxVerification, useHostedMembershipTestCheckout, type sandboxPaymentOutcome } from "../../lib/payments";
 import { requestDetails } from "../../lib/read-model";
 import { stageFor } from "../../lib/workflow";
 import { Status } from "./common";
@@ -54,7 +54,11 @@ async function MembershipPayment({ details,publicApplication,sandboxOutcome }: {
   const checkout = payments.find(payment=>payment.active_online);
   const sandbox = publicApplication && membershipSandboxAvailable(row.id);
   const sandboxVerification = sandbox ? await membershipSandboxVerification(row.id) : undefined;
-  const testCardAmount = checkout?.gateway_test_amount ?? ((sandbox || (method && cardTestRequest(row.id))) ? cardTestAmount(row.amount) : null);
+  const testAmount = checkout?.gateway_test_amount ?? ((sandbox || (method && cardTestRequest(row.id))) ? cardTestAmount(row.amount) : null);
+  const hostedTest = useHostedMembershipTestCheckout();
+  const testLabel = hostedTest ? "Live SSLCommerz test" : "Pre-handover card test";
+  const checkoutAmount = `৳${moneyLabel(testAmount ?? row.amount)}`;
+  const checkoutLabel = checkout ? "Resume online payment" : `Pay ${checkoutAmount} ${testAmount && !hostedTest ? "by card" : "online"}`;
   const amount = `৳${moneyLabel(row.amount)}`;
   const applicationReference = reference(row.id);
   const officePayment = `mailto:info@banglacraft.org?subject=${encodeURIComponent(`Membership payment ${applicationReference}`)}`;
@@ -62,7 +66,7 @@ async function MembershipPayment({ details,publicApplication,sandboxOutcome }: {
     <div className="payment-panel"><div><h2>Payment due</h2><p className="amount">{amount}</p></div>
       <p className="muted">Membership year ending June {row.year}</p></div>
     <p>Your application goes to review once payment is confirmed.</p>
-    {testCardAmount && !review && <p className="muted">{sandbox ? "Sandbox card test" : "Pre-handover card test"} · ৳{moneyLabel(testCardAmount)}</p>}
+    {testAmount && !review && <p className="muted">{sandbox ? "Sandbox card test" : testLabel} · {checkoutAmount}</p>}
     {review ? <p className="notice">Your payment is being verified. Check this page for updates.</p> :
       sandbox && !checkout ? <>
         {sandboxOutcome && sandboxOutcome!=="success" && <p className="notice" role="status">{sandboxMessages[sandboxOutcome]}</p>}
@@ -73,7 +77,7 @@ async function MembershipPayment({ details,publicApplication,sandboxOutcome }: {
         <p className="muted">This opens the SSLCommerz sandbox. Use test payment details. The application stays at Awaiting Payment.</p>
         <ActionForm operation="application-sandbox-checkout" base={{id:row.id}} label="Pay with SSLCommerz (test)"/>
       </> : method && (!checkout || checkout.stage==="started") ? <CheckoutForm method={method} id={row.id} amount={row.amount}
-        publicApplication={publicApplication} label={checkout ? "Resume online payment" : testCardAmount ? `Pay ৳${moneyLabel(testCardAmount)} by card` : `Pay ${amount} online`}/> :
+        publicApplication={publicApplication} label={checkoutLabel}/> :
         checkout ? <p className="notice">An online payment is in progress. Refresh this page to check its status.</p> :
           <><p className="muted">Online payment is currently unavailable. Contact the Secretariat to arrange office payment for application <strong>{applicationReference}</strong>.</p>
             <div className="actions"><a className="btn" href={officePayment}>Arrange office payment</a></div></>}
@@ -177,7 +181,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
       <FormField label="Receipt date" name="date" type="date" max={isoDate()} defaultValue={isoDate()} required/></div>
     </ActionForm></section>}
     {payments.length>0 && <section className="panel"><h2>Payments</h2><div className="stack">{payments.map(p=><div className="payment-row" key={p.id}>
-      <div><strong>{p.channel==="cash" ? "Office cash" : p.channel==="test" ? "Test payment" : p.gateway_test_amount ? "Card test checkout total" : "Online payment"} · ৳{moneyLabel(p.gateway_test_amount ?? p.amount)}</strong><p className="muted">{p.stage}{p.reference && ` · ${p.reference}`}{p.receipt_date && ` · ${dateLabel(p.receipt_date)}`}</p>
+      <div><strong>{p.channel==="cash" ? "Office cash" : p.channel==="test" ? "Test payment" : p.gateway_test_amount ? "Test checkout total" : "Online payment"} · ৳{moneyLabel(p.gateway_test_amount ?? p.amount)}</strong><p className="muted">{p.stage}{p.reference && ` · ${p.reference}`}{p.receipt_date && ` · ${dateLabel(p.receipt_date)}`}</p>
         {!staff && cashIncentive && p.channel!=="cash" && <Link className="text-link" href={`/portal/cart/payment/${p.id}`}>View checkout</Link>}</div>
       {row.state==="payment" && !limited && p.stage==="recorded" && hasRole(account,"reviewer") && <ActionForm operation="cash" base={{id:row.id,payment:p.id,action:"review"}} label="Verify receipt" secondary/>}
       {row.state==="payment" && p.stage==="reviewed" && hasRole(account,"approver") && <ActionForm operation="cash" base={{id:row.id,payment:p.id,action:"confirm"}} label="Confirm receipt"/>}

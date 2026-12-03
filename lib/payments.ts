@@ -48,6 +48,9 @@ const scopedCardTesting = () => process.env.SSL_MODE === "live-test" ||
 export function cardTestRequest(id: string): boolean {
   return scopedCardTesting() && !!process.env.SSL_TEST_REQUESTS?.split(",").some(value => value.trim().toLowerCase() === id);
 }
+export function useHostedMembershipTestCheckout() {
+  return process.env.SSL_MODE === "live-test";
+}
 export function checkoutMethod(id?: string): CheckoutMethod {
   if (gateway()) return !scopedCardTesting() || (id && cardTestRequest(id)) ? "sslcommerz" : null;
   return !scopedCardTesting() && manualTesting() ? "test" : null;
@@ -176,10 +179,11 @@ export async function startPayment(account: Account, body: Record<string, unknow
     const selection = await selectCheckout(client,account,body);
     const {cart,ids,rows,previous,amount} = selection;
     const test = scopedCardTesting();
-    check(!test || ids.every(cardTestRequest),"Online card testing is unavailable for this selection.",403);
+    check(!test || ids.every(cardTestRequest),"Online payment testing is unavailable for this selection.",403);
     if (!cart && previous?.stage === "started" && previous.actors.url) return { url:previous.actors.url };
-    const cardChannel = test ? testCardChannel() : undefined;
-    const testAmount = cardChannel ? cardTestAmount(amount) : null;
+    const hostedTest = rows[0].kind === "membership" && useHostedMembershipTestCheckout();
+    const cardChannel = test && !hostedTest ? testCardChannel() : undefined;
+    const testAmount = test ? cardTestAmount(amount) : null;
     const tran = "BC" + randomBytes(13).toString("hex");
     const payment = await createCheckout(client,account,selection,tran,testAmount);
     return { row:rows[0],tran,amount:testAmount ?? amount,cardChannel,product:cart ? `Cash Incentive ${reference(payment.id)}` : reference(rows[0].id) };

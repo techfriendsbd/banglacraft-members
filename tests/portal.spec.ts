@@ -533,6 +533,7 @@ test("an older membership draft retains its documents and requires an image for 
   expect(stored.state).toBe("payment");
   expect(stored.data).toMatchObject({officialForm:true,business:"Cane products",licence:"TRADE-LEGACY",limited:false});
   await verifyMembershipSandbox(id);
+  await verifyLiveMembershipTestCheckout(id);
   await verifyMembershipCheckout(id);
 });
 
@@ -587,6 +588,44 @@ async function verifyMembershipSandbox(id:string) {
     expect((await gatewayNotification("success",callback)).issuingIds).toEqual([]);
     expect((await db.query("select state from requests where id=$1",[id])).rows[0].state).toBe("payment");
     expect((await db.query("select 1 from payments where request_id=$1",[id])).rowCount).toBe(0);
+  } finally {
+    mock.restoreAll();
+    for (const [key,value] of previous) {
+      if (value===undefined) delete process.env[key];
+      else process.env[key]=value;
+    }
+  }
+}
+
+async function verifyLiveMembershipTestCheckout(id:string) {
+  const {rows:[applicant]} = await db.query<Account>("select a.* from accounts a join requests r on r.account_id=a.id where r.id=$1",[id]);
+  const config = {PORTAL_TEST:"0",SSL_MODE:"live-test",SSL_LIVE_STORE:"synthetic",SSL_LIVE_PASSWORD:"synthetic",SSL_TEST_REQUESTS:id,SSL_TEST_CARD_CHANNEL:"visacard"};
+  const previous = Object.keys(config).map(key=>[key,process.env[key]] as const);
+  Object.assign(process.env,config);
+  const hostedUrl = "https://pay.sslcommerz.com/checkout";
+  let transactionId = "";
+  const fetch = mock.method(globalThis,"fetch",(input:URL|string,init?:RequestInit)=>{
+    const url = new URL(input);
+    expect(url.origin).toBe("https://securepay.sslcommerz.com");
+    if (url.pathname.endsWith("merchantTransIDvalidationAPI.php")) {
+      return Promise.resolve(Response.json({APIConnect:"DONE",status:"CANCELLED",tran_id:transactionId,sessionkey:"live-test-session"}));
+    }
+    const payload = init?.body as URLSearchParams;
+    expect(payload.get("total_amount")).toBe("20");
+    expect(payload.has("multi_card_name")).toBe(false);
+    transactionId = payload.get("tran_id")!;
+    return Promise.resolve(Response.json({status:"SUCCESS",GatewayPageURL:hostedUrl,sessionkey:"live-test-session",
+      desc:[{gw:"visacard",redirectGatewayURL:"https://securepay.sslcommerz.com/visa"}]}));
+  });
+  try {
+    expect(await startPayment(applicant,{id})).toEqual({path:hostedUrl});
+    expect(await startPayment(applicant,{id})).toEqual({path:hostedUrl});
+    expect(fetch.mock.callCount()).toBe(1);
+    const {rows:[attempt]} = await db.query("select amount,gateway_test_amount from payments where gateway_id=$1",[transactionId]);
+    expect(attempt).toEqual({amount:20000,gateway_test_amount:20});
+    const notification = new FormData();
+    notification.set("tran_id",transactionId);
+    expect((await gatewayNotification("cancel",notification)).path).toBe(`/portal/application/${id}`);
   } finally {
     mock.restoreAll();
     for (const [key,value] of previous) {
