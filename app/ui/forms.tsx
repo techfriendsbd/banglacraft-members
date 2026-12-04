@@ -19,6 +19,7 @@ import { T } from "./common";
 import { SupportingDocuments, type SupportingFile } from "./attachment-viewer";
 import { CheckField, dateFieldIssues, FieldGroup, FormField, FormValidation, nativeFieldIssues, portalFormData, uploadFieldIssue,
   useFieldFeedback, useFormValidation, useRecheckForm } from "./form-validation";
+import { compressUpload, uploadCompressionThreshold } from "./upload-compression";
 
 class SubmissionError extends Error {
   constructor(message:string,public fields:FieldIssue[] = []) { super(message); }
@@ -304,7 +305,8 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
 }) {
   const router = useRouter();
   const [files,setFiles] = useState(assets);
-  const [pending,setPending] = useState("");
+  const [pending,setPending] = useState<{mode:"draft"|"submit";message:string}>();
+  const submitting = useRef(false);
   const [error,setError] = useState("");
   const [saved,setSaved] = useState("");
   const [selections,setSelections] = useState<Record<string,File[]>>({});
@@ -375,13 +377,16 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
   }
   async function submit(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitting.current) return;
+    submitting.current = true;
     const form = event.currentTarget;
-    const mode = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") || "submit";
+    const mode = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value")==="draft" ? "draft" : "submit";
+    const showProgress = (message:string) => setPending({mode,message});
     setError(""); setSaved("");
-    if (pending || !await validation.submit(mode)) return;
-    const data = requestData(portalFormData(form));
-    setPending(staff || mode === "submit" ? "Saving and checking…" : "Saving draft…");
     try {
+      if (!await validation.submit(mode)) return;
+      const data = requestData(portalFormData(form));
+      showProgress(staff || mode === "submit" ? "Saving and checking…" : "Saving draft…");
       if (staff) {
         await send("decision",{ action:"edit",id,data });
         setSaved("Request details saved.");
@@ -394,9 +399,12 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
         const input = form.elements.namedItem("file-"+doc.key) as HTMLInputElement;
         const selected = Array.from(input.files || []);
         for (const [index,file] of selected.entries()) {
-          setPending(`Uploading ${file.name}…`);
+          const prepared = membership && doc.key!=="signature" && file.size>=uploadCompressionThreshold
+            ? await compressUpload(file,()=>showProgress(`Optimizing ${file.name}…`))
+            : file;
+          showProgress(`Uploading ${file.name}…`);
           const upload = new FormData();
-          upload.append("id",result.id); upload.append("category",doc.key); upload.append("file",file);
+          upload.append("id",result.id); upload.append("category",doc.key); upload.append("file",prepared);
           const asset = await send(operationPrefix+"upload",upload);
           setFiles(current => [...current,asset]);
           // Keep files still awaiting upload if a later request fails.
@@ -408,7 +416,7 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
         }
       }
       if (mode === "submit") {
-        setPending("Submitting request…");
+        showProgress("Submitting request…");
         const submitted = await send(operationPrefix+"submit",{id:result.id,...(cashDeclaration ? {declarationThreshold} : {})});
         router.push(submitted.path);
         router.refresh();
@@ -421,7 +429,7 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
         setError(failure instanceof Error ? failure.message : "Unable to save the request.");
       }
     }
-    finally { setPending(""); }
+    finally { submitting.current = false; setPending(undefined); }
   }
   const submitLabel = staff ? "Save staff changes" : correction ? "Resubmit request" :
     joiningPayment || kind==="renewal" ? "Continue to payment" : "Submit request";
@@ -430,12 +438,15 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
     {savedId.current && !id && error && <p><a className="text-link" href={`${requestPath}/${savedId.current}/edit`}>Reopen saved draft</a></p>}
     <div className="actions form-actions">
       <button className="btn" disabled={!!pending || cashDeclaration && declarationThreshold===null} value="submit">
-        {pending && <LoaderCircle size={17} className="spin"/>}{pending || submitLabel}
+        {pending?.mode==="submit" ? <><LoaderCircle size={17} className="spin" aria-hidden="true"/>{pending.message}</> : submitLabel}
       </button>
-      {!staff && kind!=="renewal" && <button className="btn btn-outline" value="draft" disabled={!!pending}>Save draft</button>}
+      {!staff && kind!=="renewal" && <button className="btn btn-outline" value="draft" disabled={!!pending}>
+        {pending?.mode==="draft" ? <><LoaderCircle size={17} className="spin" aria-hidden="true"/>{pending.message}</> : "Save draft"}
+      </button>}
     </div>
+    <span className="visually-hidden" role="status">{pending?.message}</span>
   </>;
-  return <FormValidation value={validation.context}><form ref={validation.form} className="request-form" onChange={validation.onChange} onSubmit={submit} noValidate aria-busy={!!pending}>
+  return <FormValidation value={validation.context}><form ref={validation.form} className="request-form" onChange={validation.onChange} onSubmit={submit} noValidate>
     {membership ? <MembershipFields initial={initial}
       photo={photoDoc && (!staff || savedPhoto) && <div className="membership-photo">
         <div className="membership-portrait">

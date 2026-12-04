@@ -14,3 +14,10 @@ for (const file of ["pdf.worker.min.mjs", "pdf.renderer.min.mjs"]) {
   cpSync(join(dirname(manifest), "build", file), join(assets, file));
 }
 cpSync(join(dirname(manifest), "LICENSE"), join(assets, "LICENSE"));
+
+const qpdf = dirname(require.resolve("@wasm-zoo/qpdf/qpdf-core.wasm"));
+const compressionAssets = join("public", "vendor", "qpdf");
+mkdirSync(compressionAssets, { recursive: true });
+for (const entry of ["browser-qpdf.js", "qpdf-core.js", "qpdf-core.wasm", "LICENSE", "LICENSE.wasm-zoo.txt", "LICENSES"]) {
+  cpSync(join(qpdf, entry), join(compressionAssets, entry), { recursive: true });
+}

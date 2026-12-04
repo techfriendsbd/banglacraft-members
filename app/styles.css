@@ -53,6 +53,8 @@ h3{font-size:1.05rem;font-weight:700}
 .btn-outline{background:transparent;color:var(--ink);border-color:color-mix(in srgb,var(--muted) 45%,var(--line))}
 .btn-outline:hover{background:var(--quiet);color:var(--ink);border-color:var(--ink)}
 .btn-small{min-height:42px;padding:.55rem .95rem;font-size:.91rem;white-space:nowrap}
+.form-actions .btn{max-width:100%;overflow-wrap:anywhere}
+.form-actions .spin{flex:none}
 .eyebrow{display:flex;align-items:center;gap:9px;color:var(--accent);font-size:.76rem;font-weight:700;letter-spacing:.15em;text-transform:uppercase;margin:0 0 15px}
 .hero{background:var(--hero);position:relative;overflow:hidden;border-bottom:1px solid var(--line)}
 .hero-inner{min-height:555px;display:grid;grid-template-columns:1.02fr 1fr;gap:26px;align-items:center;padding-block:44px 51px}

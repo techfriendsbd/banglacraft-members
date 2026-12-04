@@ -9,6 +9,7 @@ export type SupportingFile = { name: string; mime: string; href: string; label?:
 export type SupportingGroup = { label?: string; files: SupportingFile[] };
 const previewTypes = ["application/pdf", "image/jpeg", "image/png"];
 const unavailable = "This attachment could not be opened. Close the viewer and try again.";
+const pdfChunkSize = 65536;
 const fitView = {zoom:1,x:0,y:0};
 const panKeys:Record<string,readonly [number,number]> = {ArrowLeft:[-40,0],ArrowRight:[40,0],ArrowUp:[0,-40],ArrowDown:[0,40]};
 
@@ -77,9 +78,46 @@ function PdfCanvas({ page, scale, error }: { page: PDFPageProxy; scale: number; 
   return <canvas ref={ref} role="img" aria-label={`PDF page ${page.pageNumber}`}/>;
 }
 
+function fetchPdfRange(source: string, start: number, end: number, signal: AbortSignal) {
+  return fetch(source,{headers:{Range:`bytes=${start}-${end-1}`},signal});
+}
+
+async function pdfSource(source: string, response: Response, library: typeof import("pdfjs-dist"), signal: AbortSignal, fail: () => void) {
+  if (!response.ok) throw new Error("Could not retrieve the PDF.");
+  const data = new Uint8Array(await response.arrayBuffer());
+  if (response.status === 200) return {data};
+
+  // Next.js omits Content-Length on dynamic route responses. The first range supplies the PDF size.
+  const range = /^bytes 0-(\d+)\/(\d+)$/.exec(response.headers.get("Content-Range") ?? "");
+  const length = Number(range?.[2]);
+  if (response.status !== 206 || !Number.isSafeInteger(length) ||
+    data.length!==Math.min(length,pdfChunkSize) || Number(range?.[1])+1!==data.length) {
+    throw new Error("Invalid PDF range response.");
+  }
+  if (data.length === length) return {data};
+
+  class PreviewTransport extends library.PDFDataRangeTransport {
+    requestDataRange(begin: number, end: number) {
+      void fetchPdfRange(source,begin,end,signal).then(async part => {
+        if (part.status !== 206 || part.headers.get("Content-Range") !== `bytes ${begin}-${end-1}/${length}`) {
+          throw new Error("Invalid PDF range response.");
+        }
+        const bytes = new Uint8Array(await part.arrayBuffer());
+        if (bytes.length !== end-begin) throw new Error("Incomplete PDF range response.");
+        if (!signal.aborted) this.onDataRange(begin,bytes);
+      }).catch(fail);
+    }
+  }
+  return {
+    range:new PreviewTransport(length,data,true), rangeChunkSize:pdfChunkSize,
+    disableStream:true, disableAutoFetch:true,
+  };
+}
+
 function DocumentPreview({ file }: { file: SupportingFile }) {
   const isPdf = file.mime === "application/pdf";
-  const source = file.href.startsWith("blob:") ? file.href : `${file.href}${file.href.includes("?") ? "&" : "?"}inline=1`;
+  const localFile = file.href.startsWith("blob:");
+  const source = localFile ? file.href : `${file.href}${file.href.includes("?") ? "&" : "?"}inline=1`;
   const [pdf,setPdf] = useState<PDFDocumentProxy>();
   const [pageNumber,setPageNumber] = useState(1);
   const [page,setPage] = useState<PDFPageProxy>();
@@ -95,25 +133,38 @@ function DocumentPreview({ file }: { file: SupportingFile }) {
 
   useEffect(() => {
     if (!isPdf) return;
-    let active = true;
+    const controller = new AbortController();
+    const {signal} = controller;
     let task: PDFDocumentLoadingTask | undefined;
-    void import("pdfjs-dist").then(async library => {
-      if (!active) return;
+    const stop = () => {
+      controller.abort();
+      void task?.destroy().catch(() => {});
+      task = undefined;
+    };
+    const fail = () => {
+      if (signal.aborted) return;
+      stop();
+      setError(unavailable);
+    };
+    const firstChunk = localFile ? undefined : fetchPdfRange(source,0,pdfChunkSize,signal);
+    void Promise.all([import("pdfjs-dist"),firstChunk]).then(async ([library,response]) => {
+      const input = response ? await pdfSource(source,response,library,signal,fail) : {url:source};
+      if (signal.aborted) return;
       const directory = `/vendor/pdfjs/${library.version}/`;
       library.GlobalWorkerOptions.workerSrc = directory+"pdf.worker.min.mjs";
       library.GlobalWorkerOptions.rendererSrc = directory+"pdf.renderer.min.mjs";
       task = library.getDocument({
-        url:source, cMapUrl:directory+"cmaps/", cMapPacked:true, iccUrl:directory+"iccs/",
+        ...input, cMapUrl:directory+"cmaps/", cMapPacked:true, iccUrl:directory+"iccs/",
         standardFontDataUrl:directory+"standard_fonts/", wasmUrl:directory+"wasm/",
       });
       task.onPassword = (enter: (value: string) => void, reason: number) => {
-        if (active) setPassword({enter,incorrect:reason===library.PasswordResponses.INCORRECT_PASSWORD});
+        if (!signal.aborted) setPassword({enter,incorrect:reason===library.PasswordResponses.INCORRECT_PASSWORD});
       };
       const loaded = await task.promise;
-      if (active) setPdf(loaded);
-    }).catch(() => { if (active) setError(unavailable); });
-    return () => { active = false; void task?.destroy().catch(() => {}); };
-  },[isPdf,source]);
+      if (!signal.aborted) setPdf(loaded);
+    }).catch(fail);
+    return stop;
+  },[isPdf,localFile,source]);
 
   useEffect(() => {
     if (!pdf) return;

@@ -126,14 +126,18 @@ async function upload(context:APIRequestContext,id:string,category:string,conten
   return result.json();
 }
 
-function twoPageAttachment() {
+function twoPageAttachment(paddingBytes = 0, hasForm = false) {
+  const comment = "% Synthetic uncompressed scan content for upload testing\n";
   const objects = [
-    "<< /Type /Catalog /Pages 2 0 R >>",
+    `<< /Type /Catalog /Pages 2 0 R${hasForm ? " /AcroForm << /Fields [] >>" : ""} >>`,
     "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 5 0 R /Resources <<>> >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 800 600] /Contents 6 0 R /Resources <<>> >>",
-    ...["1 0 0 rg 0 0 600 800 re f\n", "0 0 1 rg 0 0 800 600 re f\n"].map(stream =>
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 5 0 R /Resources << /Font << /F1 7 0 R >> >> >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 800 600] /Contents 6 0 R /Resources << /Font << /F1 7 0 R >> >> >>",
+    ...[["1 0 0 rg 0 0 600 800 re f",735],["0 0 1 rg 0 0 800 600 re f",535]].map(([paint,y],index) =>
+      `${paint}\n1 1 1 rg BT /F1 12 Tf 36 ${y} Td (Synthetic statement 419358) Tj ET\n`+
+        (index===1 ? comment.repeat(Math.ceil(paddingBytes/comment.length)) : "")).map(stream =>
       `<< /Length ${stream.length} >>\nstream\n${stream}endstream`),
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
   ];
   let data = "%PDF-1.4\n";
   const offsets = objects.map((object,index) => {
@@ -180,14 +184,17 @@ test("applicants preview selected and saved supporting documents from the upload
   const source = (await preview.getByRole("img",{name:image.name}).getAttribute("src"))!;
   expect(source).toMatch(/^\/api\/files\/.*\?application=1&inline=1$/);
   await expect(preview.getByRole("img",{name:image.name})).toBeVisible();
+  const pdfRequest = page.waitForRequest(request => request.url().includes("/api/files/") && !!request.headers().range);
   await preview.getByRole("button",{name:"Next attachment"}).click();
   await expect(preview.getByRole("img",{name:"PDF page 1"})).toBeVisible();
+  const pdfUrl = (await pdfRequest).url();
   await preview.getByRole("button",{name:"Close preview"}).click();
   const {rows:stored} = await db.query("select name,content from assets where request_id=$1 order by name",[id]);
   expect(stored).toEqual([{name:image.name,content:image.buffer},{name:statement.name,content:statement.buffer}]);
   const other = await browser.newPage({baseURL:base});
   await api(other.request,"application-save",{data:{company:"Other Draft Workshop"}});
   expect((await other.request.get(source)).status()).toBe(404);
+  expect((await other.request.get(pdfUrl,{headers:{Range:"bytes=0-31"}})).status()).toBe(404);
   await other.close();
 });
 
@@ -209,7 +216,7 @@ test("Back Office previews separate PNG and JPG attachments and pages of a PDF",
   const files = [
     { name:"Bank scan A.png",mimeType:"image/png",buffer:await makeImage("image/png") },
     { name:"Bank scan B.jpg",mimeType:"image/jpeg",buffer:await makeImage("image/jpeg") },
-    { name:"Two-page bank statement.pdf",mimeType:"application/pdf",buffer:twoPageAttachment() },
+    { name:"Two-page bank statement.pdf",mimeType:"application/pdf",buffer:twoPageAttachment(768*1024) },
   ];
   const ids: string[] = [];
   for (const file of files) {
@@ -229,6 +236,19 @@ test("Back Office previews separate PNG and JPG attachments and pages of a PDF",
   expect(inline.headers()["content-disposition"]).toMatch(/^inline/);
   expect(inline.headers()["cache-control"]).toBe("private, no-store");
   expect((await office.request.get(first)).headers()["content-disposition"]).toMatch(/^attachment/);
+  const pdfPath = `/api/files/${ids[2]}`;
+  const pdfSize = files[2].buffer.length;
+  const range = await office.request.get(pdfPath+"?inline=1",{headers:{Range:"bytes=-64"}});
+  expect(range.status()).toBe(206);
+  expect(range.headers()["content-range"]).toBe(`bytes ${pdfSize-64}-${pdfSize-1}/${pdfSize}`);
+  expect(range.headers()["cache-control"]).toContain("private, no-store");
+  expect(await range.body()).toEqual(files[2].buffer.subarray(-64));
+  const beyondEnd = await office.request.get(pdfPath+"?inline=1",{headers:{Range:`bytes=${pdfSize}-`}});
+  expect(beyondEnd.status()).toBe(416);
+  expect(beyondEnd.headers()["content-range"]).toBe(`bytes */${pdfSize}`);
+  const download = await office.request.get(pdfPath,{headers:{Range:"bytes=0-31"}});
+  expect(download.status()).toBe(200);
+  expect((await download.body()).equals(files[2].buffer)).toBe(true);
   const opener = office.getByRole("button",{name:files[0].name});
   await opener.click();
   const viewer = office.getByRole("dialog");
@@ -278,8 +298,13 @@ test("Back Office previews separate PNG and JPG attachments and pages of a PDF",
   await expect(viewer.getByLabel("Zoom level")).toHaveText("100%");
   await viewer.getByRole("button",{name:"Next attachment"}).click();
   await expect(viewer.getByRole("img",{name:files[1].name})).toBeVisible();
+  const requestedTail = office.waitForResponse(response => {
+    const range = response.headers()["content-range"];
+    return response.url().includes(pdfPath) && response.status()===206 && range?.endsWith(`-${pdfSize-1}/${pdfSize}`);
+  });
   await viewer.getByRole("button",{name:"Next attachment"}).click();
   await expect(viewer.getByText("Page 1 of 2")).toBeVisible();
+  await requestedTail;
   const color = (pageNumber:number) => viewer.getByRole("img",{name:`PDF page ${pageNumber}`}).evaluate((canvas:HTMLCanvasElement) =>
     Array.from(canvas.getContext("2d")!.getImageData(canvas.width/2,canvas.height/2,1,1).data));
   await expect.poll(() => color(1)).toEqual([255,0,0,255]);
@@ -315,6 +340,7 @@ test("Back Office previews separate PNG and JPG attachments and pages of a PDF",
   }
   const anonymous = await browser.newPage({baseURL:base});
   expect((await anonymous.request.get(first+"?inline=1")).status()).toBe(401);
+  expect((await anonymous.request.get(pdfPath+"?inline=1",{headers:{Range:"bytes=0-31"}})).status()).toBe(401);
   await anonymous.close();
   await office.close();
 });
@@ -1044,6 +1070,10 @@ test("Cash Incentive keeps applications private and credits two approved charges
   const preview = await operator.request.get(base+`/api/files/${id}?type=preview`);
   expect(preview.status(),await preview.text().then(s=>s.slice(0,100))).toBe(200);
   await testInfo.attach("Cash Incentive review copy",{body:await preview.body(),contentType:"application/pdf"});
+  await operator.getByRole("button",{name:"Cash Incentive review PDF"}).click();
+  const reviewCopy = operator.getByRole("dialog");
+  await expect(reviewCopy.getByRole("img",{name:"PDF page 1"})).toBeVisible();
+  await reviewCopy.getByRole("button",{name:"Close preview"}).click();
   await api(operator.request,"cash-settings",{percentage:threshold});
   await expect(operator.getByRole("button",{name:"invoice.pdf"})).toHaveCount(2);
   await api(operator.request,"decision",{id,action:"advance",fob:"263.49"});
@@ -1266,6 +1296,95 @@ test("letter request updates conditional field errors as the purpose changes",as
   await activity.fill("Synthetic handicraft exports");
   await expect(activity).not.toHaveAttribute("aria-invalid","true");
   await expect(page.getByLabel("Intended use and circular reference")).toHaveAttribute("aria-invalid","true");
+});
+
+test("membership submission compresses large uploads and retains readable pages", async ({page}) => {
+  await page.setExtraHTTPHeaders({"x-forwarded-for":"192.0.2.27"});
+  await page.goto("/portal/application");
+  await fillMembership(page,"Compression Test Crafts","Synthetic Applicant","compression@example.test");
+  const statement = twoPageAttachment(1100000);
+  const pdfForm = twoPageAttachment(1100000,true);
+  const scan = Buffer.from(await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1600;
+    canvas.height = 1400;
+    const context = canvas.getContext("2d")!;
+    const image = context.createImageData(canvas.width,canvas.height);
+    let random = 7901;
+    for (let i=0;i<image.data.length;i+=4) {
+      random = Math.imul(random,1664525)+1013904223|0;
+      image.data[i] = image.data[i+1] = image.data[i+2] = random>>>24;
+      image.data[i+3] = 255;
+    }
+    context.putImageData(image,0,0);
+    context.fillStyle = "white";
+    context.fillRect(0,0,1200,180);
+    context.fillStyle = "black";
+    context.font = "24px sans-serif";
+    context.fillText("Synthetic scan reference 419358",32,48);
+    return canvas.toDataURL("image/jpeg",1).split(",")[1];
+  }),"base64");
+  expect(scan.length).toBeGreaterThan(1024*1024);
+  for (const [category,name,mimeType,buffer] of [
+    ["photo","Portrait.png","image/png",png],
+    ["signature","Signature.png","image/png",png],
+    ["nid","Identity.pdf","application/pdf",fakePdf],
+    ["trade","Trade licence.jpg","image/jpeg",scan],
+    ["tin","Tax certificate.pdf","application/pdf",fakePdf],
+    ["bank-certificate","Interactive certificate.pdf","application/pdf",pdfForm],
+    ["bank","Scanned statement.pdf","application/pdf",statement],
+  ] as const) {
+    await page.locator(`input[name="file-${category}"]`).setInputFiles({name,mimeType,buffer});
+  }
+
+  async function statementPageHash() {
+    // The receipt lists all files in one viewer, so fix the viewport for the pixel comparison.
+    const layout = await page.addStyleTag({content:".attachment-viewport {width:640px;height:480px;flex:none}"});
+    await page.getByRole("button",{name:"Scanned statement.pdf",exact:true}).click();
+    const viewer = page.getByRole("dialog");
+    await expect(viewer.getByText("Page 1 of 2")).toBeVisible();
+    const canvas = viewer.getByRole("img",{name:"PDF page 1"});
+    await expect.poll(() => canvas.evaluate((image:HTMLCanvasElement) =>
+      Array.from(image.getContext("2d")!.getImageData(image.width/2,image.height/2,1,1).data))).toEqual([255,0,0,255]);
+    const hash = createHash("sha256").update(await canvas.evaluate((image:HTMLCanvasElement) => image.toDataURL())).digest("hex");
+    await viewer.getByRole("button",{name:"Close preview"}).click();
+    await layout.evaluate(style => style.parentNode?.removeChild(style));
+    return hash;
+  }
+  const original = await statementPageHash();
+  let releaseWasm!: () => void;
+  const allowWasm = new Promise<void>(resolve => { releaseWasm = resolve; });
+  await page.route(/qpdf[^/]*\.wasm(?:\?|$)/,async route => {
+    await allowWasm;
+    await route.continue();
+  });
+  await page.getByRole("button",{name:"Continue to payment"}).click();
+  try {
+    const progress = page.getByRole("button",{name:"Optimizing Interactive certificate.pdf…"});
+    await expect(progress).toBeVisible();
+    await expect(progress).toBeDisabled();
+    await expect(progress.locator("svg.spin")).toBeVisible();
+    await expect(page.getByRole("button",{name:"Save draft"})).toBeDisabled();
+  } finally {
+    releaseWasm();
+  }
+  await expect(page).toHaveURL(/\/portal\/application\/[a-f0-9-]+$/,{timeout:30000});
+  const id = page.url().split("/").at(-1)!;
+  const {rows} = await db.query<{id:string;category:string;content:Buffer}>("select id,category,content from assets where request_id=$1",[id]);
+  const stored = new Map(rows.map(asset => [asset.category,asset]));
+  expect(stored.get("bank")!.content.length).toBeLessThan(statement.length/2);
+  expect(stored.get("bank-certificate")!.content.equals(pdfForm)).toBe(true);
+  expect(stored.get("signature")!.content.equals(png)).toBe(true);
+  expect(stored.get("trade")!.content.length).toBeLessThan(scan.length*0.95);
+  const trade = await page.evaluate(async asset => {
+    const response = await fetch(`/api/files/${asset}?application=1&inline=1`);
+    const jpeg = await createImageBitmap(await response.blob());
+    const dimensions = {width:jpeg.width,height:jpeg.height};
+    jpeg.close();
+    return dimensions;
+  },stored.get("trade")!.id);
+  expect(trade).toEqual({width:1600,height:1400});
+  expect(await statementPageHash()).toBe(original);
 });
 
 test("a public visitor can submit a membership application without an account", async ({page,browser}) => {
