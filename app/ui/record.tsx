@@ -227,7 +227,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
         {Array.isArray(row.data.lines) && <><h3>Goods lines</h3><ul>{row.data.lines.map((line,index)=><li key={index}>{[line.description,line.hs,line.quantity,line.unit,line.unitValue].join(" · ")}</li>)}</ul>{row.data.rounding && <div className="notice">Goods line total {String(row.data.rounding)} differs from the invoice total.</div>}</>}
         {row.kind==="letter" && row.summary.prose && <><h3>Letter draft · {row.summary.reference}</h3><p className="pre-line">{row.summary.prose}</p></>}
         {row.kind==="renewal" && <p>Annual membership dues for the year ending June {row.year}.</p>}
-        {supportingGroups.length>0 && <><h3>Supporting documents</h3><SupportingDocuments groups={supportingGroups} preview={staff}/></>}
+        {supportingGroups.length>0 && <><h3>Supporting documents</h3><SupportingDocuments groups={supportingGroups}/></>}
       </section>
       <section className="panel">
         {staff && membership && <div className="record-section"><h2>For office use only</h2><dl className="fee-list">

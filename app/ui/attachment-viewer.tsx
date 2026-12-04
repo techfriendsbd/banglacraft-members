@@ -3,6 +3,7 @@
 import { ChevronLeft, ChevronRight, FileText, Maximize, Minus, Plus, RotateCcw, RotateCw, X } from "lucide-react";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
 import { useCallback, useEffect, useId, useRef, useState, type PointerEvent } from "react";
+import { createPortal } from "react-dom";
 
 export type SupportingFile = { name: string; mime: string; href: string; label?: string };
 export type SupportingGroup = { label?: string; files: SupportingFile[] };
@@ -11,44 +12,46 @@ const unavailable = "This attachment could not be opened. Close the viewer and t
 const fitView = {zoom:1,x:0,y:0};
 const panKeys:Record<string,readonly [number,number]> = {ArrowLeft:[-40,0],ArrowRight:[40,0],ArrowUp:[0,-40],ArrowDown:[0,40]};
 
-export function SupportingDocuments({ groups, preview }: { groups: SupportingGroup[]; preview: boolean }) {
-  const [selected,setSelected] = useState<number|null>(null);
+export function SupportingDocuments({ groups }: { groups: SupportingGroup[] }) {
+  const [selected,setSelected] = useState<string|null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
   const title = useId();
-  const files = preview ? groups.flatMap(group => group.files).filter(file => previewTypes.includes(file.mime)) : [];
-  const file = selected === null ? undefined : files[selected];
+  const files = groups.flatMap(group => group.files).filter(file => previewTypes.includes(file.mime));
+  const index = files.findIndex(file => file.href === selected);
+  const file = files[index];
+  const open = !!file;
+  useEffect(() => {
+    if (open && dialog.current && !dialog.current.open) dialog.current.showModal();
+  },[open]);
 
   return <>
     {groups.map(group => <div key={group.label ?? group.files[0].href}>
       {group.label && <h4>{group.label}</h4>}
       <ul className="file-list">{group.files.map(item => <li key={item.href}>
         <FileText size={17} aria-hidden="true"/>
-        {preview && previewTypes.includes(item.mime) ?
+        {previewTypes.includes(item.mime) ?
           <button className="text-link attachment-link" type="button" aria-haspopup="dialog" onClick={event => {
             opener.current = event.currentTarget;
-            setSelected(files.indexOf(item));
-            dialog.current?.showModal();
+            setSelected(item.href);
           }}>{item.name}</button> : <a href={item.href}>{item.name}</a>}
         {item.label && <small>{item.label}</small>}
       </li>)}</ul>
     </div>)}
-    {preview && files.length>0 && <dialog ref={dialog} className="attachment-dialog" aria-labelledby={title} onClose={() => {
+    {file && createPortal(<dialog ref={dialog} className="attachment-dialog" aria-labelledby={title} onChange={event=>event.stopPropagation()} onClose={() => {
       setSelected(null);
       opener.current?.focus();
     }}>
-      <header className="attachment-header"><h2 id={title}>{file?.name ?? "Attachment preview"}</h2>
+      <header className="attachment-header"><h2 id={title}>{file.name}</h2>
         <button autoFocus className="icon-button" type="button" aria-label="Close preview" onClick={() => dialog.current?.close()}><X size={22}/></button>
       </header>
-      {file && selected!==null && <>
-        {files.length>1 && <div className="attachment-toolbar" role="group" aria-label="Attachments">
-          <button className="icon-button" type="button" aria-label="Previous attachment" title="Previous attachment" disabled={selected===0} onClick={() => setSelected(selected-1)}><ChevronLeft size={20}/></button>
-          <output>File {selected+1} of {files.length}</output>
-          <button className="icon-button" type="button" aria-label="Next attachment" title="Next attachment" disabled={selected===files.length-1} onClick={() => setSelected(selected+1)}><ChevronRight size={20}/></button>
-        </div>}
-        <DocumentPreview key={file.href} file={file}/>
-      </>}
-    </dialog>}
+      {files.length>1 && <div className="attachment-toolbar" role="group" aria-label="Attachments">
+        <button className="icon-button" type="button" aria-label="Previous attachment" title="Previous attachment" disabled={index===0} onClick={() => setSelected(files[index-1].href)}><ChevronLeft size={20}/></button>
+        <output>File {index+1} of {files.length}</output>
+        <button className="icon-button" type="button" aria-label="Next attachment" title="Next attachment" disabled={index===files.length-1} onClick={() => setSelected(files[index+1].href)}><ChevronRight size={20}/></button>
+      </div>}
+      <DocumentPreview key={file.href} file={file}/>
+    </dialog>,document.body)}
   </>;
 }
 
@@ -76,7 +79,7 @@ function PdfCanvas({ page, scale, error }: { page: PDFPageProxy; scale: number; 
 
 function DocumentPreview({ file }: { file: SupportingFile }) {
   const isPdf = file.mime === "application/pdf";
-  const source = `${file.href}${file.href.includes("?") ? "&" : "?"}inline=1`;
+  const source = file.href.startsWith("blob:") ? file.href : `${file.href}${file.href.includes("?") ? "&" : "?"}inline=1`;
   const [pdf,setPdf] = useState<PDFDocumentProxy>();
   const [pageNumber,setPageNumber] = useState(1);
   const [page,setPage] = useState<PDFPageProxy>();
@@ -235,6 +238,7 @@ function DocumentPreview({ file }: { file: SupportingFile }) {
         {error ? <p className="notice" role="alert">{error}</p> : password ?
           <form className="attachment-password stack" onSubmit={event => {
             event.preventDefault();
+            event.stopPropagation();
             password.enter(String(new FormData(event.currentTarget).get("password") ?? ""));
             setPassword(undefined);
           }}><label>{password.incorrect ? "Incorrect PDF password. Try again." : "Enter the password for this PDF"}

@@ -147,6 +147,50 @@ function twoPageAttachment() {
   return Buffer.from(data+`trailer\n<< /Size ${objects.length+1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
 }
 
+test("applicants preview selected and saved supporting documents from the upload form", async ({page,browser}) => {
+  await page.goto("/portal/application");
+  await page.getByLabel("1. Name of the firm (block letters)").fill("Draft Preview Workshop");
+  const jpeg = Buffer.from(await page.evaluate(() => document.createElement("canvas").toDataURL("image/jpeg").split(",")[1]),"base64");
+  const image = {name:"Draft bank scan.png",mimeType:"image/png",buffer:png};
+  const statement = {name:"Draft bank statement.pdf",mimeType:"application/pdf",buffer:twoPageAttachment()};
+  const uploadField = page.locator('input[name="file-bank"]');
+  await uploadField.setInputFiles([image,{name:"Draft second scan.jpg",mimeType:"image/jpeg",buffer:jpeg},statement]);
+  const preview = page.getByRole("dialog");
+  const openFile = (name:string) => page.getByRole("button",{name,exact:true}).click();
+  await openFile("Draft second scan.jpg");
+  await expect(preview.getByRole("img",{name:"Draft second scan.jpg"})).toHaveAttribute("src",/^blob:/);
+  await expect(preview.getByText("File 2 of 3")).toBeVisible();
+  await preview.getByRole("button",{name:"Next attachment"}).click();
+  await expect(preview.getByText("Page 1 of 2")).toBeVisible();
+  await preview.getByRole("button",{name:"Next page"}).click();
+  await expect(preview.getByRole("img",{name:"PDF page 2"})).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(preview).toBeHidden();
+  await expect(page).toHaveURL(base+"/portal/application");
+  await expect(page.getByRole("button",{name:"Draft second scan.jpg"})).toBeFocused();
+
+  await uploadField.setInputFiles([image,statement]);
+  await expect(page.getByRole("button",{name:"Draft second scan.jpg"})).toHaveCount(0);
+  await page.getByRole("button",{name:"Save draft"}).click();
+  await expect(page).toHaveURL(/\/portal\/application\/[a-f0-9-]+\/edit$/);
+  await page.reload();
+  const id = page.url().split("/").at(-2)!;
+  await expect(page.getByText("Ready to upload",{exact:true})).toHaveCount(0);
+  await openFile(image.name);
+  const source = (await preview.getByRole("img",{name:image.name}).getAttribute("src"))!;
+  expect(source).toMatch(/^\/api\/files\/.*\?application=1&inline=1$/);
+  await expect(preview.getByRole("img",{name:image.name})).toBeVisible();
+  await preview.getByRole("button",{name:"Next attachment"}).click();
+  await expect(preview.getByRole("img",{name:"PDF page 1"})).toBeVisible();
+  await preview.getByRole("button",{name:"Close preview"}).click();
+  const {rows:stored} = await db.query("select name,content from assets where request_id=$1 order by name",[id]);
+  expect(stored).toEqual([{name:image.name,content:image.buffer},{name:statement.name,content:statement.buffer}]);
+  const other = await browser.newPage({baseURL:base});
+  await api(other.request,"application-save",{data:{company:"Other Draft Workshop"}});
+  expect((await other.request.get(source)).status()).toBe(404);
+  await other.close();
+});
+
 test("Back Office previews separate PNG and JPG attachments and pages of a PDF", async ({page,browser}) => {
   const {id} = await api(page.request,"application-save",{data:{company:"Synthetic Document Preview"}});
   await page.goto("/membership");
@@ -175,7 +219,7 @@ test("Back Office previews separate PNG and JPG attachments and pages of a PDF",
   }
   await db.query("update requests set state='operator' where id=$1",[id]);
   const first = `/api/files/${ids[0]}`;
-  expect((await page.request.get(first+"?application=1&inline=1")).headers()["content-disposition"]).toMatch(/^attachment/);
+  expect((await page.request.get(first+"?application=1&inline=1")).headers()["content-disposition"]).toMatch(/^inline/);
   const office = await browser.newPage({baseURL:base,viewport:{width:1280,height:880}});
   let downloads = 0;
   office.on("download",() => { downloads++; });
@@ -777,8 +821,7 @@ test("an older membership draft retains its documents and requires an image for 
     ($1,'application','previous-form.pdf','application/pdf',$2),($1,'photo','previous-photo.pdf','application/pdf',$2)`,[id,fakePdf]);
   await page.goto("/portal/application");
   await expect(page.getByLabel("1. Name of the firm (block letters)")).toHaveValue("Legacy Craft Workshop");
-  const paper = page.getByRole("link",{name:"previous-form.pdf"});
-  expect((await page.request.get((await paper.getAttribute("href"))!)).status()).toBe(200);
+  await expect(page.getByRole("button",{name:"previous-form.pdf"})).toBeVisible();
   await fillMembership(page,"Legacy Craft Workshop","Legacy Applicant",email);
   for (const category of ["nid","trade","tin","bank-certificate","bank"]) {
     await page.locator(`input[name="file-${category}"]`).setInputFiles({name:`${category}.pdf`,mimeType:"application/pdf",buffer:fakePdf});
@@ -789,7 +832,7 @@ test("an older membership draft retains its documents and requires an image for 
   await page.getByLabel("Passport-size photograph",{exact:true}).setInputFiles({name:"portrait.png",mimeType:"image/png",buffer:png});
   await page.getByRole("button",{name:"Continue to payment"}).click();
   await expect(page).toHaveURL(base+`/portal/application/${id}`);
-  await expect(page.getByRole("link",{name:"previous-form.pdf"})).toBeVisible();
+  await expect(page.getByRole("button",{name:"previous-form.pdf"})).toBeVisible();
   await expect(page.getByText("TRADE-LEGACY")).toBeVisible();
   const {rows:[stored]} = await db.query("select data,state from requests where id=$1",[id]);
   expect(stored.state).toBe("payment");
@@ -1275,7 +1318,9 @@ test("a public visitor can submit a membership application without an account", 
   const photoResponse = await page.request.get(photo);
   expect(photoResponse.headers()["content-disposition"]).toMatch(/^inline;/);
   expect(photoResponse.headers()["cache-control"]).toBe("private, no-store");
-  const file = (await page.getByRole("link",{name:"nid.pdf"}).getAttribute("href"))!;
+  await expect(page.getByRole("button",{name:"nid.pdf"})).toBeVisible();
+  const {rows:[identity]} = await db.query("select id from assets where request_id=$1 and category='nid'",[id]);
+  const file = `/api/files/${identity.id}?application=1&inline=1`;
   expect((await page.request.get(file)).status()).toBe(200);
   const paymentStep = page.getByRole("heading",{name:"Joining payment"}).locator("..");
   await expect(paymentStep.getByText("৳20,000 due with your application.",{exact:true})).toBeVisible();

@@ -111,7 +111,7 @@ button.text-link{background:transparent;border:0;padding:0;text-align:left}
 .checklist,.file-list,.notifications,.timeline{list-style:none;padding:0;margin:0}
 .checklist li,.file-list li{display:flex;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);align-items:start;overflow-wrap:anywhere}
 .checklist li svg,.file-list li svg{margin-top:3px;color:var(--accent)}
-.file-list a,.file-link,.table-scroll a,.form-links a{color:var(--ink);font-weight:700;text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--muted) 35%,transparent);text-underline-offset:3px}
+.file-list a,.table-scroll a,.form-links a{color:var(--ink);font-weight:700;text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--muted) 35%,transparent);text-underline-offset:3px}
 .file-list li small{margin-left:auto;color:var(--muted);text-align:right}
 .fee-list{margin:0 0 14px}
 .fee-list>div{display:flex;gap:16px;justify-content:space-between;border-bottom:1px solid var(--line);padding:10px 0}
@@ -257,7 +257,6 @@ body:has(.attachment-dialog[open]){overflow:hidden}
 .goods-group{margin:0 0 14px;padding:12px;border:1px solid var(--line);border-radius:8px;min-width:0}
 .goods-group legend{font-weight:700;padding:0 5px}
 .upload-field{min-width:0}
-.file-link{display:block;overflow-wrap:anywhere;margin-top:6px}
 .request-form>.panel .section-heading h2 svg{margin-right:6px}
 .membership-application{max-width:1080px}
 .membership-application>.workspace-title{margin:14px 0 24px}

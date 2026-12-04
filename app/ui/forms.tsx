@@ -12,10 +12,11 @@ import {
 import type { PortalRequest } from "../../lib/db";
 import { hasMembershipAttachment } from "../../lib/membership-validation";
 import { actionFieldIssues } from "../../lib/action-validation";
-import type { FieldIssue } from "../../lib/field-validation";
+import { documentError, documentMime, type FieldIssue } from "../../lib/field-validation";
 import { requestFieldIssues } from "../../lib/request-validation";
 import type { CheckoutMethod } from "../../lib/payments";
 import { T } from "./common";
+import { SupportingDocuments, type SupportingFile } from "./attachment-viewer";
 import { CheckField, dateFieldIssues, FieldGroup, FormField, FormValidation, nativeFieldIssues, portalFormData, uploadFieldIssue,
   useFieldFeedback, useFormValidation, useRecheckForm } from "./form-validation";
 
@@ -179,6 +180,29 @@ export function ReportFilterForm({children}:{children:ReactNode}) {
 }
 type Attachment = {id:string;name:string;category:string;mime:string};
 
+function UploadPreviews({category,saved,selection}: {category:string;saved:SupportingFile[];selection?:File[]}) {
+  const [local,setLocal] = useState<{selection:File[];files:SupportingFile[]}>();
+  useEffect(() => {
+    if (!selection?.length) return;
+    const urls:string[] = [];
+    let active = true;
+    void Promise.all(selection.map(async item => {
+      const bytes = await item.slice(0,8).arrayBuffer().catch(() => null);
+      if (!active || !bytes) return null;
+      const mime = documentMime(new Uint8Array(bytes));
+      if (documentError(item.size,mime,category)) return null;
+      const href = URL.createObjectURL(new Blob([item],{type:mime}));
+      urls.push(href);
+      return {name:item.name,mime,href,label:"Ready to upload"};
+    })).then(results => {
+      if (active) setLocal({selection,files:results.filter(item => item!==null)});
+    });
+    return () => { active = false; urls.forEach(href => URL.revokeObjectURL(href)); };
+  },[category,selection]);
+  const files = [...saved,...(local && local.selection === selection ? local.files : [])];
+  return files.length ? <SupportingDocuments groups={[{files}]}/> : null;
+}
+
 function MembershipRows({ table, initial }: {
   table:typeof membershipProducts; initial:PortalRequest["data"][string];
 }) {
@@ -283,7 +307,8 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
   const [pending,setPending] = useState("");
   const [error,setError] = useState("");
   const [saved,setSaved] = useState("");
-  const [photo,setPhoto] = useState<File>();
+  const [selections,setSelections] = useState<Record<string,File[]>>({});
+  const photo = selections.photo?.[0];
   const [photoPreview,setPhotoPreview] = useState("");
   useEffect(() => {
     if (!photo) { setPhotoPreview(""); return; }
@@ -331,15 +356,21 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
   function href(asset:Attachment) {
     return `/api/files/${asset.id}${publicApplication ? "?application=1" : ""}`;
   }
+  function savedFiles(items:Attachment[]) {
+    return items.map(asset=>({name:asset.name,mime:asset.mime,href:href(asset)}));
+  }
   const portrait = photoPreview || (savedPhoto ? `${href(savedPhoto)}${publicApplication ? "&" : "?"}inline=1` : "");
   function uploadField(doc:typeof requestDocuments[number], label = doc.label) {
     const image = doc.key === "signature" || doc.key === "photo";
     return <div className="upload-field" key={doc.key}><FormField label={<>{label}{doc.optional && <small>{doc.hint || "Optional"}</small>}</>}
-        name={"file-"+doc.key} type="file" accept={image ? ".png,.jpg,.jpeg" : ".pdf,.png,.jpg,.jpeg"} multiple={!image}
-        onChange={doc.key==="photo" ? event=>setPhoto(event.currentTarget.files?.[0]) : undefined}/>
+        name={"file-"+doc.key} type="file" accept={image ? ".png,.jpg,.jpeg" : ".pdf,.png,.jpg,.jpeg"} multiple={!image} disabled={!!pending}
+        onChange={event=>{
+          const selection = Array.from(event.currentTarget.files ?? []);
+          setSelections(current=>({...current,[doc.key]:selection}));
+        }}/>
     {doc.key==="photo" && <small className="muted">JPEG or PNG, up to 35 MB.</small>}
     {doc.key==="signature" && membership && <small className="muted">JPEG or PNG under 5 MB.</small>}
-    {files.filter(asset=>asset.category===doc.key).map(asset=><a className="file-link" key={asset.id} href={href(asset)}>{asset.name}</a>)}
+    <UploadPreviews category={doc.key} saved={savedFiles(files.filter(asset=>asset.category===doc.key))} selection={selections[doc.key]}/>
     </div>;
   }
   async function submit(event:FormEvent<HTMLFormElement>) {
@@ -368,11 +399,12 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
           upload.append("id",result.id); upload.append("category",doc.key); upload.append("file",file);
           const asset = await send(operationPrefix+"upload",upload);
           setFiles(current => [...current,asset]);
-          if (doc.key === "photo") setPhoto(undefined);
           // Keep files still awaiting upload if a later request fails.
+          const awaitingUpload = selected.slice(index+1);
           const remaining = new DataTransfer();
-          selected.slice(index+1).forEach(value => remaining.items.add(value));
+          awaitingUpload.forEach(value => remaining.items.add(value));
           input.files = remaining.files;
+          setSelections(current=>({...current,[doc.key]:awaitingUpload}));
         }
       }
       if (mode === "submit") {
@@ -425,7 +457,7 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
       <p>PDF, JPEG or PNG, up to 35 MB each.{kind==="profile" && " Signature images must be under 5 MB."}</p></div></div>
       <div className="fields">{supporting.map(doc=>uploadField(doc))}
         {legacyApplication.length>0 && <div><strong>Previously uploaded application form</strong>
-          {legacyApplication.map(asset=><a className="file-link" key={asset.id} href={href(asset)}>{asset.name}</a>)}</div>}
+          <SupportingDocuments groups={[{files:savedFiles(legacyApplication)}]}/></div>}
       </div></section>}
     {kind === "renewal" && <div className="panel"><h2>Annual membership dues</h2><p>৳{moneyLabel(annualMembershipDues)} for the current July–June membership year.</p></div>}
     {cashDeclaration && <section className="panel">
