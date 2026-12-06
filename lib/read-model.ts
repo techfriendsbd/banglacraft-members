@@ -3,6 +3,13 @@ import { type Account, type PortalRequest, check, hasRole, idString, manualTesti
 
 export const recent = (account: Account) => query<PortalRequest>(`select id,kind,state,created_at,updated_at,amount,year from requests
   where account_id=$1 or company_id=$2 order by updated_at desc limit 100`,[account.id,account.company_id]);
+export const openMembershipApplication = async (accountId: string, client?: import("pg").PoolClient) => {
+  const sql = `select id,state from requests where account_id=$1 and kind='membership' and state<>'declined'
+    order by (state='draft'),created_at desc limit 1`;
+  type Application = Pick<PortalRequest,"id" | "state">;
+  const rows = client ? (await client.query<Application>(sql,[accountId])).rows : await query<Application>(sql,[accountId]);
+  return rows[0];
+};
 export const certificates = (account: Account) => query(`select id,kind,issued_on::text,expires_on::text,serial,historical
   from certificates where company_id=$1 order by issued_on desc,id`,[account.company_id]);
 export const notifications = (account: Account) => query(`select id,message,request_id,created_at,read_at from notifications

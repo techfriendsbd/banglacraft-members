@@ -1,12 +1,18 @@
 import Link from "next/link";
 import { BadgeCheck, FileText } from "lucide-react";
+import { currentAccount, currentGuestAccount } from "../../lib/auth";
 import { annualMembershipDues, membershipAdmissionFee, membershipDocuments, membershipJoiningFee, moneyLabel } from "../../lib/catalog";
+import { portalMode } from "../../lib/db";
 import { checkoutMethod } from "../../lib/payments";
+import { openMembershipApplication } from "../../lib/read-model";
 import { T } from "../ui/common";
 import { PublicFrame } from "../ui/public";
 export const dynamic = "force-dynamic";
 export const metadata = { title:"Become a member" };
-export default function MembershipPage() {
+export default async function MembershipPage() {
+  const [account,guest] = await Promise.all([currentAccount(),currentGuestAccount()]);
+  const legacyApplication = !account && guest && await openMembershipApplication(guest.id);
+  const intakeOpen = portalMode()==="full";
   const method = checkoutMethod();
   return <PublicFrame><div className="site-width page-body"><p className="eyebrow"><BadgeCheck size={18}/> <T en="Membership" bn="সদস্যপদ"/></p>
     <h1><T en="Become a member" bn="সদস্য হোন"/></h1><p className="lead"><T en="Handicraft manufacturers and exporters can apply under Ordinary or Associate membership." bn="হস্তশিল্প প্রস্তুতকারক ও রপ্তানিকারকেরা সাধারণ বা সহযোগী সদস্যপদের জন্য আবেদন করতে পারেন।"/></p>
@@ -18,7 +24,12 @@ export default function MembershipPage() {
       <p className="muted">{method === "sslcommerz" ? <T en="Complete the form, then pay online with SSLCommerz." bn="ফর্ম পূরণ করে এসএসএলকমার্জের মাধ্যমে অনলাইনে ফি পরিশোধ করুন।"/> :
         method === "test" ? <T en="Complete the form, then use test payment confirmation." bn="ফর্ম পূরণ করে পরীক্ষামূলক পেমেন্ট নিশ্চিত করুন।"/> :
         <T en="After completing the form, contact the Secretariat to arrange payment. Keep your application reference." bn="ফর্ম পূরণ করার পর ফি পরিশোধের জন্য সচিবালয়ের সঙ্গে যোগাযোগ করুন। আবেদনের রেফারেন্সটি সংরক্ষণ করুন।"/>}</p>
-      <Link className="btn" href="/portal/application"><T en="Start application" bn="আবেদন শুরু করুন"/></Link>
+      {legacyApplication && <Link className="btn" href="/portal/application"><T en="Resume existing application" bn="আগের আবেদনটি চালিয়ে যান"/></Link>}
+      {account?.kind==="applicant" && intakeOpen && <Link className="btn" href="/portal/home"><T en="Go to membership application" bn="সদস্যপদের আবেদনে যান"/></Link>}
+      {!account && !legacyApplication && (intakeOpen ? <div className="actions">
+        <Link className="btn" href="/portal/register"><T en="Create an applicant account" bn="আবেদনকারীর অ্যাকাউন্ট তৈরি করুন"/></Link>
+        <Link className="btn btn-outline" href="/portal/sign-in"><T en="Sign in" bn="প্রবেশ করুন"/></Link>
+      </div> : <p className="notice"><T en="New online applications are currently closed." bn="নতুন অনলাইন আবেদন বর্তমানে বন্ধ আছে।"/></p>)}
     </aside></div>
   </div></PublicFrame>;
 }

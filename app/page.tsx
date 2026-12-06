@@ -1,10 +1,12 @@
 import Image from "next/image";
 import Link from "next/link";
 import { ArrowUpRight, BadgeCheck, Flower2, MapPin, ShieldCheck, UsersRound } from "lucide-react";
+import { currentAccount } from "../lib/auth";
 import { ServiceCards, T } from "./ui/common";
 import { PublicFrame } from "./ui/public";
 
-export default function HomePage() {
+export default async function HomePage() {
+  const account = await currentAccount();
   return <PublicFrame>
     <section className="hero">
       <div className="site-width hero-inner">
@@ -13,7 +15,7 @@ export default function HomePage() {
           <h1><T en="Member services" bn="সদস্যসেবা"/><br/><em><T en="for Bangladesh’s" bn="বাংলাদেশের"/></em><br/><T en="craft industry." bn="হস্তশিল্প খাতের জন্য।"/></h1>
           <p className="hero-lead"><T en="Apply for membership, request export certificates, and manage your Banglacraft membership online." bn="সদস্যপদের আবেদন, রপ্তানি সনদের অনুরোধ এবং সদস্যপদ ব্যবস্থাপনা করুন অনলাইনে।"/></p>
           <div className="actions"><Link className="btn" href="#services"><T en="View services" bn="সেবাসমূহ দেখুন"/></Link>
-            <Link className="btn btn-outline" href="/membership"><T en="Become a member" bn="সদস্য হোন"/></Link></div>
+            {account?.kind !== "member" && <Link className="btn btn-outline" href="/membership"><T en="Become a member" bn="সদস্য হোন"/></Link>}</div>
         </div>
         <div className="hero-art" aria-label="Handicrafts from Bangladesh">
           <div className="art-grid" aria-hidden="true"/>

@@ -7,7 +7,7 @@ import { cashDeclarationThreshold } from "../../../lib/cash-settings";
 import { fiscalYear, forms, moneyLabel, titles } from "../../../lib/catalog";
 import { hasRole, InputError, isSuperAdmin, isoDate, manualTesting, portalAccountAllowed, portalMode, query, reference, requestOpen, type Account, type PortalRequest } from "../../../lib/db";
 import { displayFormDate, parseFormDate } from "../../../lib/field-validation";
-import { cashIncentiveCart, cashIncentivePayment, certificates, notifications, officeQueue, recent, report, requestDetails } from "../../../lib/read-model";
+import { cashIncentiveCart, cashIncentivePayment, certificates, notifications, officeQueue, openMembershipApplication, recent, report, requestDetails } from "../../../lib/read-model";
 import { cardTestRequest, checkoutMethod, membershipSandboxAvailable, sandboxPaymentOutcome } from "../../../lib/payments";
 import { memberRecord, members } from "../../../lib/register";
 import { feeVersions, stageFor } from "../../../lib/workflow";
@@ -34,21 +34,20 @@ function AuthPage({ screen,reset,passwordMinimum,testCode }: {screen:string;rese
   const titles:Record<string,string> = {"sign-in":"Sign in","register":"Create an applicant account","recover":"Recover your password","password":"Change your password","code":"Enter your verification code"};
   const isSignIn = screen==="sign-in";
   const mode = portalMode();
-  const identity = mode==="cash-incentive" ? "Member ID" : "Username or member ID";
   const unavailable = (screen==="register" && mode!=="full") || (screen==="recover" && mode==="closed");
   const label = screen==="code" ? reset ? "Reset password and sign in" : "Verify and sign in" : screen==="recover" ? "Send verification code" : titles[screen];
   return <PublicFrame><div className="site-width auth-layout"><div className="auth-copy">
     <p className="eyebrow"><LockKeyhole size={18}/> <T en="Secure access" bn="নিরাপদ প্রবেশ"/></p><h1>{titles[screen]}</h1>
-    <p>{isSignIn ? mode==="cash-incentive" ? "Use your four-digit member ID and password to access Cash Incentive." : "Use your four-digit member ID or applicant email address and your password." :
+    <p>{isSignIn ? mode==="cash-incentive" ? "Use your verified email address or four-digit member ID and your password to access Cash Incentive." : "Use your email address or four-digit member ID and your password." :
       screen==="code" ? manualTesting() ? "Use the six-digit test code shown in this browser." : "If the account is eligible, the portal sends a six-digit code to its registered email." :
-      screen==="password" ? `Use at least ${passwordMinimum} characters for your new password.` : screen==="recover" ? mode==="cash-incentive" ? "Enter your member ID." : "Enter your member ID or applicant email." : "Verify your email before starting your membership application."}</p>
+      screen==="password" ? `Use at least ${passwordMinimum} characters for your new password.` : screen==="recover" ? "Enter your email address or member ID to receive a verification code." : "Verify your email before starting your membership application."}</p>
     <p className="muted">Need help? <a className="text-link" href="mailto:info@banglacraft.org">Contact the Secretariat</a>.</p>
   </div><div className="panel auth-panel">
     {mode==="closed" && isSignIn && <p className="notice">Member sign-in will open when the portal launches.</p>}
     {unavailable ? <div className="notice">This service is currently unavailable.</div> :
       <ActionForm operation={screen} label={label}>
-        {["sign-in","recover"].includes(screen) && <Input name="username" label={identity} autoComplete="username"/>}
-        {screen==="register" && <><Input name="name" label="Your name" autoComplete="name"/><Input name="email" label="Email address" autoComplete="email" type="email"/></>}
+        {["sign-in","recover"].includes(screen) && <Input name="username" label="Email address or member ID" autoComplete="username"/>}
+        {screen==="register" && <Input name="email" label="Email address" autoComplete="email" type="email"/>}
         {screen==="code" && <Input name="code" label="Verification code" autoComplete="one-time-code"/>}
         {screen==="password" && <Input name="current" label="Current password" autoComplete="current-password" type="password"/>}
         {isSignIn && <Input name="password" label="Password" autoComplete="current-password" type="password"/>}
@@ -56,8 +55,9 @@ function AuthPage({ screen,reset,passwordMinimum,testCode }: {screen:string;rese
           <NewPasswordInput label={screen==="register" ? "Password" : "New password"} minimum={passwordMinimum}/>}
       </ActionForm>}
     {testCode && <TestVerificationCode code={testCode}/>}
-    {isSignIn && <div className="form-links">{mode!=="closed" && <Link href="/portal/recover">Forgot password?</Link>}<Link href="/portal/application">Apply for membership</Link></div>}
-    {screen==="register" && unavailable && <Link className="text-link" href="/portal/application">Apply for membership</Link>}
+    {isSignIn && <div className="form-links">{mode!=="closed" && <Link href="/portal/recover">Forgot password?</Link>}
+      {mode==="full" && <Link href="/portal/register">Create an applicant account</Link>}</div>}
+    {screen==="code" && !reset && <p className="muted">To request a new code, sign in again with your email and password.</p>}
     {isSignIn && <Link className="text-link" href="/backoffice"><T en="Staff and vendor sign-in" bn="কর্মী ও ভেন্ডর প্রবেশ"/></Link>}
     {!isSignIn && screen!=="password" && <Link className="text-link" href="/portal/sign-in">Back to sign in</Link>}
   </div></div></PublicFrame>;
@@ -88,12 +88,15 @@ async function Office({ account,search }: {account:Account;search:SearchParams})
 }
 async function Home({ account }: {account:Account}) {
   const rows = await recent(account);
+  if (account.kind==="applicant") {
+    const application = await openMembershipApplication(account.id);
+    const editable = application && ["draft","corrections"].includes(application.state);
+    return <><Heading title="Membership application" sub="Complete your application and track its progress here."/>
+      <div className="welcome"><div><h2>{application ? "Your membership application" : "Apply to join Banglacraft"}</h2><p>Ordinary and Associate membership each require a total joining payment of ৳20,000.</p></div>
+      <Link className="btn" href="/portal/new/membership">{application ? editable ? "Continue application" : "View application" : "Become a Member"}</Link></div>
+      <section className="panel"><h2>Recent activity</h2><RequestList rows={rows.slice(0,5)}/></section></>;
+  }
   const member = account.company_id ? await memberRecord(account.username) : null;
-  const application = rows.find(row=>row.kind==="membership" && row.state!=="declined");
-  if (account.kind==="applicant") return <><Heading title="Membership application" sub="Complete your application and track its progress here."/>
-    <div className="welcome"><div><h2>{application ? "Continue your application" : "Apply to join Banglacraft"}</h2><p>Ordinary and Associate membership each require a total joining payment of ৳20,000.</p></div>
-    <Link className="btn" href={application ? `/portal/request/${application.id}` : "/portal/new/membership"}>{application ? "View application" : "Start application"}</Link></div>
-    <section className="panel"><h2>Recent activity</h2><RequestList rows={rows.slice(0,5)}/></section></>;
   const paid = member?.paid_through >= fiscalYear();
   if (portalMode()==="cash-incentive") return <><Heading title="Cash Incentive" sub={member?.name || account.name}/>
     <div className="welcome"><div><h2>Cash Incentive Certificate</h2><p>{paid ? "Submit applications and pay approved charges together." : "Contact the Secretariat to bring your membership dues up to date before applying."}</p></div>
@@ -238,18 +241,13 @@ async function PublicApplication(path:string[],search:SearchParams) {
   const sandboxOutcome = search["sandbox-payment"]==="unverified" ? "unverified" : sandboxPaymentOutcome(search["sandbox-payment"]);
   if (path.length>3 || (action && action!=="edit")) notFound();
   if (!id) {
-    const [existing] = account ? await query<{id:string;state:string}>(`select id,state from requests
-      where account_id=$1 and kind='membership' and state<>'declined' order by created_at desc limit 1`,[account.id]) : [];
+    const existing = account && await openMembershipApplication(account.id);
     if (existing) {
       const suffix = existing.state==="draft" ? "/edit" :
         existing.state==="payment" && sandboxOutcome && membershipSandboxAvailable(existing.id) ? `?sandbox-payment=${sandboxOutcome}` : "";
       redirect(`/portal/application/${existing.id}${suffix}`);
     }
-    return <PublicFrame><div className="site-width page-body membership-application">
-      <Link className="text-link" href="/membership">Become a member</Link>
-      <Heading title="Membership application" sub="Complete the form and upload the supporting documents. You can save your draft and return on this browser."/>
-      <RequestForm kind="membership" initial={{}} publicApplication/>
-    </div></PublicFrame>;
+    redirect("/membership");
   }
   if (!account) notFound();
   const details = await requestDetails(account,id);
@@ -312,7 +310,14 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
   if (screen==="new" && id && !staff && requestOpen(id) && Object.hasOwn(forms,id) && (account.kind==="applicant" ? id==="membership" : id!=="membership")) {
     const member = account.company_id ? await memberRecord(account.username) : null;
     const initial:PortalRequest["data"] = {};
-    if (id==="membership") Object.assign(initial,{ email:account.email || "",representative:account.name });
+    if (id==="membership") {
+      const application = await openMembershipApplication(account.id);
+      if (application) {
+        const suffix = ["draft","corrections"].includes(application.state) ? "/edit" : "";
+        redirect(`/portal/request/${application.id}${suffix}`);
+      }
+      Object.assign(initial,{ email:account.email || "", representative:account.name === account.email ? "" : account.name });
+    }
     if (id==="enquiry") Object.assign(initial,{ email:account.email || "",name:account.name });
     if (member) {
       if (["cash-incentive","origin","noc"].includes(id)) Object.assign(initial,{ exporter:member.name,exporterAddress:member.profile.address || "" });
@@ -326,7 +331,8 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
     const details = await requestDetails(account,id);
     const {row,limited} = details;
     if (action==="edit") {
-      const mayEdit = staff ? !limited && row.state!=="approver" && stageFor(account,row) : requestOpen(row.kind) && ["draft","corrections"].includes(row.state);
+      const mayEdit = staff ? !limited && row.state!=="approver" && stageFor(account,row) :
+        (row.kind!=="membership" || account.kind==="applicant") && requestOpen(row.kind) && ["draft","corrections"].includes(row.state);
       if (!mayEdit) notFound();
       const threshold = row.kind==="cash-incentive" && !staff ? await cashDeclarationThreshold() : null;
       return <><Link className="text-link" href={`/portal/request/${row.id}`}>Back to request</Link><Heading title={titles[row.kind]} sub={reference(row.id)}/>

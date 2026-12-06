@@ -38,13 +38,13 @@ Set `SSL_CALLBACK_ORIGIN=https://banglacraft.org` in the portal’s private envi
 
 The public site and staff sign-in are available in the default deployment. In production, put runtime settings in the VPS's private `/opt/banglacraft-members/.portal.env` file. Restart the app service after changing it.
 
-Members sign in with their four-digit ID and password. Member password recovery uses a code sent to the verified email address. Visitors can submit a membership application from **Become a member** and reopen it in the same browser. Before approving a public application, Back Office staff confirm the applicant's email for credential delivery.
+Members sign in with their four-digit ID or verified email address and password. Password recovery sends a code to the verified email address. New applicants register with email and password, verify their address, then choose **Become a Member** in the portal. After certificate issuance, they can also sign in with their new member ID and the same password. Existing guest applicants can resume their records in the original browser while the guest session remains valid.
 
 | Setting | Purpose |
 | --- | --- |
 | `PORTAL_OPEN=1` | Enable member sign-in and applicant registration after activation checks. |
 | `PORTAL_CASH_INCENTIVE=1` | With `PORTAL_OPEN` unset, enable Cash Incentive and its supporting profile and signature updates for verified members. |
-| `SMTP_URL`, `MAIL_FROM`, `ENQUIRY_TO` | Mail transport, approved sender, and Secretariat enquiry inbox. |
+| `SMTP_URL`, `MAIL_FROM`, `ENQUIRY_TO` | Private SMTP transport, sender (defaults to `info@banglacraft.org`), and Secretariat enquiry inbox. Verify delivery from the Google Workspace sender before opening registration. |
 | `SSL_MODE` | Use `sandbox` for testbox verification, `live-test` for authorized two-digit live checkout, or `live` for full-price checkout after handover. Leave unset to use staff-recorded office cash. |
 | `SSL_CALLBACK_ORIGIN` | HTTPS origin for SSLCommerz return and IPN URLs. Defaults to the portal origin. Browser returns still redirect to the portal origin. |
 | `SSL_TEST_REQUESTS` | Comma-separated request UUIDs for two-digit payment tests. Required for `live-test` checkout and optional in `sandbox`. Every request in a cart must be designated. |
@@ -105,7 +105,7 @@ Open [member sign-in](http://127.0.0.1:3215/portal/sign-in) or [Back Office sign
 | Vendor | `VENDOR0001` | `TestStaff!12345` |
 | Super Admin | `superadm` | `TestStaff!12345` |
 
-For a new membership, use the [public application form](http://127.0.0.1:3215/portal/application) and an address ending in `@example.test`. After staff confirm the address and approve the application, the Secretary can find the assigned member ID and temporary password under **Test email inbox**. Use sample documents and data. Certificates issued in this environment carry a synthetic test watermark.
+For a new membership, [register an applicant](http://127.0.0.1:3215/portal/register) with an address ending in `@example.test`. Enter the displayed test code and choose **Become a Member**. After approval and issuance, the Secretary can find the assigned member ID under **Test email inbox**. Sign in with either the ID or the verified email and the password chosen during registration. Use sample documents and data. Certificates issued in this environment carry a synthetic test watermark.
 
 Choose **Pay with test confirmation** and accept the popup to exercise payment and certificate release. Confirmations appear in collections as `test`. Office cash still has its own three-stage workflow. To use SSLCommerz testbox instead, set `SSL_MODE=sandbox`, `SSL_TEST_STORE`, and `SSL_TEST_PASSWORD` in the local environment and recreate the app container. Testbox IPNs require a callback address the gateway can reach.
 

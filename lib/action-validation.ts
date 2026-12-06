@@ -42,7 +42,6 @@ export function actionFieldIssues(operation:string, data:Record<string,unknown>,
     check(validEmail(username) || staffUsernamePattern.test(username),"username","Enter a work email address or a username of 8 to 64 characters.");
   }
   if (operation==="register") {
-    check(name.length>=2 && name.length<=180,"name","Enter a name of at least two characters.");
     check(validEmail(email),"email","Enter a valid email address.");
   }
   if (operation==="code") check(/^[0-9]{6}$/.test(String(data.code ?? "")),"code","Enter the six-digit verification code.");

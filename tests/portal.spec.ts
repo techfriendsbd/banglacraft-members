@@ -15,6 +15,19 @@ const db = new pg.Pool({ connectionString:process.env.DATABASE_URL });
 const fakePdf = Buffer.from("%PDF-1.4\nDevelopment attachment\n%%EOF");
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XKx0AAAAASUVORK5CYII=","base64");
 const testRealtime = process.env.PLAYWRIGHT_REALTIME === "1";
+const applicantPassword = "SyntheticApplicant!12345";
+
+async function legacyGuest(page: Page, data: object = {}) {
+  const token = randomBytes(32).toString("base64url");
+  const hash = createHash("sha256").update(token).digest("hex");
+  const { rows:[account] } = await db.query(`insert into accounts(username,name,kind,enabled,must_change)
+    values($1,'Membership applicant','guest',true,false) returning id`,[`guest-${randomBytes(32).toString("base64url")}`]);
+  await db.query("insert into sessions values($1,$2,now()+interval '30 days')",[hash,account.id]);
+  await page.context().addCookies([{name:"bc_application",value:token,url:base,httpOnly:true}]);
+  const { rows:[request] } = await db.query(`insert into requests(kind,account_id,data,year)
+    values('membership',$1,$2,$3) returning id`,[account.id,data,new Date().getFullYear()+1]);
+  return request.id as string;
+}
 
 async function watchMembership(page: Page) {
   let connected: BrowserSocket | undefined;
@@ -62,7 +75,7 @@ test("card tests charge the first two digits of the fee", () => {
 });
 
 test("request history explains older uploads, live test charges and handoffs without exposing office notes", async ({ browser,page }) => {
-  const {id} = await api(page.request,"application-save",{data:{company:"Synthetic Timeline Crafts"}});
+  const id = await legacyGuest(page,{company:"Synthetic Timeline Crafts"});
   const response = await page.request.post(base+"/api/portal/application-upload",{headers:{origin:base},multipart:{
     id,category:"trade",file:{name:"Historic trade licence.png",mimeType:"image/png",buffer:png},
   }});
@@ -101,7 +114,7 @@ test("request history explains older uploads, live test charges and handoffs wit
 
 test("membership handoff catches up while Redis is offline", async ({ browser, page }) => {
   test.skip(process.env.PLAYWRIGHT_REALTIME_OUTAGE !== "1", "Requires the isolated Redis service to be stopped.");
-  const { id } = await api(page.request,"application-save",{data:{company:"Realtime Fallback Crafts"}});
+  const id = await legacyGuest(page,{company:"Realtime Fallback Crafts"});
   await db.query("update requests set amount=20000,state='operator' where id=$1", [id]);
   await db.query("insert into payments(request_id,channel,stage,amount,settled_at) values($1,'cash','credited',20000,now())", [id]);
   const office = await browser.newPage({baseURL:base});
@@ -152,7 +165,8 @@ function twoPageAttachment(paddingBytes = 0, hasForm = false) {
 }
 
 test("applicants preview selected and saved supporting documents from the upload form", async ({page,browser}) => {
-  await page.goto("/portal/application");
+  await registerApplicant(page,`preview-${Date.now()}@example.test`);
+  await page.getByRole("link",{name:"Become a Member",exact:true}).click();
   await page.getByLabel("1. Name of the firm (block letters)").fill("Draft Preview Workshop");
   const jpeg = Buffer.from(await page.evaluate(() => document.createElement("canvas").toDataURL("image/jpeg").split(",")[1]),"base64");
   const image = {name:"Draft bank scan.png",mimeType:"image/png",buffer:png};
@@ -170,19 +184,19 @@ test("applicants preview selected and saved supporting documents from the upload
   await expect(preview.getByRole("img",{name:"PDF page 2"})).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(preview).toBeHidden();
-  await expect(page).toHaveURL(base+"/portal/application");
+  await expect(page).toHaveURL(base+"/portal/new/membership");
   await expect(page.getByRole("button",{name:"Draft second scan.jpg"})).toBeFocused();
 
   await uploadField.setInputFiles([image,statement]);
   await expect(page.getByRole("button",{name:"Draft second scan.jpg"})).toHaveCount(0);
   await page.getByRole("button",{name:"Save draft"}).click();
-  await expect(page).toHaveURL(/\/portal\/application\/[a-f0-9-]+\/edit$/);
+  await expect(page).toHaveURL(/\/portal\/request\/[a-f0-9-]+\/edit$/);
   await page.reload();
   const id = page.url().split("/").at(-2)!;
   await expect(page.getByText("Ready to upload",{exact:true})).toHaveCount(0);
   await openFile(image.name);
   const source = (await preview.getByRole("img",{name:image.name}).getAttribute("src"))!;
-  expect(source).toMatch(/^\/api\/files\/.*\?application=1&inline=1$/);
+  expect(source).toMatch(/^\/api\/files\/.*\?inline=1$/);
   await expect(preview.getByRole("img",{name:image.name})).toBeVisible();
   const pdfRequest = page.waitForRequest(request => request.url().includes("/api/files/") && !!request.headers().range);
   await preview.getByRole("button",{name:"Next attachment"}).click();
@@ -192,14 +206,14 @@ test("applicants preview selected and saved supporting documents from the upload
   const {rows:stored} = await db.query("select name,content from assets where request_id=$1 order by name",[id]);
   expect(stored).toEqual([{name:image.name,content:image.buffer},{name:statement.name,content:statement.buffer}]);
   const other = await browser.newPage({baseURL:base});
-  await api(other.request,"application-save",{data:{company:"Other Draft Workshop"}});
+  await registerApplicant(other,`unrelated-preview-${Date.now()}@example.test`);
   expect((await other.request.get(source)).status()).toBe(404);
   expect((await other.request.get(pdfUrl,{headers:{Range:"bytes=0-31"}})).status()).toBe(404);
   await other.close();
 });
 
 test("Back Office previews separate PNG and JPG attachments and pages of a PDF", async ({page,browser}) => {
-  const {id} = await api(page.request,"application-save",{data:{company:"Synthetic Document Preview"}});
+  const id = await legacyGuest(page,{company:"Synthetic Document Preview"});
   await page.goto("/membership");
   const makeImage = (mimeType: string) => page.evaluate(type => {
     const canvas = document.createElement("canvas");
@@ -368,6 +382,28 @@ async function code(email:string) {
   if (!message) throw new Error("Synthetic mailbox did not receive the OTP.");
   return message.body.match(/\d{6}/)[0] as string;
 }
+async function enterApplicantCode(page:Page, email:string) {
+  await expect(page.getByRole("heading",{name:"Enter your verification code"})).toBeVisible();
+  let verification:string;
+  if (process.env.PORTAL_MANUAL_TEST === "1") {
+    const dialog = page.getByRole("dialog",{name:"Your test verification code"});
+    await expect(dialog).toBeVisible();
+    verification = (await dialog.innerText()).match(/\b\d{6}\b/)![0];
+    await dialog.getByRole("button",{name:"Continue"}).click();
+  } else {
+    verification = await code(email);
+  }
+  await page.getByLabel("Verification code",{exact:true}).fill(verification);
+}
+async function registerApplicant(page:Page,email:string) {
+  await page.goto("/portal/register");
+  await page.getByLabel("Email address").fill(email);
+  await page.getByLabel("Password",{exact:true}).fill(applicantPassword);
+  await page.getByRole("button",{name:"Create an applicant account"}).click();
+  await enterApplicantCode(page,email);
+  await page.getByRole("button",{name:"Verify and sign in"}).click();
+  await expect(page).toHaveURL(base+"/portal/home");
+}
 async function staff(page:Page, identity:string, password = "TestStaff!12345") {
   await page.goto("/backoffice");
   await page.getByLabel("Email address or username").fill(identity);
@@ -378,7 +414,7 @@ async function staff(page:Page, identity:string, password = "TestStaff!12345") {
 async function member(page:Page, id:string) {
   const cashOnly = process.env.PORTAL_CASH_INCENTIVE === "1";
   await page.goto("/portal/sign-in");
-  await page.getByLabel(cashOnly ? "Member ID" : "Username or member ID",{exact:true}).fill(id);
+  await page.getByLabel("Email address or member ID",{exact:true}).fill(id);
   await page.getByLabel("Password",{exact:true}).fill("TestMember!12345");
   await page.getByRole("button",{name:"Sign in",exact:true}).click();
   await expect(page).toHaveURL(base+"/portal/password");
@@ -415,7 +451,10 @@ test.afterAll(() => db.end());
 
 test("Cash Incentive-only launch closes unrelated member services and applicant registration",async ({page,browser}) => {
   test.skip(process.env.PORTAL_CASH_INCENTIVE!=="1","Requires the Cash Incentive launch configuration.");
+  expect(await api(page.request,"sign-in",{username:"loom@example.test",password:"TestMember!12345"})).toEqual({path:"/portal/password"});
+  await api(page.request,"sign-out",{});
   await db.query("update accounts set email_verified=false where username='0003'");
+  await api(page.request,"sign-in",{username:"clay@example.test",password:"TestMember!12345"},401);
   await member(page,"0003");
   await expect(page.getByRole("link",{name:"View Cash Incentive cart"})).toBeVisible();
   await expect(page.getByRole("link",{name:"Update profile or authorized signature"})).toBeVisible();
@@ -429,8 +468,31 @@ test("Cash Incentive-only launch closes unrelated member services and applicant 
   const applicant = await browser.newPage({baseURL:base});
   await applicant.goto("/portal/register");
   await expect(applicant.getByRole("button",{name:"Create an applicant account"})).toHaveCount(0);
-  await api(applicant.request,"register",{name:"Synthetic Applicant",email:"cash-launch@example.test",password:"SyntheticApplicant!12345"},503);
+  await api(applicant.request,"register",{email:"cash-launch@example.test",password:applicantPassword},503);
+  await applicant.goto("/membership");
+  await expect(applicant.getByText("New online applications are currently closed.")).toBeVisible();
   await applicant.close();
+});
+
+test("an existing member signs in with either a verified email or member ID",async ({page}) => {
+  await page.goto("/portal/sign-in");
+  await page.getByLabel("Email address or member ID",{exact:true}).fill(" LOOM@EXAMPLE.TEST ");
+  await page.getByLabel("Password",{exact:true}).fill("TestMember!12345");
+  await page.getByRole("button",{name:"Sign in",exact:true}).click();
+  await expect(page).toHaveURL(base+"/portal/password");
+  expect(await api(page.request,"sign-in",{username:"0001",password:"TestMember!12345"})).toEqual({path:"/portal/password"});
+});
+
+test("closed portal keeps existing guest drafts accessible",async ({page}) => {
+  test.skip(process.env.PLAYWRIGHT_PORTAL_CLOSED!=="1","Requires the closed portal configuration.");
+  await page.goto("/membership");
+  await expect(page.getByText("New online applications are currently closed.")).toBeVisible();
+  await api(page.request,"register",{email:"closed-launch@example.test",password:applicantPassword},503);
+  await api(page.request,"application-save",{data:{}},401);
+  const id = await legacyGuest(page,{company:"Existing guest in closed mode"});
+  await page.goto("/portal/application");
+  await expect(page).toHaveURL(base+`/portal/application/${id}/edit`);
+  await expect(page.getByLabel("1. Name of the firm (block letters)")).toHaveValue("Existing guest in closed mode");
 });
 
 test("manual test portal supports password-only member sign-in, recovery, and renewal payment confirmation",async ({page}) => {
@@ -460,7 +522,7 @@ test("manual test portal supports password-only member sign-in, recovery, and re
   await page.getByRole("button",{name:"Sign out",exact:true}).click();
   await expect(page).toHaveURL(base+"/");
   await page.goto("/portal/recover");
-  await page.getByLabel("Username or member ID").fill("0002");
+  await page.getByLabel("Email address or member ID").fill("cane@example.test");
   await page.getByRole("button",{name:"Send verification code"}).click();
   const otp = page.getByRole("dialog",{name:"Your test verification code"});
   await expect(otp).toBeVisible();
@@ -675,28 +737,21 @@ test("certificate verification, archive uploads and report dates show inline err
 
 test("applicant submits membership, three cash stages, staff approvals, credential delivery and QR verification",async ({browser,page}) => {
   const email = `applicant-${Date.now()}@example.test`;
-  await page.goto("/portal/register");
-  await page.getByLabel("Your name").fill("Synthetic Applicant");
-  await page.getByLabel("Email address").fill(email);
-  await page.getByLabel("Password",{exact:true}).fill("SyntheticApplicant!12345");
-  await page.getByRole("button",{name:"Create an applicant account"}).click();
-  await expect(page.getByRole("heading",{name:"Enter your verification code"})).toBeVisible();
-  let verification:string;
-  if (process.env.PORTAL_MANUAL_TEST === "1") {
-    const dialog = page.getByRole("dialog",{name:"Your test verification code"});
-    await expect(dialog).toBeVisible();
-    verification = (await dialog.innerText()).match(/\b\d{6}\b/)![0];
-    await dialog.getByRole("button",{name:"Continue"}).click();
-  } else {
-    verification = await code(email);
-  }
-  await page.getByLabel("Verification code",{exact:true}).fill(verification);
-  await page.getByRole("button",{name:"Verify and sign in"}).click();
-  await page.getByRole("link",{name:"Start application"}).click();
+  await registerApplicant(page,email);
+  const { rows:[initial] } = await db.query("select id,password from accounts where username=$1",[email]);
+  await page.getByRole("link",{name:"Become a Member",exact:true}).click();
+  await expect(page.getByLabel("5. Name of the person representing the firm at Banglacraft")).toBeEmpty();
+  await expect(page.getByLabel("E-mail",{exact:true})).toHaveValue(email);
   await fillMembership(page,"Synthetic Basket Exporters","Synthetic Applicant",email);
   await page.getByRole("button",{name:"Save draft"}).click();
   await expect(page).toHaveURL(/\/edit$/);
   const id = page.url().split("/").at(-2)!;
+  const returning = await browser.newPage({baseURL:base});
+  expect(await api(returning.request,"sign-in",{username:email,password:applicantPassword})).toEqual({path:"/portal/home"});
+  await returning.goto("/portal/home");
+  await returning.getByRole("link",{name:"Continue application",exact:true}).click();
+  await expect(returning).toHaveURL(base+`/portal/request/${id}/edit`);
+  await expect(returning.getByLabel("1. Name of the firm (block letters)")).toHaveValue("Synthetic Basket Exporters");
   for (const category of ["nid","trade","tin","bank-certificate","bank"]) await upload(page.request,id,category);
   for (const category of ["photo","signature"]) await upload(page.request,id,category,png);
   const request = "/portal/request/"+id;
@@ -709,6 +764,9 @@ test("applicant submits membership, three cash stages, staff approvals, credenti
   await expect(confirmedEmail).not.toHaveAttribute("aria-invalid","true");
   await page.getByRole("button",{name:"Continue to payment",exact:true}).click();
   await expect(page.getByText("Payment due",{exact:true})).toBeVisible();
+  await returning.goto("/portal/home");
+  await expect(returning.getByRole("link",{name:"View application",exact:true})).toBeVisible();
+  await api(returning.request,"save",{kind:"membership",data:{}},409);
   const office = await browser.newPage({ baseURL:base });
   await staff(office,"STAFF001");
   await office.goto(request);
@@ -729,8 +787,8 @@ test("applicant submits membership, three cash stages, staff approvals, credenti
   await expect(currentStep).toContainText("Operator verification");
   if (testRealtime) {
     const { rows:[owner] } = await db.query("select account_id from requests where id=$1", [id]);
-    const { rows:[other] } = await db.query(`insert into accounts(username,name,kind,enabled,must_change)
-      values($1,'Other applicant','applicant',true,false) returning id`, [`other-${id}`]);
+    const { rows:[other] } = await db.query(`insert into accounts(username,name,email,kind,enabled,email_verified,must_change)
+      values($1,'Other applicant',$1,'applicant',true,true,false) returning id`, [`other-${id}@example.test`]);
     const expired = randomBytes(32).toString("base64url");
     const unrelated = randomBytes(32).toString("base64url");
     const hash = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -758,7 +816,27 @@ test("applicant submits membership, three cash stages, staff approvals, credenti
   await page.goto("/verify/"+cert);
   await expect(page.getByText("Synthetic Basket Exporters")).toBeVisible();
   await expect(page.getByText("Valid",{exact:true})).toBeVisible();
-  await expect.poll(async () => (await db.query("select count(*)::int as total from dev_mail where recipient=$1 and subject like '%membership credentials%'",[email])).rows[0].total).toBe(1);
+  await expect.poll(async () => (await db.query("select body from dev_mail where recipient=$1 and subject='Your Banglacraft member ID'",[email])).rows[0]?.body).toContain("Your member ID is");
+  const { rows:[activated] } = await db.query("select username,kind,email,email_verified,password,must_change,name from accounts where id=$1",[initial.id]);
+  expect(activated).toMatchObject({kind:"member",email,email_verified:true,password:initial.password,must_change:false,name:"Synthetic Applicant"});
+  expect(activated.username).toMatch(/^\d{4}$/);
+  const { rows:[activationMail] } = await db.query("select body from dev_mail where recipient=$1 and subject='Your Banglacraft member ID'",[email]);
+  expect(activationMail.body).toContain(`Your member ID is ${activated.username}.`);
+  expect(activationMail.body).not.toContain(applicantPassword);
+  await api(returning.request,"save",{kind:"membership",data:{}},401);
+  await api(returning.request,"register",{email,password:applicantPassword},409);
+  expect(await api(returning.request,"sign-in",{username:email,password:applicantPassword})).toEqual({path:"/portal/home"});
+  await api(returning.request,"sign-in",{username:activated.username,password:applicantPassword});
+  await returning.goto("/portal/home");
+  await expect(returning.getByRole("heading",{name:"Member overview"})).toBeVisible();
+  await expect(returning.getByRole("link",{name:"Become a Member",exact:true})).toHaveCount(0);
+  expect((await returning.request.get(base+"/portal/new/membership")).status()).toBe(404);
+  await api(returning.request,"save",{kind:"membership",data:{}},403);
+  await returning.goto("/membership");
+  await expect(returning.getByRole("link",{name:"Create an applicant account"})).toHaveCount(0);
+  await returning.goto("/portal/certificates");
+  expect((await returning.request.get(base+certLink)).status()).toBe(200);
+  await returning.close();
   const {rows:[credited]} = await db.query("select stage,channel,amount from payments where request_id=$1",[id]);
   expect(credited).toEqual({stage:"credited",channel:"cash",amount:20000});
   await office.goto("/portal/reports");
@@ -768,8 +846,39 @@ test("applicant submits membership, three cash stages, staff approvals, credenti
   await office.close();
 });
 
+test("unverified applicants retry verification and can recover their password",async ({page}) => {
+  const email = `verification-${Date.now()}@example.test`;
+  await page.goto("/membership");
+  await page.getByRole("link",{name:"Create an applicant account",exact:true}).click();
+  expect(await api(page.request,"register",{email,password:applicantPassword})).toEqual({path:"/portal/code"});
+  await page.goto("/portal/new/membership");
+  await expect(page).toHaveURL(base+"/portal/sign-in");
+  await api(page.request,"save",{kind:"membership",data:{}},401);
+  await page.context().clearCookies();
+  expect(await api(page.request,"sign-in",{username:email,password:applicantPassword})).toEqual({path:"/portal/code"});
+  await page.goto("/portal/code");
+  await enterApplicantCode(page,email);
+  await page.getByRole("button",{name:"Verify and sign in"}).click();
+  await expect(page.getByRole("link",{name:"Become a Member",exact:true})).toBeVisible();
+  await page.getByRole("button",{name:"Sign out",exact:true}).click();
+  await expect(page).toHaveURL(base+"/");
+  await page.goto("/portal/recover");
+  await page.getByLabel("Email address or member ID").fill(email);
+  await page.getByRole("button",{name:"Send verification code"}).click();
+  await enterApplicantCode(page,email);
+  const newPassword = "RecoveredApplicant!12345";
+  await page.getByLabel("New password").fill(newPassword);
+  await page.getByRole("button",{name:"Reset password and sign in"}).click();
+  await expect(page).toHaveURL(base+"/portal/home");
+  await page.getByRole("button",{name:"Sign out",exact:true}).click();
+  await expect(page).toHaveURL(base+"/");
+  await api(page.request,"sign-in",{username:email,password:applicantPassword},401);
+  expect(await api(page.request,"sign-in",{username:email,password:newPassword})).toEqual({path:"/portal/home"});
+});
+
 test("membership submission marks missing fields, groups and uploads in place", async ({page}) => {
   await page.setViewportSize({width:390,height:844});
+  await legacyGuest(page);
   await page.goto("/portal/application");
   const submit = page.getByRole("button",{name:"Continue to payment"});
   const invalid = page.locator("form.request-form [aria-invalid=true]");
@@ -814,6 +923,7 @@ test("membership submission marks missing fields, groups and uploads in place", 
   await photo.setInputFiles({name:"portrait.png",mimeType:"image/png",buffer:png});
   await expect(photo).not.toHaveAttribute("aria-invalid","true");
   await page.getByRole("button",{name:"Save draft"}).click();
+  await expect(photo).toHaveJSProperty("value","");
   await expect(page).toHaveURL(/\/portal\/application\/[a-f0-9-]+\/edit$/);
   const id = page.url().split("/").at(-2)!;
   await page.reload();
@@ -836,7 +946,7 @@ test("membership submission marks missing fields, groups and uploads in place", 
 });
 
 test("an older membership draft retains its documents and requires an image for the photograph", async ({page}) => {
-  const {id} = await api(page.request,"application-save",{data:{company:"Legacy Craft Workshop"}});
+  const id = await legacyGuest(page);
   const email = `legacy-applicant-${Date.now()}@example.test`;
   await db.query("update requests set data=$2 where id=$1",[id,{
     company:"Legacy Craft Workshop",address:"Dhaka, Bangladesh",business:"Cane products",
@@ -1300,8 +1410,10 @@ test("letter request updates conditional field errors as the purpose changes",as
 
 test("membership submission compresses large uploads and retains readable pages", async ({page}) => {
   await page.setExtraHTTPHeaders({"x-forwarded-for":"192.0.2.27"});
-  await page.goto("/portal/application");
-  await fillMembership(page,"Compression Test Crafts","Synthetic Applicant","compression@example.test");
+  const email = `compression-${Date.now()}@example.test`;
+  await registerApplicant(page,email);
+  await page.getByRole("link",{name:"Become a Member",exact:true}).click();
+  await fillMembership(page,"Compression Test Crafts","Synthetic Applicant",email);
   const statement = twoPageAttachment(1100000);
   const pdfForm = twoPageAttachment(1100000,true);
   const scan = Buffer.from(await page.evaluate(() => {
@@ -1368,7 +1480,7 @@ test("membership submission compresses large uploads and retains readable pages"
   } finally {
     releaseWasm();
   }
-  await expect(page).toHaveURL(/\/portal\/application\/[a-f0-9-]+$/,{timeout:30000});
+  await expect(page).toHaveURL(/\/portal\/request\/[a-f0-9-]+$/,{timeout:30000});
   const id = page.url().split("/").at(-1)!;
   const {rows} = await db.query<{id:string;category:string;content:Buffer}>("select id,category,content from assets where request_id=$1",[id]);
   const stored = new Map(rows.map(asset => [asset.category,asset]));
@@ -1377,7 +1489,7 @@ test("membership submission compresses large uploads and retains readable pages"
   expect(stored.get("signature")!.content.equals(png)).toBe(true);
   expect(stored.get("trade")!.content.length).toBeLessThan(scan.length*0.95);
   const trade = await page.evaluate(async asset => {
-    const response = await fetch(`/api/files/${asset}?application=1&inline=1`);
+    const response = await fetch(`/api/files/${asset}?inline=1`);
     const jpeg = await createImageBitmap(await response.blob());
     const dimensions = {width:jpeg.width,height:jpeg.height};
     jpeg.close();
@@ -1387,10 +1499,15 @@ test("membership submission compresses large uploads and retains readable pages"
   expect(await statementPageHash()).toBe(original);
 });
 
-test("a public visitor can submit a membership application without an account", async ({page,browser}) => {
+test("existing guest applications can be resumed, submitted and approved", async ({page,browser}) => {
   await page.setViewportSize({width:390,height:844});
+  await page.goto("/portal/application");
+  await expect(page).toHaveURL(base+"/membership");
+  await api(page.request,"application-save",{data:{}},401);
+  await expect(page.getByRole("link",{name:"Resume existing application"})).toHaveCount(0);
+  await legacyGuest(page);
   await page.goto("/membership");
-  await page.getByRole("link",{name:"Start application"}).click();
+  await page.getByRole("link",{name:"Resume existing application"}).click();
   await expect(page.getByRole("heading",{name:"Membership application"})).toBeVisible();
   const email = `public-applicant-${Date.now()}@example.test`;
   await fillMembership(page,"Synthetic Craft Workshop","Synthetic Public Applicant",email);
@@ -1419,6 +1536,7 @@ test("a public visitor can submit a membership application without an account", 
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   await page.locator(".membership-panel").first().screenshot({path:"test-results/membership-mobile.png"});
   await page.getByRole("button",{name:"Save draft"}).click();
+  await expect(page.locator('input[name="file-bank"]')).toHaveJSProperty("value","");
   await expect(page).toHaveURL(/\/portal\/application\/[a-f0-9-]+\/edit$/);
   const id = page.url().split("/").at(-2)!;
   const receipt = `/portal/application/${id}`;
@@ -1458,11 +1576,13 @@ test("a public visitor can submit a membership application without an account", 
   expect((await other.request.get(photo)).status()).toBe(401);
   expect((await other.request.get(receipt)).status()).toBe(404);
   await api(other.request,"application-submit",{id},401);
-  await api(other.request,"application-save",{data:{company:"Separate Synthetic Draft"}});
+  const separate = await legacyGuest(other,{company:"Separate Synthetic Draft"});
   expect((await other.request.get(file)).status()).toBe(404);
   expect((await other.request.get(photo)).status()).toBe(404);
   expect((await other.request.get(receipt)).status()).toBe(404);
   await api(other.request,"application-submit",{id},403);
+  await db.query("update requests set state='declined' where id=$1",[separate]);
+  await api(other.request,"application-save",{data:{}},403);
   await other.close();
 
   const office = await browser.newPage({baseURL:base});

@@ -31,10 +31,10 @@ export function ServiceCards({ member = false }: {member?:boolean}) {
 export function T({ en,bn }: {en:string;bn:string}) {
   return <><span className="text-en" lang="en">{en}</span><span className="text-bn" lang="bn">{bn}</span></>;
 }
-export function Footer() {
+export function Footer({ showApplicationLink }: {showApplicationLink:boolean}) {
   return <footer className="site-footer" id="contact"><div className="site-width footer-inner">
     <div><Brand/><p>Bangladesh Handicrafts Manufacturers<br/>and Exporters Association</p></div>
-    <div><h2><T en="Portal" bn="পোর্টাল"/></h2><Link href="/#services">Member services</Link><Link href="/membership">Become a member</Link><Link href="/verify">Verify a certificate</Link></div>
+    <div><h2><T en="Portal" bn="পোর্টাল"/></h2><Link href="/#services">Member services</Link>{showApplicationLink && <Link href="/membership">Become a member</Link>}<Link href="/verify">Verify a certificate</Link></div>
     <div><h2><T en="Secretariat" bn="সচিবালয়"/></h2><p className="inline"><MapPin size={17}/>{officeAddress}</p><a className="inline" href="mailto:info@banglacraft.org"><Mail size={17}/>info@banglacraft.org</a></div>
   </div><div className="site-width footer-bottom"><span>© {new Date().getUTCFullYear()} Banglacraft</span><a href="https://banglacraft.org/">Banglacraft association <ArrowUpRight size={14}/></a></div></footer>;
 }

@@ -10,6 +10,7 @@ import { cashDeclarationThreshold } from "./cash-settings";
 import { decimalPattern, documentError, documentLimit, documentMime, validDate } from "./field-validation";
 import { feeBandValidation } from "./action-validation";
 import { requestFieldIssues } from "./request-validation";
+import { openMembershipApplication } from "./read-model";
 import {
   type Account, type PortalRequest, appOrigin, check, checkField, checkFields, hasRole, idString, isoDate, mayRead,
   query, reference, requestOpen, restricted, transaction,
@@ -20,6 +21,7 @@ export const uploadLimit = documentLimit;
 const activeStages = ["operator", "reviewer", "approver"];
 const services = ["cash-incentive", "letter", "origin", "noc"];
 const get = (data: Data, key: string) => String(data[key] ?? "");
+const membershipApplicant = (account: Account) => account.kind === "guest" || (account.kind === "applicant" && account.email_verified);
 export const stageFor = (account: Account, row: PortalRequest) => {
   if (!activeStages.includes(row.state)) return false;
   if (restricted(account, row.kind)) return row.state === "approver" && hasRole(account, "approver");
@@ -117,14 +119,15 @@ export async function save(account: Account, body: Record<string, unknown>) {
   const kind = String(body.kind);
   check(Object.hasOwn(forms,kind), "Choose a service.", 404);
   check(requestOpen(kind),"This service is currently unavailable.",403);
-  check((kind === "membership" && (account.kind === "guest" || (account.kind === "applicant" && account.email_verified))) ||
+  check((kind === "membership" && membershipApplicant(account)) ||
     (account.kind === "member" && kind !== "membership"), "This service is unavailable for this account.", 403);
   const data = clean(kind,body.data,false);
   return transaction(async client => {
     let id = body.id;
-    if (!id && account.kind === "guest") {
+    if (!id && kind === "membership") {
       await client.query("select pg_advisory_xact_lock(hashtextextended($1,0))",[account.id]);
-      const {rows:[existing]} = await client.query("select id,state from requests where account_id=$1 and kind='membership' and state<>'declined' order by created_at desc limit 1",[account.id]);
+      const existing = await openMembershipApplication(account.id,client);
+      check(existing || account.kind !== "guest","Create and verify an applicant account to start a new application.",403);
       check(!existing || existing.state === "draft","Open your existing application to continue.",409);
       id = existing?.id;
     }
@@ -152,7 +155,8 @@ export async function upload(account: Account, requestId: unknown, category: str
   return transaction(async client => {
     const row = await lookup(client,requestId);
     const staffProfile = row.kind === "profile" && category === "signature" && stageFor(account,row);
-    check((account.kind !== "staff" && requestOpen(row.kind) && mayRead(account,row) && ["draft","corrections"].includes(row.state)) || staffProfile,
+    check((account.kind !== "staff" && (row.kind !== "membership" || membershipApplicant(account)) &&
+      requestOpen(row.kind) && mayRead(account,row) && ["draft","corrections"].includes(row.state)) || staffProfile,
       "This request cannot accept uploads.", 403);
     check(documents[row.kind]?.some(item => item.key === category), "Unknown document category.");
     const { rows: [usage] } = await client.query("select count(*)::int as count,coalesce(sum(octet_length(content)),0)::int as bytes from assets where request_id=$1", [row.id]);
@@ -397,6 +401,11 @@ export async function creditRequest(client: PoolClient, paymentId: string, row: 
 export async function createMember(client: PoolClient, row: PortalRequest) {
   const { rows: [existing] } = await client.query("select company_id from requests where id=$1",[row.id]);
   if (existing.company_id) return { companyId: existing.company_id };
+  const { rows: [account] } = await client.query<Pick<Account,"kind" | "email" | "email_verified" | "enabled"> & {password:string | null}>(
+    "select kind,email,email_verified,enabled,password from accounts where id=$1 for update",[row.account_id]);
+  check(account?.enabled && account.email_verified && account.email &&
+    (account.kind === "guest" || (account.kind === "applicant" && account.password)),
+    "A verified applicant account is required to issue this membership.",409);
   await client.query("select pg_advisory_xact_lock(41723062)");
   const { rows: [{ number }] } = await client.query("select coalesce(max(serial::int),0)+1 as number from memberships");
   check(number <= 9999,"No membership IDs are available.",409);
@@ -405,13 +414,14 @@ export async function createMember(client: PoolClient, row: PortalRequest) {
     [get(row.data,"company"),row.data]);
   await client.query("insert into memberships(serial,company_id,category,status,paid_through,enrolled_on) values($1,$2,$3,'active',$4,$5)",
     [serial,company.id,get(row.data,"category").toLowerCase(),row.year,isoDate()]);
-  const password = temporaryPassword();
-  // The applicant keeps their existing verified session to see progress until the credentials email is sent.
-  const { rows: [account] } = await client.query("update accounts set username=$2,kind='member',company_id=$3,password=$4,must_change=true where id=$1 returning email",
-    [row.account_id,serial,company.id,hashPassword(password)]);
+  const password = account.kind === "guest" ? temporaryPassword() : undefined;
+  await client.query(`update accounts set username=$2,kind='member',company_id=$3,
+    name=coalesce(nullif($4,''),name),password=coalesce($5,password),must_change=$6 where id=$1`,
+    [row.account_id,serial,company.id,get(row.data,"representative"),password ? hashPassword(password) : null,Boolean(password)]);
   await client.query("update requests set company_id=$2 where account_id=$1 and company_id is null",[row.account_id,company.id]);
   await client.query("delete from sessions where account_id=$1",[row.account_id]);
-  return { companyId:company.id, credentials:{ email:account.email as string,serial,password } };
+  await client.query("delete from challenges where account_id=$1",[row.account_id]);
+  return { companyId:company.id, credentials:{ email:account.email,serial,password } };
 }
 
 export async function markRead(account: Account) {

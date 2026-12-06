@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
 import nodemailer from "nodemailer";
+import { cache } from "react";
 import type SMTPTransport from "nodemailer/lib/smtp-transport";
 import { type Account, appOrigin, check, checkField, checkFields, InputError, isSuperAdmin, manualTesting, portalAccountAllowed, portalMode, query, transaction } from "./db";
 import { actionFieldIssues } from "./action-validation";
@@ -13,6 +14,8 @@ const digest = (input: string) => createHash("sha256").update(input).digest("hex
 const token = () => randomBytes(32).toString("base64url");
 const cookie = { httpOnly: true, sameSite: "lax" as const, path: "/", secure: appOrigin().startsWith("https:") };
 const columns = "a.id,a.username,a.name,a.email,a.email_verified,a.kind,a.roles,a.office,a.company_id,a.must_change,a.enabled";
+const portalIdentity = `((a.kind in ('member','applicant') and a.username=$1)
+  or (a.kind='member' and a.email_verified and lower(a.email)=$1))`;
 const fakeHash = "0".repeat(97);
 export { validEmail } from "./field-validation";
 export function hashPassword(password: string) {
@@ -41,7 +44,8 @@ export async function rateLimit(scope: string, key: string, maximum: number, int
   [scope + ":" + digest(key), interval]);
   check(row.attempts <= maximum, "Too many attempts. Please try again later.", 429);
 }
-export function mailConfigured() { return !!((process.env.SMTP_URL && process.env.MAIL_FROM) || process.env.PORTAL_TEST === "1"); }
+const mailFrom = () => process.env.MAIL_FROM || "info@banglacraft.org";
+export function mailConfigured() { return !!(process.env.SMTP_URL || process.env.PORTAL_TEST === "1"); }
 export async function mail(to: string, subject: string, body: string, replyTo?: string) {
   if (process.env.PORTAL_TEST === "1") {
     await query("insert into dev_mail(recipient,subject,body) values ($1,$2,$3)", [to, subject, body]);
@@ -50,26 +54,20 @@ export async function mail(to: string, subject: string, body: string, replyTo?: 
   check(mailConfigured(), "Email delivery is currently unavailable.", 503);
   await nodemailer.createTransport(process.env.SMTP_URL!, {
     connectionTimeout: 6000, greetingTimeout: 6000, socketTimeout: 8000,
-  } as SMTPTransport.Options).sendMail({ to, from: process.env.MAIL_FROM, subject, text: body, replyTo });
+  } as SMTPTransport.Options).sendMail({ to, from: mailFrom(), subject, text: body, replyTo });
 }
 async function accountFromSession(name: string, guest: boolean) {
   const value = (await cookies()).get(name)?.value;
   if (!value) return undefined;
   return (await query<Account>(`select ${columns} from sessions s join accounts a on a.id=s.account_id
-    where s.token=$1 and s.expires>now() and a.enabled and (a.kind='guest')=$2`, [digest(value),guest]))[0];
+    where s.token=$1 and s.expires>now() and a.enabled and (a.kind='guest')=$2
+      and (a.kind<>'applicant' or a.email_verified)`, [digest(value),guest]))[0];
 }
-export const currentAccount = () => accountFromSession(sessionCookie,false);
+export const currentAccount = cache(() => accountFromSession(sessionCookie,false));
 export const currentGuestAccount = () => accountFromSession(applicationCookie,true);
 export async function requireGuestAccount() {
   const account = await currentGuestAccount();
   check(account,"Open the application from the browser where you started it.",401);
-  return account;
-}
-export async function startGuestApplication(address:string) {
-  await rateLimit("guest-application",address,6,"1 hour");
-  const [account] = await query<Account>(`insert into accounts(username,name,kind,enabled,must_change)
-    values($1,'Membership applicant','guest',true,false) returning *`,["guest-"+token()]);
-  await startSession(account,applicationCookie);
   return account;
 }
 export async function requireAccount(scope: "portal" | "staff-accounts" = "portal") {
@@ -85,18 +83,22 @@ export function accountHome(account: Account) {
   if (isSuperAdmin(account)) return "/portal/staff";
   return account.kind === "staff" ? "/portal/office" : "/portal/home";
 }
-async function startSession(account: Account, name = sessionCookie) {
+async function startSession(account: Account) {
   const raw = token();
-  const maxAge = name === applicationCookie ? 30*86400 : 43200;
+  const maxAge = 43200;
   const jar = await cookies();
   await transaction(async client => {
-    const old = jar.get(name)?.value;
+    if (account.kind === "applicant") {
+      const { rowCount } = await client.query("select id from accounts where id=$1 and kind='applicant' and enabled and email_verified for update", [account.id]);
+      check(rowCount, "Please sign in again.", 401);
+    }
+    const old = jar.get(sessionCookie)?.value;
     if (old) await client.query("delete from sessions where token=$1", [digest(old)]);
     await client.query("delete from sessions where expires<now()");
     await client.query("insert into sessions values($1,$2,now()+$3::int*interval '1 second')", [digest(raw),account.id,maxAge]);
   });
-  jar.set(name, raw, { ...cookie, maxAge });
-  if (name === sessionCookie) jar.delete(challengeCookie);
+  jar.set(sessionCookie, raw, { ...cookie, maxAge });
+  jar.delete(challengeCookie);
   return { path:accountHome(account) };
 }
 async function challenge(account: Account, kind: "login" | "recovery") {
@@ -132,29 +134,31 @@ export async function signIn(body: Record<string, unknown>, address: string, sta
   const emailLogin = staffOnly && validEmail(identity);
   checkField(!staffOnly || emailLogin || /^[a-z0-9][a-z0-9._-]{7,63}$/.test(identity),"username",
     "Enter your work email address or a username of at least eight characters.", 401);
-  const lookup = !staffOnly ? "a.kind in ('member','applicant') and a.username=$1" : emailLogin
+  const lookup = !staffOnly ? portalIdentity : emailLogin
     ? "a.kind='staff' and a.username=$1" : "a.kind='staff' and lower(a.staff_username)=$1";
   const [account] = await query<Account & { password: string }>(
-    `select ${columns},a.password from accounts a where ${lookup} and a.enabled`, [identity.slice(0,180)]);
+    `select ${columns},a.password from accounts a where ${lookup} and a.enabled order by a.email_verified desc limit 1`, [identity.slice(0,180)]);
   const valid = matches(password, account?.password);
   checkField(account && valid && (!staffOnly || account.roles.length > 0),"password",
     staffOnly ? "The email address or username and password did not match." : "The username or password is incorrect.", 401);
   if (staffOnly) return startSession(account);
   check(portalAccountAllowed(account), "Sign-in for this account is currently unavailable.", 403);
-  if (account.kind === "member") return startSession(account);
+  if (account.kind === "member" || account.email_verified) return startSession(account);
   await challenge(account, "login");
   return { path: "/portal/code" };
 }
 export async function register(body: Record<string, unknown>, address: string) {
   check(portalMode() === "full", "Online membership applications are currently unavailable.", 503);
+  check(mailConfigured(), "Email verification is currently unavailable.", 503);
   await rateLimit("register", address, 6, "1 hour");
   const email = String(body.email || "").trim().toLowerCase();
-  const name = String(body.name || "").trim();
   const password = newPassword(body.password);
-  checkFields(actionFieldIssues("register",{email,name}));
+  checkFields(actionFieldIssues("register",{email}));
   const [account] = await query<Account>(`insert into accounts(username,name,email,password,must_change,enabled,kind)
-    values($1,$2,$1,$3,false,true,'applicant') on conflict(username) do nothing returning *`, [email,name,hashPassword(password)]);
-  checkField(account,"email","Sign in or use password recovery if you already have an account.",409);
+    select $1,$1,$1,$2,false,true,'applicant'
+    where not exists (select 1 from accounts where lower(email)=$1 and email_verified and enabled)
+    on conflict(username) do nothing returning *`, [email,hashPassword(password)]);
+  checkField(account,"email","If you already have an account, sign in or recover your password.",409);
   await challenge(account, "login");
   return { path: "/portal/code" };
 }
@@ -164,7 +168,8 @@ export async function recovery(body: Record<string, unknown>, address: string) {
   await rateLimit("recovery-ip", address, 15);
   await rateLimit("recovery-user", username, 4);
   const [account] = await query<Account>(`select ${columns} from accounts a
-    where a.username=$1 and a.enabled and a.kind in ('member','applicant') and (a.email_verified or a.kind='applicant')`, [username]);
+    where ${portalIdentity} and a.enabled and (a.email_verified or a.kind='applicant')
+    order by a.email_verified desc limit 1`, [username]);
   if (account && portalAccountAllowed(account)) await challenge(account, "recovery");
   return { path: "/portal/code?reset=1" };
 }

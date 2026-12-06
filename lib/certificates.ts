@@ -175,7 +175,12 @@ export async function issue(id: string) {
   if (!result) return;
   if (result.credentials) {
     const { email,serial,password } = result.credentials;
-    await mail(email,"Your Banglacraft membership credentials",`Your member ID is ${serial}. Your temporary password is ${password}. Sign in at ${appOrigin()}/portal/sign-in to change it and download your membership certificate.`).catch(error => console.error("Membership credential delivery failed",error));
+    const signIn = `Sign in at ${appOrigin()}/portal/sign-in with your member ID or your verified email address.`;
+    const instructions = password
+      ? `Your temporary password is ${password}. ${signIn} Change your temporary password to download your membership certificate.`
+      : `${signIn} Use the password you already chose for the portal. Your membership certificate is ready to download.`;
+    await mail(email,password ? "Your Banglacraft membership credentials" : "Your Banglacraft member ID",
+      `Your member ID is ${serial}. ${instructions}`).catch(error => console.error("Membership credential delivery failed",error));
   } else await emailUpdate(result.row,"Your certificate is ready");
 }
 export async function cashPreview(row: PortalRequest) {

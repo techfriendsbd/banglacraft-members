@@ -1,6 +1,6 @@
 import { saveStaffAccount } from "../../../../lib/staff";
 import { after } from "next/server";
-import { changePassword, currentGuestAccount, recovery, register, requireAccount, requireGuestAccount, signIn, signOut, startGuestApplication, verifyCode } from "../../../../lib/auth";
+import { changePassword, recovery, register, requireAccount, requireGuestAccount, signIn, signOut, verifyCode } from "../../../../lib/auth";
 import { appOrigin, check, checkField, InputError } from "../../../../lib/db";
 import { cashAction, confirmTestPayment, startMembershipSandbox, startPayment } from "../../../../lib/payments";
 import { issueRequests } from "../../../../lib/certificates";
@@ -42,8 +42,7 @@ export async function POST(request: Request, context: { params: Promise<{ operat
     if (operation === "sign-out") return Response.json(await signOut(body.backOffice===true));
     if (operation === "staff-accounts") return Response.json(await saveStaffAccount(await requireAccount("staff-accounts"),body));
     if (operation === "application-save") {
-      const guest = await (body.id ? requireGuestAccount() : currentGuestAccount());
-      return Response.json(await save(guest || await startGuestApplication(ip),{ ...body,kind:"membership" }));
+      return Response.json(await save(await requireGuestAccount(),{ ...body,kind:"membership" }));
     }
     const guestOperation = ["application-submit","application-checkout","application-test-checkout","application-sandbox-checkout"].includes(operation);
     const account = await (guestOperation ? requireGuestAccount() : requireAccount());

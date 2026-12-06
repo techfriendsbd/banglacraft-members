@@ -144,7 +144,8 @@ export function RecordView({ details, account, sandboxOutcome }: {
   const president = currentDecisions.find(entry=>entry.role==="approver" && ["Approved","Declined"].includes(entry.action));
   const method = checkoutMethod(row.id);
   const allowed = stageFor(account,row);
-  const memberEdit = !staff && requestOpen(row.kind) && ["draft","corrections"].includes(row.state);
+  const memberEdit = !staff && (!membership || publicApplication || account.kind==="applicant") &&
+    requestOpen(row.kind) && ["draft","corrections"].includes(row.state);
   const membershipPayment = membership && !staff && row.state==="payment";
   const applicantMembership = membership && (publicApplication || account.kind==="applicant");
   const paidMembership = membership && !staff && payments.some(payment=>payment.stage==="credited");
