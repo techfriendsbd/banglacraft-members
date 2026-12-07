@@ -6,9 +6,9 @@ import { chromium } from "playwright-core";
 import { mail } from "./auth";
 import { gatewayCertificateKinds, nocAttachmentApplication, titles } from "./catalog";
 import { type PortalRequest, InputError, appOrigin, check, isoDate, query, reference, transaction } from "./db";
+import { escapeCertificateText as escape, fitMembershipCertificate, membershipCertificateHtml } from "./membership-certificate-layout";
 import { audit, createMember, emailUpdate } from "./workflow";
 
-const escape = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" })[c]!);
 const img = (value: string | undefined, label: string) => value ? `<img src="${value}" alt="${label}">` : "";
 const dataUrl = (mime: string, buffer: Buffer) => `data:${mime};base64,${buffer.toString("base64")}`;
 const testing = () => process.env.PORTAL_TEST === "1";
@@ -53,9 +53,6 @@ table{border-collapse:collapse;width:100%;table-layout:fixed}td,th{padding:5px 7
 .cash h1{font:700 14pt 'Noto Sans Bengali',sans-serif}.cash td,.cash th{padding:3px 6px}.cash p{margin:4px 0}.cash .exporter img{height:30px}
 .cash .declaration,.cash .sign,.cash .template-notice{break-inside:avoid}
 .cash .template-notice{border:1px solid #bac7bd;padding:5px 7px;margin-top:10px;text-align:center}
-.member{height:177mm;border:6px double #587352;padding:9mm 15mm;text-align:center;background:#fcfbf4;position:relative}
-.member header{text-align:left}.member h1{font-size:28pt;margin-top:14mm}.member h2{font:700 23pt Georgia;margin:8px 0}
-.member .qr{position:absolute;width:65px;height:65px;right:8mm;top:5mm}.member header{padding-right:27mm}
 .watermark{border:1px solid #a24a30;background:#fff3e7;text-align:center;color:#813319;font-weight:bold;padding:5px;margin:5px 0}
 .origin .origin-top{display:flex;align-items:end;justify-content:space-between;margin:10px 0;padding-bottom:8px;border-bottom:2px solid #254838}
 .origin .origin-top h1{text-align:left;margin:0;font-size:24pt}.origin .form-type{background:#e9f0e9;padding:6px 12px;font-weight:bold}
@@ -80,12 +77,12 @@ async function markup(row: PortalRequest, company: { name:string; serial:string;
   const watermark = testing() || preview ? `<div class="watermark">${preview ? "REVIEW COPY" : "SYNTHETIC TEST DOCUMENT"}</div>` : "";
   let body: string;
   if (row.kind === "membership" || row.kind === "renewal") {
-    const qr = await QRCode.toDataURL(`${appOrigin()}/verify/${certId}`,{ margin:1, width:180 });
-    body = `<main class="member">${header}<img class="qr" src="${qr}" alt="Verification QR code">${watermark}
-      <h1>Membership Certificate</h1><p>This certifies that</p><h2>${escape(company.name)}</h2>
-      <p>${escape(company.profile.address)}<br>Represented by ${escape(company.profile.representative)}</p>
-      <p><b>BM-ID ${escape(company.serial)}</b> · ${escape(company.category)} membership</p>
-      <p>Issued ${issue} · Valid through June 30, ${row.year}</p>${signing}</main>`;
+    const qr = await QRCode.toDataURL(`${appOrigin()}/verify/${certId}`,{margin:4,width:360});
+    return membershipCertificateHtml({
+      company:company.name,address:company.profile.address,representative:company.profile.representative,
+      category:company.category,serial:company.serial,issuedOn:issue,expiresOn:`${row.year}-06-30`,
+      logo,qr,secretary,president,seal,watermark:testing() ? "SYNTHETIC TEST DOCUMENT" : undefined,
+    });
   } else if (row.kind === "cash-incentive") {
     const statement = "select mime,content from assets where id=$1";
     const [asset] = client ? (await client.query<{ mime:string; content:Buffer }>(statement,[row.signature])).rows : await query<{ mime:string; content:Buffer }>(statement,[row.signature]);
@@ -165,7 +162,9 @@ async function render(html: string, landscape: boolean) {
     const page = await browser.newPage();
     await page.route("**/*",route => route.abort());
     await page.setContent(html,{ timeout:10000 });
-    return await page.pdf({ format:"A4",landscape,printBackground:true,margin:{ top:"10mm",bottom:"10mm",left:"12mm",right:"12mm" } });
+    if (landscape) await fitMembershipCertificate(page);
+    const margin = landscape ? undefined : {top:"10mm",bottom:"10mm",left:"12mm",right:"12mm"};
+    return await page.pdf({format:"A4",landscape,printBackground:true,margin});
   } finally { await browser.close(); }
 }
 export async function issue(id: string) {
