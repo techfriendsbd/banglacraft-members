@@ -1891,3 +1891,61 @@ test("existing guest applications can be resumed, submitted and approved", async
   }
   await office.close();
 });
+
+test("general enquiry routes to the Secretariat with the member's reply address", async ({page,browser}) => {
+  test.skip(process.env.PORTAL_CASH_INCENTIVE === "1", "Requires the full member portal.");
+  const signedOut = await page.request.get("/portal/new/enquiry",{maxRedirects:0});
+  expect(signedOut.status()).toBe(307);
+  expect(signedOut.headers().location).toBe("/portal/sign-in");
+  await api(page.request,"save",{kind:"enquiry",data:{}},401);
+  await serviceMember(page);
+  await page.goto("/portal/home");
+  await page.getByRole("link",{name:"General enquiry",exact:true}).click();
+  await expect(page.getByText("Fare Diya Complex (3rd Floor), 11/8/E, Free School Street, Panthapath, Dhaka-1205").first()).toBeVisible();
+  await expect(page.getByLabel("Name",{exact:true})).toHaveValue("Sample Representative One");
+  await expect(page.getByLabel("Reply email")).toHaveValue("loom@example.test");
+
+  const replyTo = "enquiry-reply@example.test";
+  const subject = "Training dates";
+  const message = "পরবর্তী প্রশিক্ষণ কবে হবে?\nPlease share the next session dates.";
+  await page.getByLabel("Reply email").fill(replyTo);
+  await page.getByLabel("Subject").fill(subject);
+  await page.getByLabel("Message").fill(message);
+  await page.getByRole("button",{name:"Save draft"}).click();
+  await expect(page).toHaveURL(/\/portal\/request\/[a-f0-9-]+\/edit$/);
+  const id = page.url().split("/").at(-2)!;
+  const reference = cashReference(id);
+  const mailSubject = `Banglacraft enquiry ${reference} · ${subject}`;
+  const enquiryMail = async () => (await db.query("select recipient,reply_to,body from dev_mail where subject=$1",[mailSubject])).rows;
+  expect(await enquiryMail()).toEqual([]);
+  await page.reload();
+  await expect(page.getByLabel("Message")).toHaveValue(message);
+
+  await page.getByRole("button",{name:"Send enquiry"}).click();
+  await expect(page).toHaveURL(base+`/portal/request/${id}`);
+  await expect(page.getByRole("status")).toHaveText("Your enquiry was sent to the Secretariat.");
+  await api(page.request,"submit",{id},403);
+  expect(await enquiryMail()).toEqual([{
+    recipient:"info@banglacraft.org",reply_to:replyTo,
+    body:`Reference: ${reference}\nName: Sample Representative One\nReply email: ${replyTo}\nSubject: ${subject}\n\n${message}`,
+  }]);
+  const {rows: notified} = await db.query(`select a.staff_username from notifications n join accounts a on a.id=n.account_id
+    where n.request_id=$1 order by a.staff_username`,[id]);
+  expect(notified.map(row=>row.staff_username)).toEqual(["STAFF001","STAFF002","STAFF003"]);
+
+  const office = await browser.newPage({baseURL:base});
+  await staff(office,"STAFF001");
+  await office.getByRole("link",{name:new RegExp(reference)}).click();
+  await expect(office.getByText(replyTo,{exact:true})).toBeVisible();
+  await api(office.request,"decision",{id,action:"advance"});
+  for (const username of ["STAFF002","STAFF003"]) {
+    await api(office.request,"backoffice-sign-in",{username,password:"TestStaff!12345"});
+    await api(office.request,"decision",{id,action:"advance"});
+  }
+  await office.close();
+  await page.reload();
+  await expect(page.getByText("Completed",{exact:true})).toBeVisible();
+  const {rows:[result]} = await db.query(`select r.amount, exists(select 1 from payments p where p.request_id=r.id) as paid,
+    exists(select 1 from certificates c where c.request_id=r.id) as issued from requests r where r.id=$1`,[id]);
+  expect(result).toEqual({amount:0,paid:false,issued:false});
+});

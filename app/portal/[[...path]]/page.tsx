@@ -227,11 +227,12 @@ async function CartPayment({ account,id }: {account:Account;id:string}) {
     </div></section></>;
 }
 async function TestInbox() {
-  const messages = await query<{id:string;recipient:string;subject:string;body:string;created_at:Date}>(`select id,recipient,subject,body,created_at
+  const messages = await query<{id:string;recipient:string;subject:string;body:string;reply_to:string|null;created_at:Date}>(`select id,recipient,subject,body,reply_to,created_at
     from dev_mail where subject<>'Banglacraft verification code' order by id desc limit 30`);
   return <><Heading title="Test email inbox" sub="View temporary member credentials and service emails generated during testing."/>
     <section className="panel">{messages.length ? messages.map(message => <details className="decision-options" key={message.id}>
       <summary>{message.subject}</summary><p className="muted">{message.recipient} · {dateLabel(message.created_at)}</p>
+      {message.reply_to && <p className="muted">Reply-To · {message.reply_to}</p>}
       <p className="pre-line">{message.body}</p>
     </details>) : <Empty text="No test emails yet."/>}</section></>;
 }
@@ -340,6 +341,7 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
       if (!mayEdit) notFound();
       const threshold = row.kind==="cash-incentive" && !staff ? await cashDeclarationThreshold() : null;
       return <><Link className="text-link" href={`/portal/request/${row.id}`}>Back to request</Link><Heading title={titles[row.kind]} sub={reference(row.id)}/>
+        {row.kind==="enquiry" && !staff && <p className="muted">{officeAddress}</p>}
         <RequestForm kind={row.kind} id={row.id} initial={row.data} assets={details.assets} staff={staff} correction={row.state==="corrections"} declarationThreshold={threshold}/></>;
     }
     return <RecordView details={details} account={account}/>;

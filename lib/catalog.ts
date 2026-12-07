@@ -71,7 +71,7 @@ export const membershipCategory = choice("category", "Membership category", ["Or
 export const membershipAdmissionFee = 15000;
 export const annualMembershipDues = 5000;
 export const membershipJoiningFee = membershipAdmissionFee + annualMembershipDues;
-export const officePaymentEmail = "info@banglacraft.org";
+export const secretariatEmail = "info@banglacraft.org";
 export const officePaymentMessageLimit = 2000;
 export const legacyMembershipFields = [
   note("business", "Business activities", true), field("licence", "Trade licence number", "text", true),

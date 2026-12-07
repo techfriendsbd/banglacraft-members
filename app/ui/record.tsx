@@ -160,6 +160,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
   const photo = membership ? assets.findLast(asset=>asset.category==="photo" && asset.mime.startsWith("image/")) : undefined;
   const selectedActivities = membershipActivities.filter(field=>row.data[field.key]===true).map(field=>field.label);
   const lastSubmission = timeline.findIndex(entry=>entry.action==="Submitted" || entry.action==="Corrections requested");
+  const enquirySent = row.kind==="enquiry" && !staff && timeline[lastSubmission]?.detail.enquirySent;
   const currentDecisions = lastSubmission<0 ? timeline : timeline.slice(0,lastSubmission);
   const committee = currentDecisions.find(entry=>entry.role==="reviewer" && entry.action==="Forwarded");
   const president = currentDecisions.find(entry=>entry.role==="approver" && ["Approved","Declined"].includes(entry.action));
@@ -178,6 +179,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
     <div className="workspace-title"><div><p className="eyebrow">{reference(row.id)}</p><h1>{titles[row.kind]}</h1></div>
       <div className="actions"><Status value={row.state}/>{cashIncentive && !staff && !paymentDue &&
         <Link className="btn btn-outline" href="/portal/cart">View Cash Incentive cart</Link>}</div></div>
+    {enquirySent && <p className="notice" role="status">Your enquiry was sent to the Secretariat.</p>}
     {applicantMembership && <span className="visually-hidden" role="status">{paidMembership && row.state==="reviewer" ? "Operator verification complete. Reviewer is the current step." : ""}</span>}
     {applicantMembership && process.env.REDIS_URL && ["payment","operator"].includes(row.state) &&
       <MembershipStatusUpdates id={row.id} guest={publicApplication}/>}

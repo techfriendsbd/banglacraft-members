@@ -44,7 +44,7 @@ Members sign in with their four-digit ID or verified email address and password.
 | --- | --- |
 | `PORTAL_OPEN=1` | Enable member sign-in and applicant registration after activation checks. |
 | `PORTAL_CASH_INCENTIVE=1` | With `PORTAL_OPEN` unset, enable Cash Incentive and its supporting profile and signature updates for verified members. |
-| `SMTP_URL`, `MAIL_FROM`, `ENQUIRY_TO` | Private SMTP transport, sender (defaults to `info@banglacraft.org`), and Secretariat enquiry inbox. Verify delivery from the Google Workspace sender before opening registration. |
+| `SMTP_URL`, `MAIL_FROM` | Private SMTP transport and sender. The sender defaults to `info@banglacraft.org`. General enquiries go to `info@banglacraft.org`. Verify delivery from the Google Workspace sender before opening registration. |
 | `SSL_MODE` | Use `sandbox` for testbox verification, `live-test` for authorized two-digit live checkout, or `live` for full-price checkout after handover. Letter of Certification and Certificate of Origin each charge BDT 1,000. No Objection Certificate charges BDT 500. Each uses the live store in either live mode. Leave unset to use staff-recorded office cash where offered. |
 | `SSL_CALLBACK_ORIGIN` | HTTPS origin for SSLCommerz return and IPN URLs. Defaults to the portal origin. Browser returns still redirect to the portal origin. |
 | `SSL_TEST_REQUESTS` | Comma-separated request UUIDs for two-digit payment tests. Required for `live-test` checkout and optional in `sandbox`. Every request in a cart must be designated. |

@@ -62,7 +62,7 @@ export type RequestAuditEntry = {
   id: string; action: string; role: string; actor: string | null; created_at: Date;
   detail: {
     category?: string; asset?: string; name?: string; note?: string; fields?: string[];
-    fromState?: string; toState?: string; payment?: string; amount?: number; reference?: string; date?: string;
+    fromState?: string; toState?: string; payment?: string; amount?: number; reference?: string; date?: string; enquirySent?: boolean;
   };
 };
 
@@ -93,6 +93,7 @@ export async function requestDetails(account: Account, value: string) {
         'name',case when a.action='Document uploaded' then a.detail->>'name' end,
         'payment',case when a.action in ('Payment verified','Test payment confirmed') then a.detail->>'payment' end,
         'amount',case when a.action in ('Submitted','Approved, payment requested','Cash receipt recorded','Full refund recorded') then a.detail->'amount' end,
+        'enquirySent',case when a.action='Submitted' then a.detail->'enquirySent' end,
         'fromState',a.detail->>'fromState','toState',a.detail->>'toState')) end as detail,
       case when $2 then ac.name else null end as actor from audit a left join accounts ac on ac.id=a.actor
       where request_id=$1 and ($2 or a.action not in ('AI letter draft created','AI NOC draft created','Request details edited')) order by a.id desc`,[id,account.kind === "staff"]),

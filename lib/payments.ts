@@ -3,7 +3,7 @@ import type { PoolClient } from "pg";
 import { appOrigin, check, checkField, checkFields, hasRole, idString, InputError, isoDate, manualTesting, mayRead, reference, requestOpen, restricted, transaction, query, type Account, type PortalRequest } from "./db";
 import { actionFieldIssues } from "./action-validation";
 import { mail, mailConfigured, rateLimit, validEmail } from "./auth";
-import { cardTestAmount, cashPaymentState, gatewayCertificateKinds, officePaymentEmail, titles } from "./catalog";
+import { cardTestAmount, cashPaymentState, gatewayCertificateKinds, secretariatEmail, titles } from "./catalog";
 import { certificateSigningReady } from "./certificates";
 import { audit, creditRequest } from "./workflow";
 
@@ -90,7 +90,7 @@ export async function requestOfficePayment(account:Account, body:Record<string,u
   await rateLimit("office-payment",account.id,5,"1 hour");
   const application = reference(id);
   try {
-    await mail(officePaymentEmail, `Membership payment ${application}`,
+    await mail(secretariatEmail, `Membership payment ${application}`,
       `Application ${application}\nReply to ${replyTo}\n\n${String(body.message).trim()}`, replyTo);
   } catch {
     throw new InputError("The message could not be sent. Please try again.",503);

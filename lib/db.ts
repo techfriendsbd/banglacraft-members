@@ -161,6 +161,7 @@ export function migrate() {
         id bigint generated always as identity primary key, recipient text not null,
         subject text not null, body text not null, created_at timestamptz not null default now()
       );
+      alter table dev_mail add column if not exists reply_to text;
     `);
     // A document approved under the former free workflow may still be waiting for issuance.
     await tx.execute(sql`

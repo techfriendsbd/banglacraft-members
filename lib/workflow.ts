@@ -2,7 +2,7 @@ import type { PoolClient } from "pg";
 import { hashPassword, mail, mailConfigured, temporaryPassword, validEmail } from "./auth";
 import {
   cashExporterDeclaration, cashPaymentState, defaultTariff, documents, fiscalYear, forms, gatewayCertificateFees, goodsFields, legacyMembershipFields, legacyOriginFields,
-  annualMembershipDues, membershipExports, membershipJoiningFee, membershipProducts, nocAttachmentApplication, requestSections, titles, type Field,
+  annualMembershipDues, membershipExports, membershipJoiningFee, membershipProducts, nocAttachmentApplication, requestSections, secretariatEmail, titles, type Field,
 } from "./catalog";
 import { hasMembershipAttachment, membershipRowHasData, type MembershipAttachment } from "./membership-validation";
 import { publishMembershipHandoff } from "./membership-realtime";
@@ -13,7 +13,7 @@ import { generateNocDraft } from "./noc-draft";
 import { requestFieldIssues } from "./request-validation";
 import { openMembershipApplication } from "./read-model";
 import {
-  type Account, type PortalRequest, appOrigin, check, checkField, checkFields, hasRole, idString, isoDate, mayRead,
+  type Account, type PortalRequest, InputError, appOrigin, check, checkField, checkFields, hasRole, idString, isoDate, mayRead,
   query, reference, requestOpen, restricted, transaction,
 } from "./db";
 
@@ -40,7 +40,9 @@ export async function audit(client: PoolClient, row: PortalRequest, actor: Accou
 }
 async function notice(client: PoolClient, row: PortalRequest, message: string, staff = false) {
   if (staff) {
-    await client.query("insert into notifications(account_id,message,request_id) select id,$1,$2 from accounts where kind='staff' and enabled", [message,row.id]);
+    await client.query(`insert into notifications(account_id,message,request_id)
+      select id,$1,$2 from accounts where kind='staff' and enabled
+      and ($3<>'enquiry' or 'operator'=any(roles) or office='secretary')`, [message,row.id,row.kind]);
   } else {
     await client.query("insert into notifications(account_id,message,request_id) values($1,$2,$3)", [row.account_id,message,row.id]);
   }
@@ -174,6 +176,19 @@ async function requestAttachments(client:PoolClient, id:string) {
   return rows;
 }
 
+async function sendEnquiry(client:PoolClient, row:PortalRequest, data:Data) {
+  check(mailConfigured(), "Email delivery is currently unavailable. Your enquiry is saved for retry.", 503);
+  const ref = reference(row.id);
+  const replyTo = get(data,"email");
+  const subject = get(data,"subject").replace(/\s+/g," ");
+  try {
+    await mail(secretariatEmail, `Banglacraft enquiry ${ref} · ${subject}`,
+      `Reference: ${ref}\nName: ${get(data,"name")}\nReply email: ${replyTo}\nSubject: ${subject}\n\n${get(data,"message")}`,replyTo,client);
+  } catch {
+    throw new InputError("Your enquiry could not be sent. It is saved for retry.",503);
+  }
+}
+
 export async function submit(account: Account, body: Record<string, unknown>) {
   const row = await transaction(async client => {
     const row = await lookup(client,body.id);
@@ -210,7 +225,6 @@ export async function submit(account: Account, body: Record<string, unknown>) {
         check(!rows.length,"A renewal for this year is already in progress.",409);
       }
     }
-    if (row.kind === "enquiry") check(process.env.ENQUIRY_TO || process.env.PORTAL_TEST === "1", "The office inbox is currently unavailable.", 503);
     if (row.kind === "membership") {
       const email = get(data,"email").toLowerCase();
       checkField(account.kind === "guest" || (account.kind === "applicant" && account.email_verified && email === account.email),"email","Use your verified account email in the application.");
@@ -229,14 +243,16 @@ export async function submit(account: Account, body: Record<string, unknown>) {
       submitted_data=case when kind='cash-incentive' then $2::jsonb end,
       summary=$6 where id=$1`,
       [row.id,data,amount,previouslyPaid ? row.year : year,signature,summary]);
-    await transition(client,row,state,account,account.kind,"Submitted",{ ...(signature ? { signature } : {}), ...(["payment",cashPaymentState].includes(state) ? { amount } : {}) });
-    if (state === "operator") await notice(client,row,"A new request is ready for intake.",true);
-    return { ...row,state,data };
+    const enquiry = row.kind === "enquiry";
+    await transition(client,row,state,account,account.kind,"Submitted",{
+      ...(signature ? { signature } : {}), ...(["payment",cashPaymentState].includes(state) ? { amount } : {}),
+      ...(enquiry ? { enquirySent:true } : {}),
+    });
+    if (state === "operator") await notice(client,row,enquiry ? "A new general enquiry is ready for intake." : "A new request is ready for intake.",true);
+    // Keep the request locked until delivery is accepted so failure leaves the saved draft and retries cannot race.
+    if (enquiry) await sendEnquiry(client,row,data);
+    return { id:row.id,state };
   });
-  if (row.kind === "enquiry" && (process.env.ENQUIRY_TO || process.env.PORTAL_TEST === "1")) {
-    await mail(process.env.ENQUIRY_TO || "office@example.test", `Banglacraft enquiry ${reference(row.id)}`,
-      `${get(row.data,"name")} wrote regarding ${get(row.data,"subject")}:\n\n${get(row.data,"message")}`,get(row.data,"email")).catch(console.error);
-  }
   return { path: row.state === cashPaymentState ? "/portal/cart" : account.kind === "guest" ? `/portal/application/${row.id}` : `/portal/request/${row.id}` };
 }
 

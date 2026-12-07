@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
 import nodemailer from "nodemailer";
+import type { PoolClient } from "pg";
 import { cache } from "react";
 import type SMTPTransport from "nodemailer/lib/smtp-transport";
 import { type Account, appOrigin, check, checkField, checkFields, InputError, isSuperAdmin, manualTesting, portalAccountAllowed, portalMode, query, transaction } from "./db";
@@ -46,15 +47,18 @@ export async function rateLimit(scope: string, key: string, maximum: number, int
 }
 const mailFrom = () => process.env.MAIL_FROM || "info@banglacraft.org";
 export function mailConfigured() { return !!(process.env.SMTP_URL || process.env.PORTAL_TEST === "1"); }
-export async function mail(to: string, subject: string, body: string, replyTo?: string) {
+export async function mail(to: string, subject: string, body: string, replyTo?: string, client?: PoolClient) {
   if (process.env.PORTAL_TEST === "1") {
-    await query("insert into dev_mail(recipient,subject,body) values ($1,$2,$3)", [to, subject, body]);
+    const sql = "insert into dev_mail(recipient,subject,body,reply_to) values ($1,$2,$3,$4)";
+    const parameters = [to,subject,body,replyTo ?? null];
+    if (client) await client.query(sql,parameters);
+    else await query(sql,parameters);
     return;
   }
   check(mailConfigured(), "Email delivery is currently unavailable.", 503);
   await nodemailer.createTransport(process.env.SMTP_URL!, {
     connectionTimeout: 6000, greetingTimeout: 6000, socketTimeout: 8000,
-  } as SMTPTransport.Options).sendMail({ to, from: mailFrom(), subject, text: body, replyTo });
+  } as SMTPTransport.Options).sendMail({ to, from: mailFrom(), subject, text: body, replyTo: replyTo && {name:"",address:replyTo} });
 }
 async function accountFromSession(name: string, guest: boolean) {
   const value = (await cookies()).get(name)?.value;
