@@ -82,8 +82,12 @@ async function MembershipPayment({ details,publicApplication,sandboxOutcome }: {
       </> : method && (!checkout || checkout.stage==="started") ? <CheckoutForm method={method} id={row.id} amount={row.amount}
         publicApplication={publicApplication} label={checkoutLabel}/> :
         checkout ? <p className="notice">An online payment is in progress. Refresh this page to check its status.</p> :
-          <><p className="muted">Online payment is currently unavailable. Contact the Secretariat to arrange office payment for application <strong>{applicationReference}</strong>.</p>
-            <div className="actions"><a className="btn" href={officePayment}>Arrange office payment</a></div></>}
+          <><button className="btn" type="button" disabled>Pay with SSLCommerz</button>
+            <p className="muted">Online payment is currently unavailable for this application.</p></>}
+    {!review && !checkout && !sandbox && <div className="stack">
+      <a className="btn btn-outline" href={officePayment}>Arrange office payment</a>
+      <p className="muted">Opens an email draft to the Secretariat with your application reference.</p>
+    </div>}
   </section>;
 }
 
