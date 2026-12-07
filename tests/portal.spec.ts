@@ -1371,7 +1371,7 @@ test("Certificate of Origin preserves Form A data and requires verified payment 
   await page.goto("/services/origin");
   await expect(page.getByText("The service fee is ৳1,000.",{exact:false})).toBeVisible();
   await page.goto("/portal/new/origin");
-  await expect(page.getByText("Pay ৳1,000 through SSLCommerz after approval",{exact:false})).toBeVisible();
+  await expect(page.getByText("Service Charge BDT 1000",{exact:true})).toBeVisible();
   await expect(page.getByRole("heading",{name:"3. Means of transport and route"})).toBeVisible();
   await expect(page.getByLabel("Place of declaration")).toHaveCount(0);
   for (const [name,value] of Object.entries(data)) await page.locator(`[name="${name}"]`).fill(value);
@@ -1438,7 +1438,7 @@ test("NOC drafting reads a signed application and image before staff review and 
   await page.goto("/services/noc");
   await expect(page.getByText("The service fee is ৳500.",{exact:false})).toBeVisible();
   await page.goto("/portal/new/noc");
-  await expect(page.getByText("Pay ৳500 through SSLCommerz after approval",{exact:false})).toBeVisible();
+  await expect(page.getByText("Service Charge BDT 500",{exact:true})).toBeVisible();
   await expect(page.getByLabel("Bond licence number")).toHaveCount(0);
   await page.getByRole("button",{name:"Submit request"}).click();
   await expect(page.getByLabel("Signed request letter")).toHaveAccessibleDescription("Upload this required document.");
@@ -1523,7 +1523,7 @@ test("Letter of Certification requires a verified BDT 1,000 gateway payment befo
   await page.goto("/services/letter");
   await expect(page.getByText("The service fee is ৳1,000.",{exact:false})).toBeVisible();
   await page.goto("/portal/new/letter");
-  await expect(page.getByText("Pay ৳1,000 through SSLCommerz after approval",{exact:false})).toBeVisible();
+  await expect(page.getByText("Service Charge BDT 1000",{exact:true})).toBeVisible();
   await page.getByLabel("Purpose").selectOption("Other");
   await page.getByLabel("Reason in your own words").fill("Synthetic request to confirm association membership.");
   await page.getByRole("button",{name:"Submit request"}).click();

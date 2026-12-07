@@ -329,7 +329,7 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
     const threshold = id==="cash-incentive" ? await cashDeclarationThreshold() : null;
     const fee = gatewayCertificateFees.get(id);
     return <><Heading title={titles[id]} sub={id==="enquiry" ? officeAddress : fee
-      ? `Pay ৳${moneyLabel(fee)} through SSLCommerz after approval to download the signed PDF.`
+      ? `Service Charge BDT ${fee}`
       : "Complete the required fields and save your progress at any time."}/><RequestForm kind={id} initial={initial} declarationThreshold={threshold}/></>;
   }
   if (screen==="request" && id && (!action || action==="edit")) {
