@@ -5,7 +5,7 @@ import QRCode from "qrcode";
 import { chromium } from "playwright-core";
 import { mail } from "./auth";
 import { gatewayCertificateKinds, nocAttachmentApplication, titles } from "./catalog";
-import { type PortalRequest, appOrigin, check, isoDate, query, reference, transaction } from "./db";
+import { type PortalRequest, InputError, appOrigin, check, isoDate, query, reference, transaction } from "./db";
 import { audit, createMember, emailUpdate } from "./workflow";
 
 const escape = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" })[c]!);
@@ -29,16 +29,19 @@ async function signers(kind: string, preview: boolean) {
   const secretary = names !== "president" ? await artwork("SECRETARY_SIGNATURE") : undefined;
   const president = names !== "secretary" ? await artwork("PRESIDENT_SIGNATURE") : undefined;
   const seal = await artwork("OFFICIAL_SEAL");
-  check(seal && (secretary || names === "president") && (president || names === "secretary"), "The official signatures and seal are required before issuance.",503);
+  check(seal,"The official Banglacraft seal is required before issuance.",503);
+  check((secretary || names === "president") && (president || names === "secretary"),"The required signature images must be configured before issuance.",503);
   return { secretary,president,seal };
 }
-export async function certificateSigningReady(kind: string) {
+export async function certificateSigningProblem(kind: string) {
   try {
     await signers(kind,false);
-    return true;
-  } catch {
-    return false;
+  } catch (error) {
+    return error instanceof InputError ? error.message : "A signing image could not be read. Check the configured files.";
   }
+}
+export async function certificateSigningReady(kind: string) {
+  return !(await certificateSigningProblem(kind));
 }
 const styles = `*{box-sizing:border-box}body{margin:0;color:#19231c;font:11pt/1.35 'Noto Sans Bengali',sans-serif}
 header{display:flex;justify-content:space-between;align-items:center;gap:16px;padding-bottom:9px;border-bottom:2px solid #254838;margin-bottom:12px}

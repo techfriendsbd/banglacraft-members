@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { Download, ShieldCheck } from "lucide-react";
-import { certificateName, certificateSigningReady } from "../../lib/certificates";
+import { certificateName, certificateSigningProblem, certificateSigningReady } from "../../lib/certificates";
 import {
   cardTestAmount, cashPaymentState, documents, gatewayCertificateKinds, legacyMembershipFields, legacyOriginFields, membershipActivities, membershipActivityLabel, membershipExports,
   membershipProductionFields, membershipProducts, membershipSignatureLabel, moneyLabel, requestSections, titles, type Field,
@@ -132,6 +132,21 @@ function MembershipTable({ table, data }: {table:typeof membershipProducts; data
   </div>;
 }
 
+async function MembershipIssuance({ row, account }: {row:PortalRequest;account:Account}) {
+  const staff = account.kind === "staff";
+  const signingProblem = await certificateSigningProblem(row.kind);
+  const canRetry = staff ? hasRole(account,"operator","approver") : account.kind !== "guest";
+  return <div className="notice">
+    {(!staff || !signingProblem) && <AwaitIssuance/>}
+    <div role="status"><strong>Membership approved.</strong>{" "}
+      {staff ? signingProblem || "The membership certificate is pending issuance."
+        : "Your certificate is pending issuance. We’ll email your member ID and download instructions when it’s ready."}
+    </div>
+    {canRetry && !signingProblem &&
+      <ActionForm operation="decision" base={{id:row.id,action:"retry"}} label="Retry issuance" secondary/>}
+  </div>;
+}
+
 export function RecordView({ details, account, sandboxOutcome }: {
   details:Awaited<ReturnType<typeof requestDetails>>;account:Account;sandboxOutcome?:SandboxOutcome;
 }) {
@@ -177,15 +192,15 @@ export function RecordView({ details, account, sandboxOutcome }: {
     !payments.some(p=>["recorded","reviewed","risk review","credited"].includes(p.stage) || ((cashIncentive || membership) && p.active_online));
   return <><Link href={publicApplication ? "/membership" : staff ? "/portal/office" : "/portal/requests"} className="text-link">{publicApplication ? "Become a member" : staff ? "All work items" : "All requests"}</Link>
     <div className="workspace-title"><div><p className="eyebrow">{reference(row.id)}</p><h1>{titles[row.kind]}</h1></div>
-      <div className="actions"><Status value={row.state}/>{cashIncentive && !staff && !paymentDue &&
+      <div className="actions"><Status value={row.state} kind={row.kind}/>{cashIncentive && !staff && !paymentDue &&
         <Link className="btn btn-outline" href="/portal/cart">View Cash Incentive cart</Link>}</div></div>
     {enquirySent && <p className="notice" role="status">Your enquiry was sent to the Secretariat.</p>}
     {applicantMembership && <span className="visually-hidden" role="status">{paidMembership && row.state==="reviewer" ? "Operator verification complete. Reviewer is the current step." : ""}</span>}
-    {applicantMembership && process.env.REDIS_URL && ["payment","operator"].includes(row.state) &&
+    {applicantMembership && process.env.REDIS_URL && ["payment","operator","reviewer","approver"].includes(row.state) &&
       <MembershipStatusUpdates id={row.id} guest={publicApplication}/>}
     {certificate && <article className="notice success"><ShieldCheck size={22}/><div><strong>Certificate ready to download</strong><p><a className="text-link" href={`/api/files/${certificate.id}?type=certificate`}><Download size={17}/>Download {certificateName(certificate.kind)}</a></p></div></article>}
-    {row.state==="issuing" && <div className="notice"><AwaitIssuance/>Approval is recorded. The certificate will appear here when it is ready.
-      {!publicApplication && (!staff || hasRole(account,"operator","approver")) && <ActionForm operation="decision" base={{id:row.id,action:"retry"}} label="Retry issuance" secondary/>}</div>}
+    {row.state==="issuing" && (membership ? <MembershipIssuance row={row} account={account}/> : <div className="notice"><AwaitIssuance/>Approval is recorded. The certificate will appear here when it is ready.
+      {!publicApplication && (!staff || hasRole(account,"operator","approver")) && <ActionForm operation="decision" base={{id:row.id,action:"retry"}} label="Retry issuance" secondary/>}</div>)}
     {publicApplication && row.state!=="draft" && <p className="notice">{membershipPayment ? "Application details saved. Use this browser to return to payment and check your status." :
       "Application received. Keep your reference and use this browser to check its status."}</p>}
     {membershipPayment && <MembershipPayment details={details} publicApplication={publicApplication} sandboxOutcome={sandboxOutcome}/>}

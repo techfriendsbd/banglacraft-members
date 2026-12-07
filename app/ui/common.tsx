@@ -12,8 +12,9 @@ export function ServiceIcon({ name }: {name:string}) {
 export function Brand({ caption = "Member Portal" }: {caption?:string}) {
   return <Link href="/" className="brand"><Image src="/brand/logo.png" alt="" width={44} height={44}/><span><strong>Banglacraft</strong><small>{caption}</small></span></Link>;
 }
-export function Status({ value }: {value:string}) {
-  return <span className={`status status-${value}`}>{statuses[value] || value}</span>;
+export function Status({ value, kind }: {value:string;kind?:string}) {
+  const label = value === "issuing" && kind === "membership" ? "Approved · Certificate pending" : statuses[value] || value;
+  return <span className={`status status-${value}`}>{label}</span>;
 }
 export function ServiceCards({ member = false }: {member?:boolean}) {
   const descriptions = [

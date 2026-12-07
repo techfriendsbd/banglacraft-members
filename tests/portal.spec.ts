@@ -4,7 +4,7 @@ import { mock } from "node:test";
 import pg from "pg";
 import WebSocket from "ws";
 import { POST as paymentReturn } from "../app/api/payments/[event]/route";
-import { cardTestAmount, nocBondedApplication, titles } from "../lib/catalog";
+import { cardTestAmount, fiscalYear, nocBondedApplication, titles } from "../lib/catalog";
 import { issue } from "../lib/certificates";
 import { isoDate, reference as cashReference, type Account } from "../lib/db";
 import { cashAction, gatewayNotification, membershipSandboxReturn, membershipSandboxVerification, startMembershipSandbox, startPayment } from "../lib/payments";
@@ -1948,4 +1948,31 @@ test("general enquiry routes to the Secretariat with the member's reply address"
   const {rows:[result]} = await db.query(`select r.amount, exists(select 1 from payments p where p.request_id=r.id) as paid,
     exists(select 1 from certificates c where c.request_id=r.id) as issued from requests r where r.id=$1`,[id]);
   expect(result).toEqual({amount:0,paid:false,issued:false});
+});
+
+test("applicants see approval while their membership certificate is pending", async ({page}) => {
+  await page.setExtraHTTPHeaders({"x-forwarded-for":"192.0.2.93"});
+  const email = `pending-certificate-${Date.now()}@example.test`;
+  await registerApplicant(page,email);
+  const {rows:[request]} = await db.query<{id:string}>(`insert into requests(kind,state,account_id,year,amount)
+    select 'membership','approver',id,$2,20000 from accounts where email=$1 returning id`,[email,fiscalYear()]);
+  await db.query("insert into payments(request_id,channel,stage,amount,settled_at) values($1,'cash','credited',20000,now())",[request.id]);
+  await page.goto(`/portal/request/${request.id}`);
+  await expect(page.getByText("Under Review",{exact:true})).toBeVisible();
+  const updates = testRealtime ? await watchMembership(page) : undefined;
+  const received = updates?.();
+  const {rows:[approver]} = await db.query<Account>(`select id,username,name,email,email_verified,kind,roles,office,company_id,must_change,enabled
+    from accounts where staff_username='STAFF003'`);
+  const approval = await updateRequest(approver,{id:request.id,action:"advance"});
+  expect(approval.issuing).toBe(true);
+  if (received) await received;
+  else await page.reload();
+
+  await expect(page.getByText("Approved · Certificate pending",{exact:true})).toBeVisible();
+  await expect(page.getByRole("status").filter({hasText:"Membership approved."})).toContainText("We’ll email your member ID");
+  await expect(page.getByRole("link",{name:"Download Membership Certificate"})).toHaveCount(0);
+  await page.goto("/portal/requests");
+  await expect(page.getByText("Approved · Certificate pending",{exact:true})).toBeVisible();
+  await page.goto("/portal/notifications");
+  await expect(page.getByText("Your membership application was approved.",{exact:true})).toBeVisible();
 });

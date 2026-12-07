@@ -72,7 +72,7 @@ function RequestList({ rows,staff = false }: {rows:Partial<PortalRequest>[] | Re
   if (!rows.length) return <Empty text={staff ? "There are no requests in this view." : "You haven’t started any requests yet."}/>;
   return <div className="table-scroll"><table><thead><tr><th>Request</th>{staff && <th>Company</th>}<th>Status</th><th>Updated</th></tr></thead><tbody>
     {(rows as (PortalRequest & {company?:string;payment_state?:string})[]).map(row=><tr key={row.id}><td><Link href={`/portal/request/${row.id}`}><strong>{titles[row.kind]}</strong><small>{reference(row.id)}</small></Link></td>
-      {staff && <td>{row.company || "—"}</td>}<td><Status value={row.state}/>{row.payment_state && <small className="muted">{row.payment_state}</small>}</td><td>{dateLabel(row.updated_at)}</td></tr>)}
+      {staff && <td>{row.company || "—"}</td>}<td><Status value={row.state} kind={row.kind}/>{row.payment_state && <small className="muted">{row.payment_state}</small>}</td><td>{dateLabel(row.updated_at)}</td></tr>)}
   </tbody></table></div>;
 }
 function Pager({ page,path,more }: {page:number;path:string;more:boolean}) {

@@ -396,9 +396,10 @@ export async function updateRequest(account: Account, body: Record<string, unkno
     await transition(client,row,state,account,role,state === "payment" ? "Approved, payment requested" : row.state === "approver" ? "Approved" : "Forwarded",
       restricted(account,row.kind) ? {} : { note, ...summary, ...(state==="payment" ? { amount } : {}) });
     if (state === "payment") await notice(client,row,"Your request was approved. Payment is due.");
+    if (row.kind === "membership" && state === "issuing") await notice(client,row,"Your membership application was approved.");
     return { row,state };
   });
-  if (result.row.kind === "membership" && result.row.state === "operator" && result.state === "reviewer") {
+  if (result.row.kind === "membership" && result.row.state !== result.state) {
     await publishMembershipHandoff(result.row.id);
   }
   if (result.state === "payment") await emailUpdate(result.row,"Payment requested",
