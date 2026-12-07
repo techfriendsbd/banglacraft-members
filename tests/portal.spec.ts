@@ -764,6 +764,10 @@ test("applicant submits membership, three cash stages, staff approvals, credenti
   await expect(confirmedEmail).not.toHaveAttribute("aria-invalid","true");
   await page.getByRole("button",{name:"Continue to payment",exact:true}).click();
   await expect(page.getByText("Payment due",{exact:true})).toBeVisible();
+  if (process.env.PORTAL_TEST === "1") {
+    await api(page.request,"office-payment",{id,message:"x".repeat(2001)},400);
+    expect(await api(page.request,"office-payment",{id,message:"Please share the office payment hours."})).toEqual({sent:true});
+  }
   await returning.goto("/portal/home");
   await expect(returning.getByRole("link",{name:"View application",exact:true})).toBeVisible();
   await api(returning.request,"save",{kind:"membership",data:{}},409);
@@ -1565,8 +1569,24 @@ test("existing guest applications can be resumed, submitted and approved", async
   await expect(page).toHaveURL(base+receipt);
   await expect(page.getByText("Application details saved.",{exact:false})).toBeVisible();
   await expect(page.getByText("৳20,000",{exact:true})).toBeVisible();
-  if (process.env.PORTAL_MANUAL_TEST !== "1") {
-    await expect(page.getByRole("link",{name:"Arrange office payment",exact:true})).toHaveAttribute("href",/^mailto:info@banglacraft\.org\?subject=Membership%20payment%20BC-/);
+  const officePayment = page.getByRole("button",{name:"Arrange office payment",exact:true});
+  await expect(officePayment).toBeVisible();
+  if (process.env.PORTAL_TEST === "1") {
+    await officePayment.click();
+    const dialog = page.getByRole("dialog",{name:"Arrange office payment"});
+    await expect(dialog).toContainText("info@banglacraft.org");
+    const sendMessage = dialog.getByRole("button",{name:"Send message"});
+    await sendMessage.click();
+    await expect(dialog.getByLabel("Message")).toHaveAttribute("aria-invalid","true");
+    const message = "Can I pay the synthetic application fee at the office?";
+    await dialog.getByLabel("Message").fill(message);
+    await sendMessage.click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole("status").filter({hasText:"Your message was sent to the Secretariat."})).toBeVisible();
+    const subject = `Membership payment BC-${id.slice(0,8).toUpperCase()}`;
+    const {rows} = await db.query("select recipient,body from dev_mail where subject=$1",[subject]);
+    expect(rows).toEqual([{recipient:"info@banglacraft.org",body:expect.stringContaining(message)}]);
+    expect(rows[0].body).toContain(email);
   }
   await expect(page.getByRole("heading",{name:"For office use only"})).toHaveCount(0);
   expect((await page.context().cookies()).some(cookie=>cookie.name==="bc_session"||cookie.name==="bc_challenge")).toBe(false);
@@ -1576,11 +1596,13 @@ test("existing guest applications can be resumed, submitted and approved", async
   expect((await other.request.get(photo)).status()).toBe(401);
   expect((await other.request.get(receipt)).status()).toBe(404);
   await api(other.request,"application-submit",{id},401);
+  await api(other.request,"application-office-payment",{id,message:"Unrelated test message"},401);
   const separate = await legacyGuest(other,{company:"Separate Synthetic Draft"});
   expect((await other.request.get(file)).status()).toBe(404);
   expect((await other.request.get(photo)).status()).toBe(404);
   expect((await other.request.get(receipt)).status()).toBe(404);
   await api(other.request,"application-submit",{id},403);
+  await api(other.request,"application-office-payment",{id,message:"Unrelated test message"},404);
   await db.query("update requests set state='declined' where id=$1",[separate]);
   await api(other.request,"application-save",{data:{}},403);
   await other.close();
@@ -1603,7 +1625,8 @@ test("existing guest applications can be resumed, submitted and approved", async
     const update = testRealtime ? await watchMembership(page) : null;
     if (!update) await page.reload();
     await expect(page.getByText("Your payment is being verified.",{exact:false})).toBeVisible();
-    await expect(page.getByRole("link",{name:"Arrange office payment",exact:true})).toHaveCount(0);
+    await expect(officePayment).toHaveCount(0);
+    await api(page.request,"application-office-payment",{id,message:"Payment is under review"},409);
     const {rows:[payment]} = await db.query("select id from payments where request_id=$1",[id]);
     await api(office.request,"cash",{id,payment:payment.id,action:"review"});
     await api(office.request,"cash",{id,payment:payment.id,action:"confirm"});

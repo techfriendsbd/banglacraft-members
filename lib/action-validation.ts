@@ -1,4 +1,4 @@
-import { maximumFeeBands } from "./catalog";
+import { maximumFeeBands, officePaymentMessageLimit } from "./catalog";
 import { decimalPattern, phonePattern, staffUsernamePattern, validDate, validEmail, type FieldIssue } from "./field-validation";
 
 export function feeBandValidation(value:unknown) {
@@ -45,6 +45,10 @@ export function actionFieldIssues(operation:string, data:Record<string,unknown>,
     check(validEmail(email),"email","Enter a valid email address.");
   }
   if (operation==="code") check(/^[0-9]{6}$/.test(String(data.code ?? "")),"code","Enter the six-digit verification code.");
+  if (operation==="office-payment" || operation==="application-office-payment") {
+    const message = typeof data.message === "string" ? data.message.trim() : "";
+    check(message && message.length<=officePaymentMessageLimit,"message",`Enter a message of up to ${officePaymentMessageLimit} characters.`);
+  }
   if (operation==="password" && data.current && data.password) {
     check(data.current!==data.password,"password","Choose a password different from your current password.");
   }

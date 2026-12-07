@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto";
 import type { PoolClient } from "pg";
-import { appOrigin, check, checkField, checkFields, hasRole, idString, isoDate, manualTesting, mayRead, reference, requestOpen, restricted, transaction, query, type Account, type PortalRequest } from "./db";
+import { appOrigin, check, checkField, checkFields, hasRole, idString, InputError, isoDate, manualTesting, mayRead, reference, requestOpen, restricted, transaction, query, type Account, type PortalRequest } from "./db";
 import { actionFieldIssues } from "./action-validation";
-import { rateLimit } from "./auth";
-import { cardTestAmount } from "./catalog";
+import { mail, mailConfigured, rateLimit, validEmail } from "./auth";
+import { cardTestAmount, officePaymentEmail } from "./catalog";
 import { audit, creditRequest } from "./workflow";
 
 type Payment = {
@@ -63,6 +63,33 @@ function membershipSandboxConfig() {
 }
 
 export function membershipSandboxAvailable(id:string) { return membershipSandboxConfig()?.id === id; }
+
+export async function requestOfficePayment(account:Account, body:Record<string,unknown>) {
+  check(account.kind === "guest" || (account.kind === "applicant" && account.email_verified), "This service is unavailable for this account.", 403);
+  const id = idString(body.id).toLowerCase();
+  const [row] = await query<{state:string; paymentPending:boolean; email:string|null}>(`
+    select r.state, r.data->>'email' as email, exists (
+      select 1 from request_payments p where p.request_id=r.id
+      and (p.active_online or p.stage in ('recorded','reviewed','risk review','credited'))
+    ) as "paymentPending"
+    from requests r where r.id=$1 and r.account_id=$2 and r.kind='membership'`, [id,account.id]);
+  check(row, "Request not found.", 404);
+  check(row.state === "payment" && !row.paymentPending && !(account.kind === "guest" && membershipSandboxAvailable(id)),
+    "Office payment is unavailable for this application. Refresh to check its payment status.", 409);
+  checkFields(actionFieldIssues("office-payment",body));
+  const replyTo = account.email || (account.kind === "guest" ? row.email : null);
+  check(replyTo && validEmail(replyTo), "This application needs a contact email before you can message the Secretariat.",409);
+  check(mailConfigured(), "Email delivery is currently unavailable. Please try again later.",503);
+  await rateLimit("office-payment",account.id,5,"1 hour");
+  const application = reference(id);
+  try {
+    await mail(officePaymentEmail, `Membership payment ${application}`,
+      `Application ${application}\nReply to ${replyTo}\n\n${String(body.message).trim()}`, replyTo);
+  } catch {
+    throw new InputError("The message could not be sent. Please try again.",503);
+  }
+  return { sent:true };
+}
 
 export function sandboxPaymentOutcome(value:unknown) {
   if (value === "success" || value === "failure" || value === "cancel") return value;

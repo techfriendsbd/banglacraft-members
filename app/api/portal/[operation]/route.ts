@@ -2,7 +2,7 @@ import { saveStaffAccount } from "../../../../lib/staff";
 import { after } from "next/server";
 import { changePassword, recovery, register, requireAccount, requireGuestAccount, signIn, signOut, verifyCode } from "../../../../lib/auth";
 import { appOrigin, check, checkField, InputError } from "../../../../lib/db";
-import { cashAction, confirmTestPayment, startMembershipSandbox, startPayment } from "../../../../lib/payments";
+import { cashAction, confirmTestPayment, requestOfficePayment, startMembershipSandbox, startPayment } from "../../../../lib/payments";
 import { issueRequests } from "../../../../lib/certificates";
 import { saveCashDeclarationThreshold } from "../../../../lib/cash-settings";
 import { editFee, markRead, save, submit, updateRequest, upload, uploadLimit } from "../../../../lib/workflow";
@@ -44,11 +44,12 @@ export async function POST(request: Request, context: { params: Promise<{ operat
     if (operation === "application-save") {
       return Response.json(await save(await requireGuestAccount(),{ ...body,kind:"membership" }));
     }
-    const guestOperation = ["application-submit","application-checkout","application-test-checkout","application-sandbox-checkout"].includes(operation);
+    const guestOperation = ["application-submit","application-checkout","application-test-checkout","application-sandbox-checkout","application-office-payment"].includes(operation);
     const account = await (guestOperation ? requireGuestAccount() : requireAccount());
     if (operation === "save") return Response.json(await save(account,body));
     if (operation === "submit" || operation === "application-submit") return Response.json(await submit(account,body));
     if (operation === "application-sandbox-checkout") return Response.json(await startMembershipSandbox(account,body.id));
+    if (operation === "office-payment" || operation === "application-office-payment") return Response.json(await requestOfficePayment(account,body));
     if (operation === "checkout" || operation === "application-checkout") return Response.json(await startPayment(account,body));
     if (operation === "test-checkout" || operation === "application-test-checkout") {
       const { path,issuingIds } = await confirmTestPayment(account,body);

@@ -13,6 +13,7 @@ import { stageFor } from "../../lib/workflow";
 import { Status } from "./common";
 import { ActionForm, AwaitIssuance, CheckoutForm } from "./forms";
 import { MembershipStatusUpdates } from "./membership-status-updates";
+import { OfficePaymentDialog } from "./office-payment-dialog";
 import { CheckField, FormField } from "./form-validation";
 import { SupportingDocuments, type SupportingGroup } from "./attachment-viewer";
 import { RequestHistory } from "./request-history";
@@ -63,8 +64,6 @@ async function MembershipPayment({ details,publicApplication,sandboxOutcome }: {
   const checkoutAmount = `৳${moneyLabel(testAmount ?? row.amount)}`;
   const checkoutLabel = checkout ? "Resume online payment" : `Pay ${checkoutAmount} ${testAmount && !hostedTest ? "by card" : "online"}`;
   const amount = `৳${moneyLabel(row.amount)}`;
-  const applicationReference = reference(row.id);
-  const officePayment = `mailto:info@banglacraft.org?subject=${encodeURIComponent(`Membership payment ${applicationReference}`)}`;
   return <section className="panel stack">
     <div className="payment-panel"><div><h2>Payment due</h2><p className="amount">{amount}</p></div>
       <p className="muted">Membership year ending June {row.year}</p></div>
@@ -84,10 +83,7 @@ async function MembershipPayment({ details,publicApplication,sandboxOutcome }: {
         checkout ? <p className="notice">An online payment is in progress. Refresh this page to check its status.</p> :
           <><button className="btn" type="button" disabled>Pay with SSLCommerz</button>
             <p className="muted">Online payment is currently unavailable for this application.</p></>}
-    {!review && !checkout && !sandbox && <div className="stack">
-      <a className="btn btn-outline" href={officePayment}>Arrange office payment</a>
-      <p className="muted">Opens an email draft to the Secretariat with your application reference.</p>
-    </div>}
+    {!review && !checkout && !sandbox && <OfficePaymentDialog id={row.id} reference={reference(row.id)} publicApplication={publicApplication}/>}
   </section>;
 }
 

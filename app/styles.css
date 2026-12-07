@@ -203,8 +203,9 @@ td a{display:inline-block;padding-block:3px}
 .payment-row p,.payment-panel p{margin:0}
 .amount{font-size:1.8rem;font-weight:700}
 .test-mode-banner{margin:0;padding:.4rem 1rem;background:var(--warning);color:var(--text);font-size:.85rem;font-weight:700;text-align:center}
-.test-code-dialog{width:min(420px,calc(100% - 32px));padding:24px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--text)}
-.test-code-dialog::backdrop{background:#12262088}
+.test-code-dialog,.office-payment-dialog{width:min(420px,calc(100% - 32px));padding:24px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--text)}
+.office-payment-dialog{width:min(520px,calc(100% - 32px))}
+.test-code-dialog::backdrop,.office-payment-dialog::backdrop{background:#12262088}
 .attachment-link{text-align:left;overflow-wrap:anywhere;min-width:0}
 .attachment-dialog{width:min(1120px,calc(100% - 24px));height:min(880px,calc(100dvh - 24px));max-width:none;max-height:none;padding:0;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--text);overflow:hidden;box-shadow:0 24px 68px #0a191866}
 .attachment-dialog[open]{display:flex;flex-direction:column}
