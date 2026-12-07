@@ -11,6 +11,8 @@ import { validEmail } from "./field-validation";
 const sessionCookie = "bc_session";
 const challengeCookie = "bc_challenge";
 const applicationCookie = "bc_application";
+const sessionMaxAge = 43200;
+type CookieStore = Awaited<ReturnType<typeof cookies>>;
 const digest = (input: string) => createHash("sha256").update(input).digest("hex");
 const token = () => randomBytes(32).toString("base64url");
 const cookie = { httpOnly: true, sameSite: "lax" as const, path: "/", secure: appOrigin().startsWith("https:") };
@@ -65,7 +67,8 @@ async function accountFromSession(name: string, guest: boolean) {
   if (!value) return undefined;
   return (await query<Account>(`select ${columns} from sessions s join accounts a on a.id=s.account_id
     where s.token=$1 and s.expires>now() and a.enabled and (a.kind='guest')=$2
-      and (a.kind<>'applicant' or a.email_verified)`, [digest(value),guest]))[0];
+      and (a.kind not in ('applicant','member') or a.email_verified)
+      and (a.kind<>'member' or s.email_code_verified)`, [digest(value),guest]))[0];
 }
 export const currentAccount = cache(() => accountFromSession(sessionCookie,false));
 export const currentGuestAccount = () => accountFromSession(applicationCookie,true);
@@ -87,31 +90,42 @@ export function accountHome(account: Account) {
   if (isSuperAdmin(account)) return "/portal/staff";
   return account.kind === "staff" ? "/portal/office" : "/portal/home";
 }
+async function recordSession(client: PoolClient, jar: CookieStore, account: Account, raw: string, emailCodeVerified: boolean) {
+  const old = jar.get(sessionCookie)?.value;
+  if (old) await client.query("delete from sessions where token=$1", [digest(old)]);
+  await client.query("delete from sessions where expires<now()");
+  await client.query(`insert into sessions(token,account_id,expires,email_code_verified)
+    values($1,$2,now()+$3::int*interval '1 second',$4)`, [digest(raw),account.id,sessionMaxAge,emailCodeVerified]);
+}
+function sessionResponse(jar: CookieStore, account: Account, raw: string) {
+  jar.set(sessionCookie, raw, { ...cookie, maxAge:sessionMaxAge });
+  jar.delete(challengeCookie);
+  return { path:accountHome(account) };
+}
 async function startSession(account: Account) {
   const raw = token();
-  const maxAge = 43200;
   const jar = await cookies();
   await transaction(async client => {
     if (account.kind === "applicant") {
       const { rowCount } = await client.query("select id from accounts where id=$1 and kind='applicant' and enabled and email_verified for update", [account.id]);
       check(rowCount, "Please sign in again.", 401);
     }
-    const old = jar.get(sessionCookie)?.value;
-    if (old) await client.query("delete from sessions where token=$1", [digest(old)]);
-    await client.query("delete from sessions where expires<now()");
-    await client.query("insert into sessions values($1,$2,now()+$3::int*interval '1 second')", [digest(raw),account.id,maxAge]);
+    await recordSession(client,jar,account,raw,false);
   });
-  jar.set(sessionCookie, raw, { ...cookie, maxAge });
-  jar.delete(challengeCookie);
-  return { path:accountHome(account) };
+  return sessionResponse(jar,account,raw);
 }
-async function challenge(account: Account, kind: "login" | "recovery") {
-  check(account.email, "Contact Banglacraft to verify your registered email.", 403);
+async function challenge(account: Account, kind: "login" | "member-login" | "recovery", passwordHash?: string) {
+  check(account.email && validEmail(account.email) && (account.kind !== "member" || account.email_verified),
+    "Contact Banglacraft to verify your registered email.",403);
   const raw = token();
   const proof = String(randomInt(100000, 1000000));
   const test = manualTesting();
-  await query("insert into challenges(token,account_id,kind,proof,test_code,expires) values ($1,$2,$3,$4,$5,now()+interval '10 minutes')",
-    [digest(raw),account.id,kind,digest(raw+proof),test ? proof : null]);
+  const [attempt] = await query(`insert into challenges(token,account_id,kind,proof,test_code,expires)
+    select $1,id,$3,$4,$5,now()+interval '10 minutes' from accounts
+    where id=$2 and enabled and kind=$6 and email=$7 and (kind<>'member' or email_verified)
+      and ($8::text is null or password=$8) for update returning token`,
+    [digest(raw),account.id,kind,digest(raw+proof),test ? proof : null,account.kind,account.email,passwordHash ?? null]);
+  check(attempt,"Your account changed. Please try again.",401);
   if (!test) {
     try {
       await mail(account.email, "Banglacraft verification code", `Your verification code is ${proof}. It expires in 10 minutes.`);
@@ -127,7 +141,7 @@ export async function manualVerificationCode(reset: boolean) {
   const raw = (await cookies()).get(challengeCookie)?.value;
   if (!raw) return;
   const [row] = await query<{ test_code: string | null }>(`select test_code from challenges
-    where token=$1 and kind=$2 and expires>now() and attempts<6`, [digest(raw),reset ? "recovery" : "login"]);
+    where token=$1 and kind=any($2::text[]) and expires>now() and attempts<6`, [digest(raw),reset ? ["recovery"] : ["login","member-login"]]);
   return row?.test_code || undefined;
 }
 export async function signIn(body: Record<string, unknown>, address: string, staffOnly = false) {
@@ -147,8 +161,8 @@ export async function signIn(body: Record<string, unknown>, address: string, sta
     staffOnly ? "The email address or username and password did not match." : "The username or password is incorrect.", 401);
   if (staffOnly) return startSession(account);
   check(portalAccountAllowed(account), "Sign-in for this account is currently unavailable.", 403);
-  if (account.kind === "member" || account.email_verified) return startSession(account);
-  await challenge(account, "login");
+  if (account.kind === "applicant" && account.email_verified) return startSession(account);
+  await challenge(account,account.kind === "member" ? "member-login" : "login",account.password);
   return { path: "/portal/code" };
 }
 export async function register(body: Record<string, unknown>, address: string) {
@@ -179,17 +193,23 @@ export async function recovery(body: Record<string, unknown>, address: string) {
 }
 export async function verifyCode(body: Record<string, unknown>, address: string) {
   await rateLimit("verify-ip", address, 50);
-  const raw = (await cookies()).get(challengeCookie)?.value;
+  const jar = await cookies();
+  const raw = jar.get(challengeCookie)?.value;
   const code = String(body.code || "");
   checkField(/^[0-9]{6}$/.test(code),"code","Enter the six-digit verification code.");
   checkField(raw,"code","This code is invalid or has expired. Request a new code.");
+  const challengeToken = digest(raw);
+  const session = token();
   const result = await transaction(async client => {
+    const { rows: [account] } = await client.query<Account>(`select ${columns} from accounts a
+      join challenges c on c.account_id=a.id where c.token=$1 and a.enabled for update of a`,[challengeToken]);
+    if (!account || !portalAccountAllowed(account) || !["member","applicant"].includes(account.kind)) return undefined;
     const { rows: [attempt] } = await client.query(`update challenges set attempts=attempts+1
-      where token=$1 and attempts<6 and expires>now() returning *`, [digest(raw)]);
+      where token=$1 and attempts<6 and expires>now() returning *`, [challengeToken]);
     if (!attempt || attempt.proof !== digest(raw+code)) return undefined;
-    const { rows: [account] } = await client.query<Account>(`select ${columns} from accounts a where id=$1 and enabled for update`, [attempt.account_id]);
-    if (!account || !portalAccountAllowed(account)) return undefined;
-    if (account.kind === "member" && attempt.kind !== "recovery") return undefined;
+    const member = account.kind === "member";
+    if (member && !account.email_verified) return undefined;
+    if (attempt.kind !== "recovery" && attempt.kind !== (member ? "member-login" : "login")) return undefined;
     if (attempt.kind === "recovery") {
       const password = newPassword(body.password);
       await client.query("update accounts set password=$2,must_change=false where id=$1", [account.id,hashPassword(password)]);
@@ -200,24 +220,34 @@ export async function verifyCode(body: Record<string, unknown>, address: string)
       await client.query("update accounts set email_verified=true where id=$1", [account.id]);
     }
     await client.query("delete from challenges where account_id=$1", [account.id]);
+    await recordSession(client,jar,account,session,member);
     return account;
   });
   checkField(result,"code","This code is invalid or has expired. Request a new code.",401);
-  return startSession(result);
+  return sessionResponse(jar,result,session);
 }
 export async function changePassword(body: Record<string, unknown>) {
   const account = await currentAccount();
   check(account, "Please sign in.", 401);
   const value = newPassword(body.password,minimumPasswordLength(account.kind));
   const old = String(body.current || "").slice(0, 128);
-  const [record] = await query<{ password: string }>("select password from accounts where id=$1", [account.id]);
-  checkField(matches(old,record.password),"current","Enter the current password.");
-  checkField(old!==value,"password","Choose a password different from your current password.");
+  const jar = await cookies();
+  const current = jar.get(sessionCookie)?.value;
+  check(current,"Please sign in.",401);
+  const session = token();
   await transaction(async client => {
+    const { rows: [record] } = await client.query<{ password: string }>(`select a.password from accounts a
+      join sessions s on s.account_id=a.id where a.id=$1 and a.enabled and s.token=$2 and s.expires>now() for update of a`,
+    [account.id,digest(current)]);
+    check(record,"Please sign in.",401);
+    checkField(matches(old,record.password),"current","Enter the current password.");
+    checkField(old!==value,"password","Choose a password different from your current password.");
     await client.query("update accounts set password=$2,must_change=false where id=$1", [account.id,hashPassword(value)]);
     await client.query("delete from sessions where account_id=$1", [account.id]);
+    await client.query("delete from challenges where account_id=$1", [account.id]);
+    await recordSession(client,jar,account,session,account.kind === "member");
   });
-  return startSession({ ...account, must_change: false });
+  return sessionResponse(jar,{ ...account,must_change:false },session);
 }
 export async function signOut(backOffice = false) {
   const jar = await cookies();

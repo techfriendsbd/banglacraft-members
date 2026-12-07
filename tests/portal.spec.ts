@@ -378,11 +378,12 @@ async function fillMembership(page:Page, company:string, representative:string, 
   await page.getByLabel("Membership category").selectOption("Ordinary");
 }
 async function code(email:string) {
-  const { rows:[message] } = await db.query("select body from dev_mail where recipient=$1 order by id desc limit 1",[email]);
+  const { rows:[message] } = await db.query(`select body from dev_mail where recipient=$1
+    and subject='Banglacraft verification code' order by id desc limit 1`,[email]);
   if (!message) throw new Error("Synthetic mailbox did not receive the OTP.");
   return message.body.match(/\d{6}/)[0] as string;
 }
-async function enterApplicantCode(page:Page, email:string) {
+async function enterVerificationCode(page:Page, email:string) {
   await expect(page.getByRole("heading",{name:"Enter your verification code"})).toBeVisible();
   let verification:string;
   if (process.env.PORTAL_MANUAL_TEST === "1") {
@@ -394,13 +395,14 @@ async function enterApplicantCode(page:Page, email:string) {
     verification = await code(email);
   }
   await page.getByLabel("Verification code",{exact:true}).fill(verification);
+  return verification;
 }
 async function registerApplicant(page:Page,email:string) {
   await page.goto("/portal/register");
   await page.getByLabel("Email address").fill(email);
   await page.getByLabel("Password",{exact:true}).fill(applicantPassword);
   await page.getByRole("button",{name:"Create an applicant account"}).click();
-  await enterApplicantCode(page,email);
+  await enterVerificationCode(page,email);
   await page.getByRole("button",{name:"Verify and sign in"}).click();
   await expect(page).toHaveURL(base+"/portal/home");
 }
@@ -411,33 +413,46 @@ async function staff(page:Page, identity:string, password = "TestStaff!12345") {
   await page.getByRole("button",{name:"Sign in to Back Office"}).click();
   await expect(page.getByRole("heading",{name:"Work queue"})).toBeVisible();
 }
+async function signInMember(page:Page, username:string, password:string, email:string) {
+  expect(await api(page.request,"sign-in",{username,password})).toEqual({path:"/portal/code"});
+  await page.goto("/portal/code");
+  await enterVerificationCode(page,email);
+  await page.getByRole("button",{name:"Verify and sign in"}).click();
+  await expect(page).toHaveURL(/\/portal\/(home|password)$/);
+}
 async function member(page:Page, id:string) {
   const cashOnly = process.env.PORTAL_CASH_INCENTIVE === "1";
+  const {rows:[account]} = await db.query("select email from accounts where username=$1",[id]);
   await page.goto("/portal/sign-in");
   await page.getByLabel("Email address or member ID",{exact:true}).fill(id);
   await page.getByLabel("Password",{exact:true}).fill("TestMember!12345");
   await page.getByRole("button",{name:"Sign in",exact:true}).click();
+  await enterVerificationCode(page,account.email);
+  await page.getByRole("button",{name:"Verify and sign in"}).click();
   await expect(page).toHaveURL(base+"/portal/password");
   await expect(page.getByRole("heading",{name:"Change your password"})).toBeVisible();
   await page.getByLabel("Current password").fill("TestMember!12345");
   await expect(page.getByLabel("New password")).toHaveAttribute("minlength","12");
   await page.getByLabel("New password").fill("UpdatedMember!12345");
   await page.getByRole("button",{name:"Change your password"}).click();
-  await expect(page.getByRole("heading",{name:cashOnly ? "Cash Incentive" : "Member overview",exact:true})).toBeVisible();
+  await expect(page.getByRole("heading",{name:cashOnly ? "Cash Incentive" : "Member Services",exact:true})).toBeVisible();
 }
 async function serviceMember(page:Page) {
-  const {rows:[account]} = await db.query("select must_change from accounts where username='0001'");
+  const {rows:[account]} = await db.query("select must_change,email from accounts where username='0001'");
   if (account.must_change) await member(page,"0001");
-  else await api(page.request,"sign-in",{username:"0001",password:"UpdatedMember!12345"});
+  else await signInMember(page,"0001","UpdatedMember!12345",account.email);
 }
 test.afterAll(() => db.end());
 
 test("Cash Incentive-only launch closes unrelated member services and applicant registration",async ({page,browser}) => {
   test.skip(process.env.PORTAL_CASH_INCENTIVE!=="1","Requires the Cash Incentive launch configuration.");
-  expect(await api(page.request,"sign-in",{username:"loom@example.test",password:"TestMember!12345"})).toEqual({path:"/portal/password"});
+  await signInMember(page,"loom@example.test","TestMember!12345","loom@example.test");
+  await expect(page).toHaveURL(base+"/portal/password");
   await api(page.request,"sign-out",{});
   await db.query("update accounts set email_verified=false where username='0003'");
   await api(page.request,"sign-in",{username:"clay@example.test",password:"TestMember!12345"},401);
+  await api(page.request,"sign-in",{username:"0003",password:"TestMember!12345"},403);
+  await db.query("update accounts set email_verified=true where username='0003'");
   await member(page,"0003");
   await expect(page.getByRole("link",{name:"View Cash Incentive cart"})).toBeVisible();
   await expect(page.getByRole("link",{name:"Update profile or authorized signature"})).toBeVisible();
@@ -457,13 +472,33 @@ test("Cash Incentive-only launch closes unrelated member services and applicant 
   await applicant.close();
 });
 
-test("an existing member signs in with either a verified email or member ID",async ({page}) => {
+test("member sign-in requires an email code with either email or member ID",async ({page}) => {
+  const legacy = randomBytes(32).toString("base64url");
+  await db.query(`insert into sessions(token,account_id,expires)
+    select $1,id,now()+interval '1 hour' from accounts where username='0001'`,[createHash("sha256").update(legacy).digest("hex")]);
+  await page.context().addCookies([{name:"bc_session",value:legacy,url:base,httpOnly:true}]);
+  await page.goto("/portal/password");
+  await expect(page).toHaveURL(base+"/portal/sign-in");
+  await page.context().clearCookies();
+
   await page.goto("/portal/sign-in");
   await page.getByLabel("Email address or member ID",{exact:true}).fill(" LOOM@EXAMPLE.TEST ");
   await page.getByLabel("Password",{exact:true}).fill("TestMember!12345");
   await page.getByRole("button",{name:"Sign in",exact:true}).click();
+  await expect(page).toHaveURL(base+"/portal/code");
+  const cookies = await page.context().cookies();
+  expect(cookies.some(cookie=>cookie.name==="bc_session")).toBe(false);
+  const challenge = cookies.find(cookie=>cookie.name==="bc_challenge")!;
+  await api(page.request,"save",{kind:"letter",data:{}},401);
+  const verification = await enterVerificationCode(page,"loom@example.test");
+  await api(page.request,"code",{code:verification==="111111" ? "222222" : "111111"},401);
+  await page.getByRole("button",{name:"Verify and sign in"}).click();
   await expect(page).toHaveURL(base+"/portal/password");
-  expect(await api(page.request,"sign-in",{username:"0001",password:"TestMember!12345"})).toEqual({path:"/portal/password"});
+  await api(page.request,"sign-out",{});
+  await page.context().addCookies([{name:"bc_challenge",value:challenge.value,url:base,httpOnly:true}]);
+  await api(page.request,"code",{code:verification},401);
+  await signInMember(page,"0001","TestMember!12345","loom@example.test");
+  await expect(page).toHaveURL(base+"/portal/password");
 });
 
 test("closed portal keeps existing guest drafts accessible",async ({page}) => {
@@ -478,7 +513,7 @@ test("closed portal keeps existing guest drafts accessible",async ({page}) => {
   await expect(page.getByLabel("1. Name of the firm (block letters)")).toHaveValue("Existing guest in closed mode");
 });
 
-test("manual test portal supports password-only member sign-in, recovery, and renewal payment confirmation",async ({page}) => {
+test("manual test portal supports member email codes, recovery, and renewal payment confirmation",async ({page}) => {
   test.skip(process.env.PORTAL_MANUAL_TEST!=="1","Requires the isolated manual test portal.");
   await member(page,"0002");
   await page.getByRole("link",{name:"Renew membership"}).click();
@@ -514,7 +549,7 @@ test("manual test portal supports password-only member sign-in, recovery, and re
   await page.getByLabel("Verification code",{exact:true}).fill(verification);
   await page.getByLabel("New password").fill("RecoveredMember!12345");
   await page.getByRole("button",{name:"Reset password and sign in"}).click();
-  await expect(page.getByRole("heading",{name:"Member overview"})).toBeVisible();
+  await expect(page.getByRole("heading",{name:"Member Services"})).toBeVisible();
 });
 
 test("landing page, services, localization, dark mode and mobile navigation",async ({page}) => {
@@ -812,10 +847,11 @@ test("applicant submits membership, three cash stages, staff approvals, credenti
   expect(activationMail.body).not.toContain(applicantPassword);
   await api(returning.request,"save",{kind:"membership",data:{}},401);
   await api(returning.request,"register",{email,password:applicantPassword},409);
-  expect(await api(returning.request,"sign-in",{username:email,password:applicantPassword})).toEqual({path:"/portal/home"});
-  await api(returning.request,"sign-in",{username:activated.username,password:applicantPassword});
-  await returning.goto("/portal/home");
-  await expect(returning.getByRole("heading",{name:"Member overview"})).toBeVisible();
+  await signInMember(returning,email,applicantPassword,email);
+  await api(returning.request,"sign-out",{});
+  await signInMember(returning,activated.username,applicantPassword,email);
+  await expect(returning.getByRole("link",{name:"Services",exact:true})).toHaveAttribute("aria-current","page");
+  await expect(returning.getByRole("heading",{name:"Member Services"})).toBeVisible();
   await expect(returning.getByRole("link",{name:"Become a Member",exact:true})).toHaveCount(0);
   expect((await returning.request.get(base+"/portal/new/membership")).status()).toBe(404);
   await api(returning.request,"save",{kind:"membership",data:{}},403);
@@ -844,7 +880,7 @@ test("unverified applicants retry verification and can recover their password",a
   await page.context().clearCookies();
   expect(await api(page.request,"sign-in",{username:email,password:applicantPassword})).toEqual({path:"/portal/code"});
   await page.goto("/portal/code");
-  await enterApplicantCode(page,email);
+  await enterVerificationCode(page,email);
   await page.getByRole("button",{name:"Verify and sign in"}).click();
   await expect(page.getByRole("link",{name:"Become a Member",exact:true})).toBeVisible();
   await page.getByRole("button",{name:"Sign out",exact:true}).click();
@@ -852,7 +888,7 @@ test("unverified applicants retry verification and can recover their password",a
   await page.goto("/portal/recover");
   await page.getByLabel("Email address or member ID").fill(email);
   await page.getByRole("button",{name:"Send verification code"}).click();
-  await enterApplicantCode(page,email);
+  await enterVerificationCode(page,email);
   const newPassword = "RecoveredApplicant!12345";
   await page.getByLabel("New password").fill(newPassword);
   await page.getByRole("button",{name:"Reset password and sign in"}).click();

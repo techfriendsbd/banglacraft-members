@@ -38,7 +38,7 @@ function AuthPage({ screen,reset,passwordMinimum,testCode }: {screen:string;rese
   const label = screen==="code" ? reset ? "Reset password and sign in" : "Verify and sign in" : screen==="recover" ? "Send verification code" : titles[screen];
   return <PublicFrame><div className="site-width auth-layout"><div className="auth-copy">
     <p className="eyebrow"><LockKeyhole size={18}/> <T en="Secure access" bn="নিরাপদ প্রবেশ"/></p><h1>{titles[screen]}</h1>
-    <p>{isSignIn ? mode==="cash-incentive" ? "Use your verified email address or four-digit member ID and your password to access Cash Incentive." : "Use your email address or four-digit member ID and your password." :
+    <p>{isSignIn ? "Enter your email address or four-digit member ID and password. Members then verify a code sent to their registered email." :
       screen==="code" ? manualTesting() ? "Use the six-digit test code shown in this browser." : "If the account is eligible, the portal sends a six-digit code to its registered email." :
       screen==="password" ? `Use at least ${passwordMinimum} characters for your new password.` : screen==="recover" ? "Enter your email address or member ID to receive a verification code." : "Verify your email before starting your membership application."}</p>
     <p className="muted">Need help? <a className="text-link" href="mailto:info@banglacraft.org">Contact the Secretariat</a>.</p>
@@ -103,7 +103,7 @@ async function Home({ account }: {account:Account}) {
       <Link className="btn" href="/portal/cart">View Cash Incentive cart</Link></div>
     <Link className="btn btn-outline" href="/portal/new/profile"><Building2 size={18}/>Update profile or authorized signature</Link>
     <section className="panel"><h2>Recent requests</h2><RequestList rows={rows.filter(row=>requestOpen(row.kind)).slice(0,5)}/></section></>;
-  return <><Heading title="Member overview" sub={member?.name || account.name}/>
+  return <><Heading title="Member Services" sub={member?.name || account.name}/>
     <div className="welcome"><div><p className="eyebrow"><ShieldCheck size={17}/> Membership · {account.username}</p><h2>{paid ? "Your annual dues are current" : "Manage your annual dues"}</h2>
     <p>{paid ? `Paid through June 30, ${member?.paid_through}.` : "Annual dues are ৳5,000 for each July–June membership year."}</p></div>
     <Link className="btn" href={paid ? "/portal/certificates" : "/portal/new/renewal"}>{paid ? "View certificates" : "Renew membership"}</Link></div>

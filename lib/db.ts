@@ -54,6 +54,7 @@ export function migrate() {
         token text primary key, account_id uuid not null references accounts(id),
         expires timestamptz not null
       );
+      alter table sessions add column if not exists email_code_verified boolean not null default false;
       create table if not exists challenges (
         token text primary key, account_id uuid not null references accounts(id),
         kind text not null, proof text not null, attempts int not null default 0, expires timestamptz not null

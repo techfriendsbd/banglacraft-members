@@ -7,6 +7,7 @@ import { Preferences } from "./preferences";
 
 export function Workspace({ account, section, children }: {account:Account;section:string;children:React.ReactNode}) {
   const staff = account.kind === "staff";
+  const member = account.kind === "member";
   const superadmin = isSuperAdmin(account);
   const routes = superadmin ? [["staff","Staff accounts","কর্মী অ্যাকাউন্ট",UsersRound]] as const : staff ? [
     ["office","Work queue","কাজের তালিকা",LayoutDashboard],["members","Member register","সদস্য তালিকা",UsersRound],
@@ -16,8 +17,9 @@ export function Workspace({ account, section, children }: {account:Account;secti
     ...(account.roles.includes("operator") ? [["history","Historical records","পুরোনো রেকর্ড",Receipt] as const] : []),
     ...(manualTesting() && account.office==="secretary" ? [["test-inbox","Test email inbox","পরীক্ষার ইমেইল",Inbox] as const] : []),
   ] as const : [
-    ["home","Overview","সংক্ষিপ্ত বিবরণ",House],["requests","My requests","আমার আবেদন",ClipboardList],
-    ...(account.kind==="member" ? [
+    ["home",member ? "Services" : "Overview",member ? "সেবাসমূহ" : "সংক্ষিপ্ত বিবরণ",House],
+    ["requests","My requests","আমার আবেদন",ClipboardList],
+    ...(member ? [
       ["cart","Cash Incentive cart","নগদ সহায়তার কার্ট",ShoppingCart] as const,
       ["certificates","Certificates","সনদসমূহ",Files] as const,
     ] : []),
