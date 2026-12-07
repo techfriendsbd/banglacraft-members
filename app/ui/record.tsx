@@ -2,7 +2,7 @@ import Link from "next/link";
 import { Download, ShieldCheck } from "lucide-react";
 import { certificateName, certificateSigningReady } from "../../lib/certificates";
 import {
-  cardTestAmount, documents, gatewayCertificateKinds, legacyMembershipFields, legacyOriginFields, membershipActivities, membershipActivityLabel, membershipExports,
+  cardTestAmount, cashPaymentState, documents, gatewayCertificateKinds, legacyMembershipFields, legacyOriginFields, membershipActivities, membershipActivityLabel, membershipExports,
   membershipProductionFields, membershipProducts, membershipSignatureLabel, moneyLabel, requestSections, titles, type Field,
 } from "../../lib/catalog";
 import { hasRole, isoDate, reference, requestOpen, type Account, type PortalRequest } from "../../lib/db";
@@ -140,6 +140,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
   const publicApplication = account.kind==="guest";
   const requestPath = publicApplication ? "/portal/application" : "/portal/request";
   const cashIncentive = row.kind==="cash-incentive";
+  const paymentDue = row.state==="payment" || row.state===cashPaymentState;
   const letter = row.kind==="letter";
   const noc = row.kind==="noc";
   const gatewayCertificate = gatewayCertificateKinds.includes(row.kind);
@@ -175,7 +176,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
     !payments.some(p=>["recorded","reviewed","risk review","credited"].includes(p.stage) || ((cashIncentive || membership) && p.active_online));
   return <><Link href={publicApplication ? "/membership" : staff ? "/portal/office" : "/portal/requests"} className="text-link">{publicApplication ? "Become a member" : staff ? "All work items" : "All requests"}</Link>
     <div className="workspace-title"><div><p className="eyebrow">{reference(row.id)}</p><h1>{titles[row.kind]}</h1></div>
-      <div className="actions"><Status value={row.state}/>{cashIncentive && !staff && row.state!=="payment" &&
+      <div className="actions"><Status value={row.state}/>{cashIncentive && !staff && !paymentDue &&
         <Link className="btn btn-outline" href="/portal/cart">View Cash Incentive cart</Link>}</div></div>
     {applicantMembership && <span className="visually-hidden" role="status">{paidMembership && row.state==="reviewer" ? "Operator verification complete. Reviewer is the current step." : ""}</span>}
     {applicantMembership && process.env.REDIS_URL && ["payment","operator"].includes(row.state) &&
@@ -187,7 +188,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
       "Application received. Keep your reference and use this browser to check its status."}</p>}
     {membershipPayment && <MembershipPayment details={details} publicApplication={publicApplication} sandboxOutcome={sandboxOutcome}/>}
     {paidMembership && membershipReview>=0 && <section className="panel"><MembershipProgress step={membershipReview}/></section>}
-    {row.state==="payment" && !membershipPayment && <div className="panel payment-panel"><div><h2>Payment due</h2><p className="amount">৳{moneyLabel(row.amount)}</p>
+    {paymentDue && !membershipPayment && <div className="panel payment-panel"><div><h2>Payment due</h2><p className="amount">৳{moneyLabel(row.amount)}</p>
       {row.kind==="renewal" && <p className="muted">Membership year ending June {row.year}</p>}
       {gatewayCertificate && <p className="muted">The signed PDF will be available after SSLCommerz payment is verified.</p>}</div>
       {!staff && requestOpen(row.kind) && (gatewayCertificate ? <CertificateCheckout details={details}/> :
@@ -231,7 +232,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
         {!staff && cashIncentive && p.channel!=="cash" && <Link className="text-link" href={`/portal/cart/payment/${p.id}`}>View checkout</Link>}</div>
       {row.state==="payment" && !limited && p.stage==="recorded" && hasRole(account,"reviewer") && <ActionForm operation="cash" base={{id:row.id,payment:p.id,action:"review"}} label="Verify receipt" secondary/>}
       {row.state==="payment" && p.stage==="reviewed" && hasRole(account,"approver") && <ActionForm operation="cash" base={{id:row.id,payment:p.id,action:"confirm"}} label="Confirm receipt"/>}
-      {row.state==="payment" && p.stage==="risk review" && hasRole(account,"approver") && <ActionForm operation="cash" base={{id:row.id,payment:p.id,action:"clear-risk"}} label="Confirm customer verification"><FormField label="Customer verification evidence" as="textarea" name="note" required minLength={10}/></ActionForm>}
+      {paymentDue && p.stage==="risk review" && hasRole(account,"approver") && <ActionForm operation="cash" base={{id:row.id,payment:p.id,action:"clear-risk"}} label="Confirm customer verification"><FormField label="Customer verification evidence" as="textarea" name="note" required minLength={10}/></ActionForm>}
       {p.stage==="refund due" && hasRole(account,"approver") && <ActionForm operation="cash" base={{id:row.id,payment:p.id,action:"refund"}} label="Record completed refund">
         <FormField label="Refund receipt reference" name="reference" required/></ActionForm>}
     </div>)}</div></section>}

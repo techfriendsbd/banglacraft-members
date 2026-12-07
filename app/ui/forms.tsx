@@ -402,7 +402,7 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
         const input = form.elements.namedItem("file-"+doc.key) as HTMLInputElement;
         const selected = Array.from(input.files || []);
         for (const [index,file] of selected.entries()) {
-          const prepared = (membership || kind==="noc") && doc.key!=="signature" && file.size>=uploadCompressionThreshold
+          const prepared = (membership || kind==="noc" || cashDeclaration) && doc.key!=="signature" && file.size>=uploadCompressionThreshold
             ? await compressUpload(file,()=>showProgress(`Optimizing ${file.name}…`))
             : file;
           showProgress(`Uploading ${file.name}…`);
@@ -435,7 +435,7 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
     finally { submitting.current = false; setPending(undefined); }
   }
   const submitLabel = staff ? "Save staff changes" : correction ? "Resubmit request" :
-    joiningPayment || kind==="renewal" ? "Continue to payment" : "Submit request";
+    cashDeclaration ? "Add to Cash Incentive cart" : joiningPayment || kind==="renewal" ? "Continue to payment" : "Submit request";
   const formActions = <>
     <Notice error={error}/>{saved && <div className="notice" role="status">{saved}</div>}
     {savedId.current && !id && error && <p><a className="text-link" href={`${requestPath}/${savedId.current}/edit`}>Reopen saved draft</a></p>}

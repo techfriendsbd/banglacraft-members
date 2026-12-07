@@ -3,7 +3,7 @@ import type { PoolClient } from "pg";
 import { appOrigin, check, checkField, checkFields, hasRole, idString, InputError, isoDate, manualTesting, mayRead, reference, requestOpen, restricted, transaction, query, type Account, type PortalRequest } from "./db";
 import { actionFieldIssues } from "./action-validation";
 import { mail, mailConfigured, rateLimit, validEmail } from "./auth";
-import { cardTestAmount, gatewayCertificateKinds, officePaymentEmail, titles } from "./catalog";
+import { cardTestAmount, cashPaymentState, gatewayCertificateKinds, officePaymentEmail, titles } from "./catalog";
 import { certificateSigningReady } from "./certificates";
 import { audit, creditRequest } from "./workflow";
 
@@ -56,6 +56,7 @@ function certificateGatewayAllowed() {
   return process.env.SSL_MODE !== "sandbox" || process.env.PORTAL_TEST === "1";
 }
 export function checkoutMethod(id?: string, kind?: string): CheckoutMethod {
+  if (kind === "cash-incentive") return gateway() && certificateGatewayAllowed() ? "sslcommerz" : manualTesting() && !scopedCardTesting() ? "test" : null;
   // These services use the full amount on the live store during scoped card tests for other requests.
   if (kind && gatewayCertificateKinds.includes(kind)) return gateway() && certificateGatewayAllowed() ? "sslcommerz" : null;
   if (gateway()) return !scopedCardTesting() || (id && cardTestRequest(id)) ? "sslcommerz" : null;
@@ -176,14 +177,14 @@ async function selectCheckout(client: PoolClient, account: Account, body: Record
   const selected = Array.isArray(body.ids) ? body.ids : null;
   const cart = selected !== null;
   const ids = selected ? [...new Set(selected.map(value => idString(value).toLowerCase()))] : [idString(body.id)];
-  checkField(ids.length,"ids","Select at least one approved application.");
+  checkField(ids.length,"ids","Select at least one application to pay for.");
   check(cart ? account.kind === "member" && account.company_id : account.kind !== "staff","Payment is unavailable for this account.",403);
   const { rows } = await client.query<PortalRequest>("select * from requests where id=any($1::uuid[]) order by id for update",[ids]);
   check(rows.length === ids.length && rows.every(row => requestOpen(row.kind) && mayRead(account,row) &&
     (account.kind !== "guest" || row.kind === "membership") &&
     (cart ? row.kind === "cash-incentive" && row.company_id === account.company_id : row.kind !== "cash-incentive")),
   "Payment is unavailable for this selection.",403);
-  check(rows.every(row => row.state === "payment" && row.amount >= (test ? 1 : 10)),"Only approved applications with an outstanding charge can be paid.",409);
+  check(rows.every(row => awaitingPayment(row) && row.amount >= (test ? 1 : 10)),"Only applications awaiting payment can be paid.",409);
   check(!test || !gatewayCertificateKinds.includes(rows[0].kind),"This service requires payment through SSLCommerz.",409);
   const { rows: [previous] } = await client.query<Payment>(`select p.* from request_payments rp join payments p on p.id=rp.id
       where rp.request_id=any($1::uuid[]) and (rp.active_online
@@ -214,10 +215,10 @@ export async function startPayment(account: Account, body: Record<string, unknow
     const {cart,ids,rows,previous,amount} = selection;
     const kind = rows[0].kind;
     const gatewayCertificate = gatewayCertificateKinds.includes(kind);
-    if (gatewayCertificate) {
+    if (gatewayCertificate || cart) {
       check(certificateGatewayAllowed() && await certificateSigningReady(kind),"Online payment is temporarily unavailable for this service. Contact the Secretariat for an update.",503);
     }
-    const test = !gatewayCertificate && scopedCardTesting();
+    const test = !cart && !gatewayCertificate && scopedCardTesting();
     check(!test || ids.every(cardTestRequest),"Online payment testing is unavailable for this selection.",403);
     if (!cart && previous?.stage === "started" && previous.actors.url) return { url:previous.actors.url };
     const hostedTest = kind === "membership" && useHostedMembershipTestCheckout();
@@ -259,10 +260,12 @@ async function lockCoveredRequests(client: PoolClient, paymentId: string) {
   return (await client.query<CoveredRequest>(`select r.*,p.amount as allocated from request_payments p
     join requests r on r.id=p.request_id where p.id=$1 order by r.id for update of r`,[paymentId])).rows;
 }
+const awaitingPayment = (row: PortalRequest) => row.state === "payment" || row.kind === "cash-incentive" && row.state === cashPaymentState;
 async function payable(client: PoolClient, payment: Payment, rows: CoveredRequest[]) {
-  if (!rows.length || rows.some(row => row.state !== "payment" || row.amount !== row.allocated) ||
+  if (!rows.length || rows.some(row => !awaitingPayment(row) || row.amount !== row.allocated) ||
     rows.reduce((sum,row) => sum+row.allocated,0) !== payment.amount) return false;
   if (payment.checkout_company_id && rows.some(row => row.kind !== "cash-incentive" || row.company_id !== payment.checkout_company_id)) return false;
+  if (rows.some(row => row.state === cashPaymentState) && (!payment.checkout_company_id || payment.gateway_test_amount !== null)) return false;
   const gatewayCertificate = gatewayCertificateKinds.includes(rows[0].kind);
   if (gatewayCertificate && (payment.channel !== "online" || payment.gateway_test_amount !== null)) return false;
   const singlePayment = gatewayCertificate || ["cash-incentive","membership"].includes(rows[0].kind);
@@ -330,7 +333,7 @@ export async function gatewayNotification(event: string, form: FormData) {
   const gatewayCertificate = attempt.kind && gatewayCertificateKinds.includes(attempt.kind);
   const path = attempt.checkout_company_id ? `/portal/cart/payment/${attempt.id}` :
     `/portal/${attempt.guest_application ? "application" : gatewayCertificate ? "request" : "payment"}/${attempt.request_id}`;
-  if (gatewayCertificate && !certificateGatewayAllowed()) return { path,issuingIds:[] };
+  if ((gatewayCertificate || attempt.checkout_company_id) && !certificateGatewayAllowed()) return { path,issuingIds:[] };
   if (config && (event === "failure" || event === "cancel")) await checkFailedCheckout(config,attempt,tran);
   if (!config || !["success","ipn"].includes(event) || !validationIdPattern.test(validationId)) {
     return { path,issuingIds:[] };

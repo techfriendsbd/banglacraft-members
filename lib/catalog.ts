@@ -156,9 +156,10 @@ export const titles: Record<string, string> = {
   ...Object.fromEntries(services.map(({ key, name }) => [key, name])),
   membership: "Membership application", renewal: "Membership renewal", profile: "Profile update", enquiry: "General enquiry",
 };
+export const cashPaymentState = "cash-payment";
 export const statuses: Record<string, string> = {
   draft: "Draft", operator: "Submitted", reviewer: "Under Review", approver: "Under Review",
-  corrections: "Needs Corrections", payment: "Awaiting Payment", issuing: "Under Review",
+  corrections: "Needs Corrections", payment: "Awaiting Payment", [cashPaymentState]: "Awaiting Payment", issuing: "Under Review",
   issued: "Issued", completed: "Completed", declined: "Declined", refund: "Refund pending",
 };
 export const maximumFeeBands = 120;

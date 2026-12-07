@@ -1,7 +1,7 @@
 import type { PoolClient } from "pg";
 import { hashPassword, mail, mailConfigured, temporaryPassword, validEmail } from "./auth";
 import {
-  cashExporterDeclaration, defaultTariff, documents, fiscalYear, forms, gatewayCertificateFees, goodsFields, legacyMembershipFields, legacyOriginFields,
+  cashExporterDeclaration, cashPaymentState, defaultTariff, documents, fiscalYear, forms, gatewayCertificateFees, goodsFields, legacyMembershipFields, legacyOriginFields,
   annualMembershipDues, membershipExports, membershipJoiningFee, membershipProducts, nocAttachmentApplication, requestSections, titles, type Field,
 } from "./catalog";
 import { hasMembershipAttachment, membershipRowHasData, type MembershipAttachment } from "./membership-validation";
@@ -181,20 +181,28 @@ export async function submit(account: Account, body: Record<string, unknown>) {
     const attachments = documents[row.kind]?.length ? await requestAttachments(client,row.id) : [];
     const data = clean(row.kind,row.data,true,{attachments});
     Object.assign(data,requestHistory(row.kind,row.data));
+    let amount = row.kind === "membership" ? membershipJoiningFee : row.kind === "renewal" ? annualMembershipDues : 0;
     let signature = row.signature;
+    let summary = row.kind === "noc" ? {} : row.summary;
+    const cash = row.kind === "cash-incentive";
+    const cashAlreadyPaid = cash && Boolean(row.summary.pricedFob);
     if (account.kind === "member") {
       const { rows: [member] } = await client.query("select m.*,c.signature,a.email from memberships m join companies c on c.id=m.company_id join accounts a on a.id=$2 where m.company_id=$1 for update of m", [row.company_id,account.id]);
       check(member, "Membership record unavailable.", 409);
       if (services.includes(row.kind)) {
         check(member.status === "active" && member.paid_through >= fiscalYear(), "This service requires an active membership with current dues.", 409);
       }
-      if (row.kind === "cash-incentive") {
+      if (cash) {
         signature ??= member.signature;
         check(signature, "Upload your authorized signature through Update Profile before submitting.", 409);
         const threshold = await cashDeclarationThreshold(client);
         check(threshold !== null,"The Secretariat must set the Cash Incentive declaration before submission.",409);
         check(body.declarationThreshold === threshold,"Reload the form to review the current Cash Incentive declaration before submitting.",409);
         data.cashExporterDeclaration = cashExporterDeclaration(threshold);
+        const quote = await cashFee(client,get(data,"fob"),cashAlreadyPaid ? String(row.summary.feeVersion) : undefined);
+        if (cashAlreadyPaid) checkField(quote.amount === row.amount,"fob","This net FOB changes the fee already paid. Contact the Secretary about your payment.",409);
+        amount = quote.amount;
+        summary = { pricedFob:row.summary.pricedFob || get(data,"fob"),feeVersion:quote.feeVersion,ceiling:quote.ceiling };
       }
       if (row.kind === "renewal") {
         check(member.status === "active" && (member.paid_through === null || member.paid_through < fiscalYear()), "Your membership is already paid for this year or needs staff attention.", 409);
@@ -213,16 +221,15 @@ export async function submit(account: Account, body: Record<string, unknown>) {
         [account.id,get(data,"representative"),email]);
     }
     const year = row.kind === "membership" || row.kind === "renewal" ? fiscalYear() : row.year;
-    const amount = row.kind === "membership" ? membershipJoiningFee : row.kind === "renewal" ? annualMembershipDues : 0;
     const previouslyPaid = row.state === "corrections" && row.kind === "membership" &&
       (await client.query("select 1 from payments where request_id=$1 and stage='credited'", [row.id])).rowCount;
-    const state = (amount && !previouslyPaid) ? "payment" : "operator";
+    const state = cash ? cashAlreadyPaid ? "operator" : cashPaymentState : amount && !previouslyPaid ? "payment" : "operator";
     await client.query(`update requests set data=$2,amount=$3,year=$4,signature=$5,
       submitted_at=case when kind='cash-incentive' then now() end,
       submitted_data=case when kind='cash-incentive' then $2::jsonb end,
-      summary=case when kind in ('cash-incentive','noc') then '{}'::jsonb else summary end where id=$1`,
-      [row.id,data,amount,previouslyPaid ? row.year : year,signature]);
-    await transition(client,row,state,account,account.kind,"Submitted",{ ...(signature ? { signature } : {}), ...(state==="payment" ? { amount } : {}) });
+      summary=$6 where id=$1`,
+      [row.id,data,amount,previouslyPaid ? row.year : year,signature,summary]);
+    await transition(client,row,state,account,account.kind,"Submitted",{ ...(signature ? { signature } : {}), ...(["payment",cashPaymentState].includes(state) ? { amount } : {}) });
     if (state === "operator") await notice(client,row,"A new request is ready for intake.",true);
     return { ...row,state,data };
   });
@@ -230,7 +237,7 @@ export async function submit(account: Account, body: Record<string, unknown>) {
     await mail(process.env.ENQUIRY_TO || "office@example.test", `Banglacraft enquiry ${reference(row.id)}`,
       `${get(row.data,"name")} wrote regarding ${get(row.data,"subject")}:\n\n${get(row.data,"message")}`,get(row.data,"email")).catch(console.error);
   }
-  return { path: account.kind === "guest" ? `/portal/application/${row.id}` : `/portal/request/${row.id}` };
+  return { path: row.state === cashPaymentState ? "/portal/cart" : account.kind === "guest" ? `/portal/application/${row.id}` : `/portal/request/${row.id}` };
 }
 
 async function draftNoc(account:Account, value:unknown) {
@@ -301,12 +308,10 @@ export async function updateRequest(account: Account, body: Record<string, unkno
     let amount = row.amount;
     if (row.kind === "cash-incentive" && row.state === "operator") {
       const fob = String(body.fob || "");
-      checkField(decimalPattern.test(fob) && Number(fob) > 0,"fob","Enter verified net FOB in USD.");
-      const fee = await currentFee(client);
-      const band = fee.bands.find(([ceiling]) => Number(fob) <= ceiling);
-      checkField(band,"fob","The value exceeds the verified fee schedule. Contact the Secretary.");
-      amount = band[1];
-      summary = { fob, feeVersion: fee.id, ceiling: band[0] };
+      const quote = await cashFee(client,fob,row.summary.pricedFob ? String(row.summary.feeVersion) : undefined);
+      if (row.summary.pricedFob) checkField(quote.amount === row.amount,"fob","The verified net FOB changes the fee already paid. Request corrections or contact the Secretary.",409);
+      amount = quote.amount;
+      summary = { ...summary,fob,feeVersion:quote.feeVersion,ceiling:quote.ceiling };
     }
     if (row.kind === "letter" && row.state !== "approver") {
       const ref = String(body.reference || row.summary.reference || "").trim().slice(0,120);
@@ -332,7 +337,13 @@ export async function updateRequest(account: Account, body: Record<string, unkno
       amount = certificateFee;
       state = "payment";
     }
-    if (row.state === "approver" && row.kind === "cash-incentive") state = "payment";
+    if (row.state === "approver" && row.kind === "cash-incentive") {
+      if (!row.summary.pricedFob) state = "payment";
+      else {
+        const paid = await client.query("select 1 from request_payments where request_id=$1 and stage='credited' and amount=$2",[row.id,row.amount]);
+        check(paid.rowCount,"Verified payment is required before approval.",409);
+      }
+    }
     if (row.state === "approver" && row.kind === "enquiry") state = "completed";
     if (row.state === "reviewer") summary = { ...summary,review:"Forwarded by Reviewer" };
     if (row.kind === "profile" && row.state === "approver") {
@@ -382,6 +393,14 @@ export async function updateRequest(account: Account, body: Record<string, unkno
 }
 
 type Fee = { id: string; bands: number[][]; effective: string; state: string };
+async function cashFee(client: PoolClient, fob: string, feeVersion?: string) {
+  checkField(decimalPattern.test(fob) && Number(fob) > 0,"fob","Enter a positive net FOB in USD.");
+  const fee = feeVersion ? (await client.query<Fee>("select * from fee_versions where id=$1",[feeVersion])).rows[0] : await currentFee(client);
+  check(fee,"The original fee schedule is unavailable. Contact the Secretary.",409);
+  const band = fee.bands.find(([ceiling]) => Number(fob) <= ceiling);
+  checkField(band,"fob","The value exceeds the fee schedule. Contact the Secretary.");
+  return { feeVersion:fee.id,ceiling:band[0],amount:band[1] };
+}
 async function currentFee(client: PoolClient) {
   const { rows: [fee] } = await client.query<Fee>("select * from fee_versions where state='published' and effective<=$1 order by effective desc limit 1",[isoDate()]);
   if (fee) return fee;
@@ -421,9 +440,11 @@ export async function feeVersions(account: Account) {
   });
 }
 export async function creditRequest(client: PoolClient, paymentId: string, row: PortalRequest, actor?: Account, test = false) {
-  const state = row.kind === "membership" ? "operator" : "issuing";
+  const cashIntake = row.kind === "cash-incentive" && row.state === cashPaymentState;
+  const state = row.kind === "membership" || cashIntake ? "operator" : "issuing";
   await transition(client,row,state,actor,test ? "test" : actor ? "approver" : "gateway",test ? "Test payment confirmed" : "Payment verified",{ payment:paymentId, amount:row.amount });
   if (row.kind === "membership") await notice(client,row,"A paid membership application is ready for intake.",true);
+  if (cashIntake) await notice(client,row,"A paid Cash Incentive application is ready for intake.",true);
   await notice(client,row,"Payment has been verified.");
   return state === "issuing";
 }

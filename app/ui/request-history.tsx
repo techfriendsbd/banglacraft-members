@@ -1,4 +1,4 @@
-import { documents, forms, legacyMembershipFields, legacyOriginFields, moneyLabel, titles } from "../../lib/catalog";
+import { cashPaymentState, documents, forms, legacyMembershipFields, legacyOriginFields, moneyLabel, titles } from "../../lib/catalog";
 import type { requestDetails, RequestAuditEntry } from "../../lib/read-model";
 
 const eventTime = new Intl.DateTimeFormat("en-GB",{dateStyle:"medium",timeStyle:"short",timeZone:"Asia/Dhaka"});
@@ -9,7 +9,7 @@ const roles: Record<string,string> = {
 };
 const handoff: Record<string,string> = {operator:"reviewer",admin:"reviewer",vendor:"reviewer",reviewer:"approver"};
 const nextSteps: Record<string,string> = {
-  payment:"Awaiting payment", operator:"Awaiting Operator verification", reviewer:"Awaiting review",
+  payment:"Awaiting payment", [cashPaymentState]:"In the Cash Incentive cart · Awaiting payment", operator:"Awaiting Operator verification", reviewer:"Awaiting review",
   approver:"Awaiting an Approver decision", issuing:"Certificate is being prepared", completed:"Request completed",
 };
 

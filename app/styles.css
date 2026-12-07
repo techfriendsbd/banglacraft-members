@@ -179,7 +179,7 @@ form{margin:0}
 .welcome h2{font:600 1.7rem/1.15 var(--heading)}
 .welcome p:not(.eyebrow){color:var(--muted);margin:7px 0 0}
 .status{display:inline-block;border-radius:100px;background:var(--quiet);color:var(--ink);padding:.24rem .64rem;font-size:.83rem;font-weight:700;white-space:nowrap}
-.status-payment,.status-corrections,.status-unverified{background:var(--warning);color:var(--text)}
+.status-payment,.status-cash-payment,.status-corrections,.status-unverified{background:var(--warning);color:var(--text)}
 .status-declined,.status-inactive{background:var(--error-bg);color:var(--error)}
 .status-issued,.status-active{background:var(--quiet);color:var(--ink);border:1px solid color-mix(in srgb,var(--brand) 50%,transparent)}
 .tabs{display:flex;gap:18px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin-bottom:8px}

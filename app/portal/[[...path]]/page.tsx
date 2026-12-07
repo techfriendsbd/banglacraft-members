@@ -8,7 +8,7 @@ import { fiscalYear, forms, gatewayCertificateFees, moneyLabel, nocAttachmentApp
 import { hasRole, InputError, isSuperAdmin, isoDate, manualTesting, portalAccountAllowed, portalMode, query, reference, requestOpen, type Account, type PortalRequest } from "../../../lib/db";
 import { displayFormDate, parseFormDate } from "../../../lib/field-validation";
 import { cashIncentiveCart, cashIncentivePayment, certificates, notifications, officeQueue, openMembershipApplication, recent, report, requestDetails } from "../../../lib/read-model";
-import { cardTestRequest, checkoutMethod, membershipSandboxAvailable, sandboxPaymentOutcome } from "../../../lib/payments";
+import { checkoutMethod, membershipSandboxAvailable, sandboxPaymentOutcome } from "../../../lib/payments";
 import { memberRecord, members } from "../../../lib/register";
 import { feeVersions, stageFor } from "../../../lib/workflow";
 import { officeAddress, ServiceCards, Status, T } from "../../ui/common";
@@ -99,7 +99,7 @@ async function Home({ account }: {account:Account}) {
   const member = account.company_id ? await memberRecord(account.username) : null;
   const paid = member?.paid_through >= fiscalYear();
   if (portalMode()==="cash-incentive") return <><Heading title="Cash Incentive" sub={member?.name || account.name}/>
-    <div className="welcome"><div><h2>Cash Incentive Certificate</h2><p>{paid ? "Submit applications and pay approved charges together." : "Contact the Secretariat to bring your membership dues up to date before applying."}</p></div>
+    <div className="welcome"><div><h2>Cash Incentive Certificate</h2><p>{paid ? "Add applications to the cart and pay their charges together before review." : "Contact the Secretariat to bring your membership dues up to date before applying."}</p></div>
       <Link className="btn" href="/portal/cart">View Cash Incentive cart</Link></div>
     <Link className="btn btn-outline" href="/portal/new/profile"><Building2 size={18}/>Update profile or authorized signature</Link>
     <section className="panel"><h2>Recent requests</h2><RequestList rows={rows.filter(row=>requestOpen(row.kind)).slice(0,5)}/></section></>;
@@ -196,11 +196,11 @@ function History() {
 }
 async function Cart({ account }: {account:Account}) {
   const rows = await cashIncentiveCart(account);
-  const applications = rows.map(row => ({ ...row,reference:reference(row.id),cardTest:cardTestRequest(row.id) }));
-  return <><Heading title="Cash Incentive cart" sub="Track each application and pay approved charges together.">
+  const applications = rows.map(row => ({ ...row,reference:reference(row.id) }));
+  return <><Heading title="Cash Incentive cart" sub="Pay the exact total for the selected applications. Banglacraft starts reviewing new applications after payment is verified.">
     <Link className="btn" href="/portal/new/cash-incentive">Start an application</Link>
   </Heading><section className="panel">{rows.length ?
-    <CashCart applications={applications} method={checkoutMethod(applications.find(row => row.cardTest)?.id)}/> :
+    <CashCart applications={applications} method={checkoutMethod(undefined,"cash-incentive")}/> :
     <Empty text="Submitted Cash Incentive applications will appear here."/>}</section></>;
 }
 async function CartPayment({ account,id }: {account:Account;id:string}) {
@@ -210,7 +210,7 @@ async function CartPayment({ account,id }: {account:Account;id:string}) {
     failed:"Payment did not complete", cancelled:"Payment cancelled",
   };
   const status = messages[payment.stage] || (payment.active ? "Awaiting payment confirmation" : "Checkout expired");
-  const resumeUrl = payment.active && payment.stage === "started" && checkoutMethod(applications[0]?.id) === "sslcommerz" ? payment.url : null;
+  const resumeUrl = payment.active && payment.stage === "started" && checkoutMethod(undefined,"cash-incentive") === "sslcommerz" ? payment.url : null;
   return <><Link className="text-link" href="/portal/cart">Back to Cash Incentive cart</Link>
     <Heading title="Cash Incentive payment" sub={reference(payment.id)}/>
     {(payment.active ||

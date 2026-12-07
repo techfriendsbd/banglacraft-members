@@ -1,7 +1,7 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import { sql } from "drizzle-orm";
 import { Pool, type PoolClient, type QueryResultRow } from "pg";
-import { gatewayCertificateFees } from "./catalog";
+import { cashPaymentState, fiscalYear, gatewayCertificateFees } from "./catalog";
 
 const globalDb = globalThis as typeof globalThis & { banglacraftPool?: Pool };
 const pool = globalDb.banglacraftPool ??= new Pool({ max: 12, connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 5000 });
@@ -219,7 +219,7 @@ export const restricted = (account: Account, kind: string) => kind === "cash-inc
   (account.office === "president" || (account.office !== "secretary" && hasRole(account,"approver") &&
     !hasRole(account,"operator","reviewer","admin","vendor")));
 export function mayRead(account: Account, request: PortalRequest) {
-  return account.kind === "staff" ? !isSuperAdmin(account) && request.state !== "draft" :
+  return account.kind === "staff" ? !isSuperAdmin(account) && !["draft",cashPaymentState].includes(request.state) :
     request.account_id === account.id || (account.company_id !== null && account.company_id === request.company_id);
 }
 export function reference(id: string) { return `BC-${id.slice(0, 8).toUpperCase()}`; }
