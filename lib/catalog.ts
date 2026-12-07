@@ -1,3 +1,5 @@
+export const letterCertificationFee = 1000;
+
 export const services = [
   { key: "cash-incentive", name: "Cash Incentive Certificate", bn: "নগদ সহায়তা সনদ", description: "Apply for certification of export proceeds and locally sourced inputs.", icon: "coins" },
   { key: "origin", name: "Certificate of Origin", bn: "উৎপত্তি সনদ", description: "Request a GSP Form A certificate for an export shipment.", icon: "globe" },

@@ -53,7 +53,7 @@ export async function officeQueue(account: Account, mode: string, page: number) 
         (p.stage='recorded' and (not $1 or r.kind<>'cash-incentive')
           and ('reviewer'=any($2) or ('operator'=any($2) and $3='all')))
         or ('approver'=any($2) and p.stage in ('reviewed','risk review','refund due','duplicate'))))
-      or (r.state='payment' and 'operator'=any($2) and (not $1 or r.kind<>'cash-incentive') and not exists
+      or (r.state='payment' and r.kind<>'letter' and 'operator'=any($2) and (not $1 or r.kind<>'cash-incentive') and not exists
         (select 1 from request_payments p where p.request_id=r.id and (p.stage in ('recorded','reviewed','risk review')
           or (r.kind in ('cash-incentive','membership') and p.active_online))))
     ) order by r.updated_at desc limit 30 offset $4`,[restricted(account,"cash-incentive"),roles,mode,(page-1)*30]);
@@ -96,7 +96,7 @@ export async function requestDetails(account: Account, value: string) {
     query(`select rp.id,rp.stage,rp.channel,rp.amount,p.gateway_test_amount,p.checkout_company_id is not null as cart,rp.reference,rp.receipt_date::text,rp.settled_at,rp.active_online
       from request_payments rp join payments p on p.id=rp.id
       where rp.request_id=$1 and (rp.stage not in ('created','failed') or ($2 and rp.active_online))
-      order by rp.created_at desc`,[id,["cash-incentive","membership"].includes(row.kind)]),
+      order by rp.created_at desc`,[id,["cash-incentive","letter","membership"].includes(row.kind)]),
     query("select id,kind,issued_on::text from certificates where request_id=$1",[id]),
   ]);
   return { row,assets,timeline,payments,certificate:cert[0],limited:false };

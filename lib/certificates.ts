@@ -4,7 +4,7 @@ import type { PoolClient } from "pg";
 import QRCode from "qrcode";
 import { chromium } from "playwright-core";
 import { mail } from "./auth";
-import { titles } from "./catalog";
+import { letterCertificationFee, titles } from "./catalog";
 import { type PortalRequest, appOrigin, check, isoDate, query, reference, transaction } from "./db";
 import { audit, createMember, emailUpdate } from "./workflow";
 
@@ -24,12 +24,21 @@ async function signers(kind: string, preview: boolean) {
   if (preview || testing()) return {};
   const names = kind === "noc" ? "secretary" : kind === "membership" || kind === "renewal" || kind === "cash-incentive" ? "both" :
     kind === "letter" ? process.env.LETTER_SIGNERS : process.env.ORIGIN_SIGNERS;
-  check(names && ["secretary","president","both"].includes(names), "The signing designation has not been configured.",503);
+  const designations = kind === "letter" ? ["secretary","president"] : ["secretary","president","both"];
+  check(names && designations.includes(names), "The signing designation has not been configured.",503);
   const secretary = names !== "president" ? await artwork("SECRETARY_SIGNATURE") : undefined;
   const president = names !== "secretary" ? await artwork("PRESIDENT_SIGNATURE") : undefined;
   const seal = await artwork("OFFICIAL_SEAL");
   check(seal && (secretary || names === "president") && (president || names === "secretary"), "The official signatures and seal are required before issuance.",503);
   return { secretary,president,seal };
+}
+export async function letterSigningReady() {
+  try {
+    await signers("letter",false);
+    return true;
+  } catch {
+    return false;
+  }
 }
 const styles = `*{box-sizing:border-box}body{margin:0;color:#19231c;font:11pt/1.35 'Noto Sans Bengali',sans-serif}
 header{display:flex;justify-content:space-between;align-items:center;gap:16px;padding-bottom:9px;border-bottom:2px solid #254838;margin-bottom:12px}
@@ -156,6 +165,12 @@ export async function issue(id: string) {
   const result = await transaction(async client => {
     const { rows: [row] } = await client.query<PortalRequest>("select * from requests where id=$1 for update",[id]);
     if (!row || row.state !== "issuing") return;
+    if (row.kind === "letter") {
+      const paid = await client.query(`select 1 from payments where request_id=$1 and channel='online'
+        and stage='credited' and amount=$2 and gateway_test_amount is null and gateway_id is not null and settled_at is not null`,
+        [id,letterCertificationFee]);
+      check(row.amount === letterCertificationFee && paid.rowCount,"Online payment must be verified before issuing the letter.",409);
+    }
     const isMember = row.kind === "membership" || row.kind === "renewal";
     const activation = row.kind === "membership" ? await createMember(client,row) : null;
     const companyId = row.company_id || activation?.companyId;

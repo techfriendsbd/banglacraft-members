@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { Download, ShieldCheck } from "lucide-react";
-import { certificateName } from "../../lib/certificates";
+import { certificateName, letterSigningReady } from "../../lib/certificates";
 import {
   cardTestAmount, documents, forms, legacyMembershipFields, legacyOriginFields, membershipActivities, membershipActivityLabel, membershipExports,
   membershipProductionFields, membershipProducts, membershipSignatureLabel, moneyLabel, titles, type Field,
@@ -87,6 +87,23 @@ async function MembershipPayment({ details,publicApplication,sandboxOutcome }: {
   </section>;
 }
 
+async function LetterCheckout({ details }: { details:Awaited<ReturnType<typeof requestDetails>> }) {
+  const {row,payments} = details;
+  const checkout = payments.find(payment => payment.active_online);
+  if (checkout?.stage === "risk review") {
+    return <p className="muted">Your payment is being reviewed. Check this request for updates.</p>;
+  }
+  if (checkout?.stage === "created") {
+    return <p className="muted"><AwaitIssuance/>An online payment is in progress.</p>;
+  }
+  const method = checkoutMethod(row.id,row.kind);
+  if (!method || !await letterSigningReady()) {
+    return <p className="muted">Online payment for this letter is temporarily unavailable. Contact the Secretariat for an update.</p>;
+  }
+  return <CheckoutForm method={method} id={row.id} amount={row.amount}
+    label={checkout ? "Resume SSLCommerz payment" : "Pay with SSLCommerz"}/>;
+}
+
 function DetailFields({ fields, data }: {fields:Field[]; data:PortalRequest["data"]}) {
   return <dl className="fee-list">
     {fields.filter(field=>data[field.key]!==undefined && data[field.key]!=="").map(field=>{
@@ -123,6 +140,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
   const publicApplication = account.kind==="guest";
   const requestPath = publicApplication ? "/portal/application" : "/portal/request";
   const cashIncentive = row.kind==="cash-incentive";
+  const letter = row.kind==="letter";
   const membership = row.kind==="membership";
   const supportingGroups: SupportingGroup[] = cashIncentive ? [
     ...(row.signature ? [{ files:[{ name:"Cash Incentive review PDF",mime:"application/pdf",href:`/api/files/${row.id}?type=preview` }] }] : []),
@@ -151,7 +169,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
   const paidMembership = membership && !staff && payments.some(payment=>payment.stage==="credited");
   const membershipReview = row.state==="issuing" || row.state==="issued" ? membershipSteps.length :
     membershipSteps.findIndex(step=>step.state===row.state);
-  const recordCash = staff && hasRole(account,"operator") && !limited && row.state==="payment" &&
+  const recordCash = staff && !letter && hasRole(account,"operator") && !limited && row.state==="payment" &&
     !payments.some(p=>["recorded","reviewed","risk review","credited"].includes(p.stage) || ((cashIncentive || membership) && p.active_online));
   return <><Link href={publicApplication ? "/membership" : staff ? "/portal/office" : "/portal/requests"} className="text-link">{publicApplication ? "Become a member" : staff ? "All work items" : "All requests"}</Link>
     <div className="workspace-title"><div><p className="eyebrow">{reference(row.id)}</p><h1>{titles[row.kind]}</h1></div>
@@ -168,8 +186,10 @@ export function RecordView({ details, account, sandboxOutcome }: {
     {membershipPayment && <MembershipPayment details={details} publicApplication={publicApplication} sandboxOutcome={sandboxOutcome}/>}
     {paidMembership && membershipReview>=0 && <section className="panel"><MembershipProgress step={membershipReview}/></section>}
     {row.state==="payment" && !membershipPayment && <div className="panel payment-panel"><div><h2>Payment due</h2><p className="amount">৳{moneyLabel(row.amount)}</p>
-      {!cashIncentive && <p className="muted">Membership year ending June {row.year}</p>}</div>
-      {!staff && requestOpen(row.kind) && (cashIncentive ? <Link className="btn" href="/portal/cart">View Cash Incentive cart</Link> : method ?
+      {row.kind==="renewal" && <p className="muted">Membership year ending June {row.year}</p>}
+      {letter && <p className="muted">The signed letter will be available after SSLCommerz payment is verified.</p>}</div>
+      {!staff && requestOpen(row.kind) && (letter ? <LetterCheckout details={details}/> :
+        cashIncentive ? <Link className="btn" href="/portal/cart">View Cash Incentive cart</Link> : method ?
         <CheckoutForm method={method} id={row.id} amount={row.amount} publicApplication={publicApplication}/> : <p className="muted">Contact the Secretariat to pay at the Banglacraft office.</p>)}</div>}
     {(row.summary.fob || limited) && <section className="panel"><h2>Approval summary</h2><dl className="fee-list">
       <div><dt>Request reference</dt><dd>{reference(row.id)}</dd></div>
@@ -226,7 +246,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
         {earlierFields.some(field=>Object.hasOwn(row.data,field.key)) &&
           <div className="record-section"><h3>Earlier application details</h3><DetailFields fields={earlierFields} data={row.data}/></div>}
         {Array.isArray(row.data.lines) && <><h3>Goods lines</h3><ul>{row.data.lines.map((line,index)=><li key={index}>{[line.description,line.hs,line.quantity,line.unit,line.unitValue].join(" · ")}</li>)}</ul>{row.data.rounding && <div className="notice">Goods line total {String(row.data.rounding)} differs from the invoice total.</div>}</>}
-        {row.kind==="letter" && row.summary.prose && <><h3>Letter draft · {row.summary.reference}</h3><p className="pre-line">{row.summary.prose}</p></>}
+        {staff && letter && row.summary.prose && <><h3>Letter draft · {row.summary.reference}</h3><p className="pre-line">{row.summary.prose}</p></>}
         {row.kind==="renewal" && <p>Annual membership dues for the year ending June {row.year}.</p>}
         {supportingGroups.length>0 && <><h3>Supporting documents</h3><SupportingDocuments groups={supportingGroups}/></>}
       </section>

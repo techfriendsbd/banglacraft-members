@@ -5,7 +5,7 @@ import pg from "pg";
 import WebSocket from "ws";
 import { POST as paymentReturn } from "../app/api/payments/[event]/route";
 import { cardTestAmount } from "../lib/catalog";
-import { issueRequests } from "../lib/certificates";
+import { issue, issueRequests } from "../lib/certificates";
 import type { Account } from "../lib/db";
 import { cashAction, gatewayNotification, membershipSandboxReturn, membershipSandboxVerification, startMembershipSandbox, startPayment } from "../lib/payments";
 import { report } from "../lib/read-model";
@@ -1410,6 +1410,112 @@ test("letter request updates conditional field errors as the purpose changes",as
   await activity.fill("Synthetic handicraft exports");
   await expect(activity).not.toHaveAttribute("aria-invalid","true");
   await expect(page.getByLabel("Intended use and circular reference")).toHaveAttribute("aria-invalid","true");
+});
+
+test("Letter of Certification requires a verified BDT 1,000 gateway payment before release",async ({page,browser},testInfo)=>{
+  await serviceMember(page);
+  await page.goto("/services/letter");
+  await expect(page.getByText("The service fee is ৳1,000.",{exact:false})).toBeVisible();
+  await page.goto("/portal/new/letter");
+  await expect(page.getByText("Pay ৳1,000 through SSLCommerz after approval",{exact:false})).toBeVisible();
+  await page.getByLabel("Purpose").selectOption("Other");
+  await page.getByLabel("Reason in your own words").fill("Synthetic request to confirm association membership.");
+  await page.getByRole("button",{name:"Submit request"}).click();
+  await expect(page).toHaveURL(/\/portal\/request\/[a-f0-9-]+$/);
+  const path = new URL(page.url()).pathname;
+  const id = path.split("/").at(-1)!;
+  const office = await browser.newPage({baseURL:base});
+  await staff(office,"STAFF002");
+  const draft = "This letter certifies the membership of the synthetic craft business.";
+  await api(office.request,"decision",{id,action:"advance",reference:"TEST-LETTER",prose:draft});
+  await api(office.request,"decision",{id,action:"advance"});
+  await api(office.request,"decision",{id,action:"advance",amount:1});
+  await page.reload();
+  await expect(page.getByText("Awaiting Payment",{exact:true})).toBeVisible();
+  await expect(page.locator(".payment-panel").getByText("৳1,000",{exact:true})).toBeVisible();
+  const download = page.getByRole("link",{name:"Download Letter of Certification"});
+  await expect(download).toHaveCount(0);
+  await expect(page.getByText(draft,{exact:true})).toHaveCount(0);
+  await api(office.request,"cash",{id,action:"record",amount:1000},409);
+  await api(page.request,"decision",{id,action:"retry"},403);
+  await db.query("update requests set state='issuing' where id=$1",[id]);
+  try {
+    await expect(issue(id)).rejects.toMatchObject({status:409});
+  } finally {
+    await db.query("update requests set state='payment' where id=$1",[id]);
+  }
+
+  const {rows:[account]} = await db.query<Account>("select * from accounts where username='0001'");
+  await db.query("update companies set profile=profile||'{\"phone\":\"01712345678\"}'::jsonb where id=$1",[account.company_id]);
+  const config = { PORTAL_TEST:"0",PORTAL_OPEN:"1",SSL_MODE:"live-test",SSL_LIVE_STORE:"synthetic",
+    SSL_LIVE_PASSWORD:"synthetic",SSL_TEST_REQUESTS:"",SMTP_URL:"",LETTER_SIGNERS:"secretary",
+    SECRETARY_SIGNATURE:"fixtures/development/letter-secretary-sample.png",OFFICIAL_SEAL:"" };
+  const previousConfig = Object.keys(config).map(key => [key,process.env[key]] as const);
+  Object.assign(process.env,config);
+  let tran = "";
+  const checkout = "https://pay.sslcommerz.com/sample";
+  mock.method(globalThis,"fetch",(input:URL | string, init?:RequestInit) => {
+    const url = new URL(input);
+    expect(url.hostname).toBe("securepay.sslcommerz.com");
+    if (url.pathname.endsWith("/api.php")) {
+      const payload = init?.body as URLSearchParams;
+      expect(payload.get("total_amount")).toBe("1000");
+      expect(payload.get("currency")).toBe("BDT");
+      expect(payload.has("multi_card_name")).toBe(false);
+      tran = payload.get("tran_id")!;
+      return Promise.resolve(Response.json({status:"SUCCESS",GatewayPageURL:checkout,sessionkey:"sample-session"}));
+    }
+    if (url.pathname.endsWith("merchantTransIDvalidationAPI.php")) {
+      return Promise.resolve(Response.json({APIConnect:"DONE",status:"CANCELLED",tran_id:tran,sessionkey:"sample-session"}));
+    }
+    const validation = url.searchParams.get("val_id");
+    return Promise.resolve(Response.json({status:"VALID",tran_id:tran,amount:validation === "wrong-amount" ? "10" : "1000",
+      currency:"BDT",risk_level:validation === "flagged-payment" ? "1" : "0",bank_tran_id:"sample-bank-reference"}));
+  });
+  try {
+    await expect(startPayment(account,{id})).rejects.toMatchObject({status:503});
+    process.env.OFFICIAL_SEAL = "fixtures/development/letter-seal-sample.png";
+    expect(await startPayment(account,{id,amount:10})).toEqual({path:checkout});
+    expect(await startPayment(account,{id})).toEqual({path:checkout});
+    const form = new FormData();
+    form.set("tran_id",tran);
+    expect(await gatewayNotification("cancel",form)).toEqual({path,issuingIds:[]});
+    expect(await startPayment(account,{id})).toEqual({path:checkout});
+    form.set("tran_id",tran);
+    form.set("val_id","wrong-amount");
+    expect(await gatewayNotification("success",form)).toEqual({path,issuingIds:[]});
+    form.set("val_id","flagged-payment");
+    expect(await gatewayNotification("ipn",form)).toEqual({path,issuingIds:[]});
+    expect((await db.query("select state,amount from requests where id=$1",[id])).rows).toEqual([{state:"payment",amount:1000}]);
+    expect((await db.query("select id from certificates where request_id=$1",[id])).rows).toEqual([]);
+    const {rows:[payment]} = await db.query("select id,stage,gateway_test_amount from payments where gateway_id=$1",[tran]);
+    expect(payment).toMatchObject({stage:"risk review",gateway_test_amount:null});
+    await page.reload();
+    await expect(download).toHaveCount(0);
+    await expect(page.getByText("Your payment is being reviewed.",{exact:false})).toBeVisible();
+
+    const {rows:[approver]} = await db.query<Account>("select * from accounts where staff_username='STAFF002'");
+    const {issuingIds} = await cashAction(approver,{id,payment:payment.id,action:"clear-risk",note:"Synthetic customer verified"});
+    expect(issuingIds).toEqual([id]);
+    await issue(id);
+    expect((await gatewayNotification("success",form)).issuingIds).toEqual([]);
+    expect((await db.query("select stage,amount from payments where request_id=$1 order by created_at",[id])).rows)
+      .toEqual([{stage:"cancelled",amount:1000},{stage:"credited",amount:1000}]);
+  } finally {
+    mock.restoreAll();
+    for (const [key,value] of previousConfig) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+  await page.reload();
+  const downloadPath = (await download.getAttribute("href"))!;
+  const pdf = await page.request.get(downloadPath);
+  expect(pdf.status()).toBe(200);
+  expect(pdf.headers()["content-type"]).toBe("application/pdf");
+  expect((await pdf.body()).subarray(0,5).toString()).toBe("%PDF-");
+  await testInfo.attach("Letter of Certification",{body:await pdf.body(),contentType:"application/pdf"});
+  await office.close();
 });
 
 test("membership submission compresses large uploads and retains readable pages", async ({page}) => {

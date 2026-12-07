@@ -45,7 +45,7 @@ Members sign in with their four-digit ID or verified email address and password.
 | `PORTAL_OPEN=1` | Enable member sign-in and applicant registration after activation checks. |
 | `PORTAL_CASH_INCENTIVE=1` | With `PORTAL_OPEN` unset, enable Cash Incentive and its supporting profile and signature updates for verified members. |
 | `SMTP_URL`, `MAIL_FROM`, `ENQUIRY_TO` | Private SMTP transport, sender (defaults to `info@banglacraft.org`), and Secretariat enquiry inbox. Verify delivery from the Google Workspace sender before opening registration. |
-| `SSL_MODE` | Use `sandbox` for testbox verification, `live-test` for authorized two-digit live checkout, or `live` for full-price checkout after handover. Leave unset to use staff-recorded office cash. |
+| `SSL_MODE` | Use `sandbox` for testbox verification, `live-test` for authorized two-digit live checkout, or `live` for full-price checkout after handover. Letter of Certification checkout charges BDT 1,000 on the live store in either live mode. Leave unset to use staff-recorded office cash where offered. |
 | `SSL_CALLBACK_ORIGIN` | HTTPS origin for SSLCommerz return and IPN URLs. Defaults to the portal origin. Browser returns still redirect to the portal origin. |
 | `SSL_TEST_REQUESTS` | Comma-separated request UUIDs for two-digit payment tests. Required for `live-test` checkout and optional in `sandbox`. Every request in a cart must be designated. |
 | `SSL_TEST_CARD_CHANNEL` | Direct card channel for sandbox and other service tests. Defaults to `visacard`. Use `mastercard` or `amexcard` for those cards. Live membership tests use SSLCommerz’s payment-method chooser. |
@@ -53,7 +53,8 @@ Members sign in with their four-digit ID or verified email address and password.
 | `SSL_TEST_STORE`, `SSL_TEST_PASSWORD` | Testbox credentials. |
 | `SSL_LIVE_STORE`, `SSL_LIVE_PASSWORD` | Live credentials. |
 | `SECRETARY_SIGNATURE`, `PRESIDENT_SIGNATURE`, `OFFICIAL_SEAL` | Absolute paths under `/run/banglacraft` to the approved JPEG or PNG files. The container reads them from the VPS's private directory. |
-| `LETTER_SIGNERS`, `ORIGIN_SIGNERS` | Approved designation for each service, one of `secretary`, `president`, or `both`. |
+| `LETTER_SIGNERS` | Set to the sole approved signatory, `secretary` or `president`. Letter of Certification checkout requires the configured signature and official seal to be readable. |
+| `ORIGIN_SIGNERS` | Approved designation, one of `secretary`, `president`, or `both`. |
 | `ORIGIN_FEE` | Approved Certificate of Origin fee in whole BDT. Set to `0` if approved as free. |
 | `OLLAMA_URL`, `OLLAMA_MODEL` | Optional internal Ollama endpoint for assisted letter drafting. The default model name is `qwen2.5:3b`. |
 
