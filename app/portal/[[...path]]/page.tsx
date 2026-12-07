@@ -4,7 +4,7 @@ import { Bell, Building2, ClipboardList, Download, FileCheck2, HandCoins, Layers
 import { accountHome, currentAccount, currentGuestAccount, manualVerificationCode, minimumPasswordLength } from "../../../lib/auth";
 import { certificateName } from "../../../lib/certificates";
 import { cashDeclarationThreshold } from "../../../lib/cash-settings";
-import { fiscalYear, forms, letterCertificationFee, moneyLabel, titles } from "../../../lib/catalog";
+import { fiscalYear, forms, gatewayCertificateFee, gatewayCertificateKinds, moneyLabel, titles } from "../../../lib/catalog";
 import { hasRole, InputError, isSuperAdmin, isoDate, manualTesting, portalAccountAllowed, portalMode, query, reference, requestOpen, type Account, type PortalRequest } from "../../../lib/db";
 import { displayFormDate, parseFormDate } from "../../../lib/field-validation";
 import { cashIncentiveCart, cashIncentivePayment, certificates, notifications, officeQueue, openMembershipApplication, recent, report, requestDetails } from "../../../lib/read-model";
@@ -325,8 +325,8 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
       if (id==="letter") Object.assign(initial,{ representative:account.name,title:member.profile.title || "" });
     }
     const threshold = id==="cash-incentive" ? await cashDeclarationThreshold() : null;
-    return <><Heading title={titles[id]} sub={id==="enquiry" ? officeAddress : id==="letter"
-      ? `Pay ৳${moneyLabel(letterCertificationFee)} through SSLCommerz after approval to download your signed letter.`
+    return <><Heading title={titles[id]} sub={id==="enquiry" ? officeAddress : gatewayCertificateKinds.includes(id)
+      ? `Pay ৳${moneyLabel(gatewayCertificateFee)} through SSLCommerz after approval to download the signed PDF.`
       : "Complete the required fields and save your progress at any time."}/><RequestForm kind={id} initial={initial} declarationThreshold={threshold}/></>;
   }
   if (screen==="request" && id && (!action || action==="edit")) {

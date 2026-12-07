@@ -1,7 +1,7 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import { sql } from "drizzle-orm";
 import { Pool, type PoolClient, type QueryResultRow } from "pg";
-import { letterCertificationFee } from "./catalog";
+import { gatewayCertificateFee, gatewayCertificateKinds } from "./catalog";
 
 const globalDb = globalThis as typeof globalThis & { banglacraftPool?: Pool };
 const pool = globalDb.banglacraftPool ??= new Pool({ max: 12, connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 5000 });
@@ -162,11 +162,11 @@ export function migrate() {
         subject text not null, body text not null, created_at timestamptz not null default now()
       );
     `);
-    // A letter approved under the former free workflow may still be waiting for issuance.
+    // A document approved under the former free workflow may still be waiting for issuance.
     await tx.execute(sql`
       with awaiting_payment as (
-        update requests set state='payment',amount=${letterCertificationFee},updated_at=now()
-        where kind='letter' and state='issuing' and amount=0
+        update requests set state='payment',amount=${gatewayCertificateFee},updated_at=now()
+        where kind in (${sql.join(gatewayCertificateKinds.map(kind => sql`${kind}`),sql`, `)}) and state='issuing' and amount=0
         returning id,company_id,account_id,amount
       ), history as (
         insert into audit(request_id,company_id,role,action,detail)
@@ -174,7 +174,7 @@ export function migrate() {
           jsonb_build_object('fromState','issuing','toState','payment','amount',amount) from awaiting_payment
       )
       insert into notifications(account_id,request_id,message)
-      select account_id,id,'Your Letter of Certification was approved. Payment is due.' from awaiting_payment
+      select account_id,id,'Your request was approved. Payment is due.' from awaiting_payment
     `);
   }).catch((error) => { ready = undefined; throw error; });
 }

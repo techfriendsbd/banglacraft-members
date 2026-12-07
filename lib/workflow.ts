@@ -1,7 +1,7 @@
 import type { PoolClient } from "pg";
 import { hashPassword, mail, mailConfigured, temporaryPassword, validEmail } from "./auth";
 import {
-  cashExporterDeclaration, defaultTariff, documents, fiscalYear, forms, goodsFields, legacyMembershipFields, legacyOriginFields, letterCertificationFee,
+  cashExporterDeclaration, defaultTariff, documents, fiscalYear, forms, gatewayCertificateFee, gatewayCertificateKinds, goodsFields, legacyMembershipFields, legacyOriginFields,
   annualMembershipDues, membershipExports, membershipJoiningFee, membershipProducts, titles, type Field,
 } from "./catalog";
 import { hasMembershipAttachment, membershipRowHasData, type MembershipAttachment } from "./membership-validation";
@@ -298,13 +298,11 @@ export async function updateRequest(account: Account, body: Record<string, unkno
       ]);
       summary = { reference:ref,prose };
     }
-    if (row.kind === "origin" && row.state === "approver") {
-      const fee = process.env.ORIGIN_FEE || (process.env.PORTAL_TEST === "1" ? "0" : "");
-      check(/^[0-9]{1,6}$/.test(fee) && Number(fee) <= 500000,"The Certificate of Origin fee is pending confirmation.",409);
-      amount = Number(fee);
+    if (row.state === "approver" && gatewayCertificateKinds.includes(row.kind)) {
+      amount = gatewayCertificateFee;
+      state = "payment";
     }
-    if (row.state === "approver" && row.kind === "letter") amount = letterCertificationFee;
-    if (row.state === "approver" && (row.kind === "letter" || row.kind === "cash-incentive" || (row.kind === "origin" && amount > 0))) state = "payment";
+    if (row.state === "approver" && row.kind === "cash-incentive") state = "payment";
     if (row.state === "approver" && row.kind === "enquiry") state = "completed";
     if (row.state === "reviewer") summary = { ...summary,review:"Forwarded by Reviewer" };
     if (row.kind === "profile" && row.state === "approver") {

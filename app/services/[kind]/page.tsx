@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { documents, forms, letterCertificationFee, moneyLabel, services } from "../../../lib/catalog";
+import { documents, forms, gatewayCertificateFee, gatewayCertificateKinds, moneyLabel, services } from "../../../lib/catalog";
 import { requestOpen } from "../../../lib/db";
 import { ServiceIcon, T } from "../../ui/common";
 import { PublicFrame } from "../../ui/public";
@@ -17,7 +17,7 @@ export default async function ServicePage({ params }: {params:Promise<{kind:stri
     {documents[kind]?.length ? <><h3>Supporting documents</h3><ul className="checklist">{documents[kind].map(doc=><li key={doc.key}>{doc.label}</li>)}</ul></> : null}</section>
     <aside className="panel"><h2>Before you start</h2><p>Sign in with an active Banglacraft membership and keep your annual dues current.</p>
       {kind === "cash-incentive" && <p>Upload your authorized signature through Update Profile. Banglacraft reviews each application separately. You can pay approved charges together from the Cash Incentive cart.</p>}
-      {kind === "letter" && <p>The service fee is ৳{moneyLabel(letterCertificationFee)}. Pay through SSLCommerz after approval to download your signed letter.</p>}
+      {gatewayCertificateKinds.includes(kind) && <p>The service fee is ৳{moneyLabel(gatewayCertificateFee)}. Pay through SSLCommerz after approval to download the signed PDF.</p>}
       {kind === "noc" && <p>This service is free for members whose dues are current.</p>}
       {requestOpen(kind) ? <Link className="btn" href={`/portal/new/${kind}`}>Sign in to request</Link> :
         <p className="notice">Online requests for this service are currently unavailable.</p>}</aside></div>

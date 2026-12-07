@@ -1,8 +1,8 @@
 import Link from "next/link";
 import { Download, ShieldCheck } from "lucide-react";
-import { certificateName, letterSigningReady } from "../../lib/certificates";
+import { certificateName, certificateSigningReady } from "../../lib/certificates";
 import {
-  cardTestAmount, documents, forms, legacyMembershipFields, legacyOriginFields, membershipActivities, membershipActivityLabel, membershipExports,
+  cardTestAmount, documents, forms, gatewayCertificateKinds, legacyMembershipFields, legacyOriginFields, membershipActivities, membershipActivityLabel, membershipExports,
   membershipProductionFields, membershipProducts, membershipSignatureLabel, moneyLabel, titles, type Field,
 } from "../../lib/catalog";
 import { hasRole, isoDate, reference, requestOpen, type Account, type PortalRequest } from "../../lib/db";
@@ -87,7 +87,7 @@ async function MembershipPayment({ details,publicApplication,sandboxOutcome }: {
   </section>;
 }
 
-async function LetterCheckout({ details }: { details:Awaited<ReturnType<typeof requestDetails>> }) {
+async function CertificateCheckout({ details }: { details:Awaited<ReturnType<typeof requestDetails>> }) {
   const {row,payments} = details;
   const checkout = payments.find(payment => payment.active_online);
   if (checkout?.stage === "risk review") {
@@ -97,8 +97,8 @@ async function LetterCheckout({ details }: { details:Awaited<ReturnType<typeof r
     return <p className="muted"><AwaitIssuance/>An online payment is in progress.</p>;
   }
   const method = checkoutMethod(row.id,row.kind);
-  if (!method || !await letterSigningReady()) {
-    return <p className="muted">Online payment for this letter is temporarily unavailable. Contact the Secretariat for an update.</p>;
+  if (!method || !await certificateSigningReady(row.kind)) {
+    return <p className="muted">Online payment is temporarily unavailable for this service. Contact the Secretariat for an update.</p>;
   }
   return <CheckoutForm method={method} id={row.id} amount={row.amount}
     label={checkout ? "Resume SSLCommerz payment" : "Pay with SSLCommerz"}/>;
@@ -141,6 +141,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
   const requestPath = publicApplication ? "/portal/application" : "/portal/request";
   const cashIncentive = row.kind==="cash-incentive";
   const letter = row.kind==="letter";
+  const gatewayCertificate = gatewayCertificateKinds.includes(row.kind);
   const membership = row.kind==="membership";
   const supportingGroups: SupportingGroup[] = cashIncentive ? [
     ...(row.signature ? [{ files:[{ name:"Cash Incentive review PDF",mime:"application/pdf",href:`/api/files/${row.id}?type=preview` }] }] : []),
@@ -169,7 +170,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
   const paidMembership = membership && !staff && payments.some(payment=>payment.stage==="credited");
   const membershipReview = row.state==="issuing" || row.state==="issued" ? membershipSteps.length :
     membershipSteps.findIndex(step=>step.state===row.state);
-  const recordCash = staff && !letter && hasRole(account,"operator") && !limited && row.state==="payment" &&
+  const recordCash = staff && !gatewayCertificate && hasRole(account,"operator") && !limited && row.state==="payment" &&
     !payments.some(p=>["recorded","reviewed","risk review","credited"].includes(p.stage) || ((cashIncentive || membership) && p.active_online));
   return <><Link href={publicApplication ? "/membership" : staff ? "/portal/office" : "/portal/requests"} className="text-link">{publicApplication ? "Become a member" : staff ? "All work items" : "All requests"}</Link>
     <div className="workspace-title"><div><p className="eyebrow">{reference(row.id)}</p><h1>{titles[row.kind]}</h1></div>
@@ -187,8 +188,8 @@ export function RecordView({ details, account, sandboxOutcome }: {
     {paidMembership && membershipReview>=0 && <section className="panel"><MembershipProgress step={membershipReview}/></section>}
     {row.state==="payment" && !membershipPayment && <div className="panel payment-panel"><div><h2>Payment due</h2><p className="amount">৳{moneyLabel(row.amount)}</p>
       {row.kind==="renewal" && <p className="muted">Membership year ending June {row.year}</p>}
-      {letter && <p className="muted">The signed letter will be available after SSLCommerz payment is verified.</p>}</div>
-      {!staff && requestOpen(row.kind) && (letter ? <LetterCheckout details={details}/> :
+      {gatewayCertificate && <p className="muted">The signed PDF will be available after SSLCommerz payment is verified.</p>}</div>
+      {!staff && requestOpen(row.kind) && (gatewayCertificate ? <CertificateCheckout details={details}/> :
         cashIncentive ? <Link className="btn" href="/portal/cart">View Cash Incentive cart</Link> : method ?
         <CheckoutForm method={method} id={row.id} amount={row.amount} publicApplication={publicApplication}/> : <p className="muted">Contact the Secretariat to pay at the Banglacraft office.</p>)}</div>}
     {(row.summary.fob || limited) && <section className="panel"><h2>Approval summary</h2><dl className="fee-list">

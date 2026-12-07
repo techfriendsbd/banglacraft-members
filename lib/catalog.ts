@@ -1,4 +1,5 @@
-export const letterCertificationFee = 1000;
+export const gatewayCertificateKinds: readonly string[] = ["letter","origin"];
+export const gatewayCertificateFee = 1000;
 
 export const services = [
   { key: "cash-incentive", name: "Cash Incentive Certificate", bn: "নগদ সহায়তা সনদ", description: "Apply for certification of export proceeds and locally sourced inputs.", icon: "coins" },

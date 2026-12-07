@@ -4,7 +4,7 @@ import { mock } from "node:test";
 import pg from "pg";
 import WebSocket from "ws";
 import { POST as paymentReturn } from "../app/api/payments/[event]/route";
-import { cardTestAmount } from "../lib/catalog";
+import { cardTestAmount, titles } from "../lib/catalog";
 import { issue, issueRequests } from "../lib/certificates";
 import type { Account } from "../lib/db";
 import { cashAction, gatewayNotification, membershipSandboxReturn, membershipSandboxVerification, startMembershipSandbox, startPayment } from "../lib/payments";
@@ -1327,7 +1327,7 @@ async function verifyCashIncentiveCheckout(page:Page,first:string,second:string,
   }
 }
 
-test("Certificate of Origin captures Form A references and preserves earlier request data",async ({page,browser},testInfo)=>{
+test("Certificate of Origin preserves Form A data and requires verified payment before release",async ({page,browser},testInfo)=>{
   await serviceMember(page);
   const data = {
     epb:"EPB-TEST-1",epbRegistration:"EPB-REG-2",exporter:"Synthetic Loom Exporter",exporterAddress:"Test Lane, Dhaka",
@@ -1337,7 +1337,10 @@ test("Certificate of Origin captures Form A references and preserves earlier req
     bin:"BIN-TEST-8",shippingBill:"SB-TEST-9",shippingBillDate:"2026-11-19",origin:"P",hs:"420292",weight:"120 kg",netWeight:"110 kg",
     quantity:"250 pieces",invoice:"INV-TEST-10",invoiceDate:"2026-11-18",
   };
+  await page.goto("/services/origin");
+  await expect(page.getByText("The service fee is ৳1,000.",{exact:false})).toBeVisible();
   await page.goto("/portal/new/origin");
+  await expect(page.getByText("Pay ৳1,000 through SSLCommerz after approval",{exact:false})).toBeVisible();
   await expect(page.getByRole("heading",{name:"3. Means of transport and route"})).toBeVisible();
   await expect(page.getByLabel("Place of declaration")).toHaveCount(0);
   for (const [name,value] of Object.entries(data)) await page.locator(`[name="${name}"]`).fill(value);
@@ -1359,7 +1362,8 @@ test("Certificate of Origin captures Form A references and preserves earlier req
   await expect(page.getByLabel("Invoice date")).toHaveValue("18/11/2026");
   const office = await browser.newPage({baseURL:base});
   await staff(office,"STAFF002");
-  await approveService(office,id,"Certificate of Origin",testInfo);
+  for (const _stage of ["operator","reviewer","approver"]) await api(office.request,"decision",{id,action:"advance",amount:1});
+  await verifyCertificateCheckout(page,office,id,"origin",testInfo);
   await office.close();
 });
 
@@ -1431,11 +1435,19 @@ test("Letter of Certification requires a verified BDT 1,000 gateway payment befo
   await api(office.request,"decision",{id,action:"advance"});
   await api(office.request,"decision",{id,action:"advance",amount:1});
   await page.reload();
+  await expect(page.getByText(draft,{exact:true})).toHaveCount(0);
+  await verifyCertificateCheckout(page,office,id,"letter",testInfo);
+  await office.close();
+});
+
+async function verifyCertificateCheckout(page:Page,office:Page,id:string,kind:"letter" | "origin",testInfo:TestInfo) {
+  const title = titles[kind];
+  const path = `/portal/request/${id}`;
+  await page.goto(path);
   await expect(page.getByText("Awaiting Payment",{exact:true})).toBeVisible();
   await expect(page.locator(".payment-panel").getByText("৳1,000",{exact:true})).toBeVisible();
-  const download = page.getByRole("link",{name:"Download Letter of Certification"});
+  const download = page.getByRole("link",{name:`Download ${title}`});
   await expect(download).toHaveCount(0);
-  await expect(page.getByText(draft,{exact:true})).toHaveCount(0);
   await api(office.request,"cash",{id,action:"record",amount:1000},409);
   await api(page.request,"decision",{id,action:"retry"},403);
   await db.query("update requests set state='issuing' where id=$1",[id]);
@@ -1448,8 +1460,9 @@ test("Letter of Certification requires a verified BDT 1,000 gateway payment befo
   const {rows:[account]} = await db.query<Account>("select * from accounts where username='0001'");
   await db.query("update companies set profile=profile||'{\"phone\":\"01712345678\"}'::jsonb where id=$1",[account.company_id]);
   const config = { PORTAL_TEST:"0",PORTAL_OPEN:"1",SSL_MODE:"live-test",SSL_LIVE_STORE:"synthetic",
-    SSL_LIVE_PASSWORD:"synthetic",SSL_TEST_REQUESTS:"",SMTP_URL:"",LETTER_SIGNERS:"secretary",
-    SECRETARY_SIGNATURE:"fixtures/development/letter-secretary-sample.png",OFFICIAL_SEAL:"" };
+    SSL_LIVE_PASSWORD:"synthetic",SSL_TEST_REQUESTS:"",SMTP_URL:"",LETTER_SIGNERS:"secretary",ORIGIN_SIGNERS:"both",
+    SECRETARY_SIGNATURE:"fixtures/development/letter-secretary-sample.png",
+    PRESIDENT_SIGNATURE:"fixtures/development/letter-president-sample.png",OFFICIAL_SEAL:"" };
   const previousConfig = Object.keys(config).map(key => [key,process.env[key]] as const);
   Object.assign(process.env,config);
   let tran = "";
@@ -1462,6 +1475,7 @@ test("Letter of Certification requires a verified BDT 1,000 gateway payment befo
       expect(payload.get("total_amount")).toBe("1000");
       expect(payload.get("currency")).toBe("BDT");
       expect(payload.has("multi_card_name")).toBe(false);
+      expect(payload.get("product_name")).toContain(title);
       tran = payload.get("tran_id")!;
       return Promise.resolve(Response.json({status:"SUCCESS",GatewayPageURL:checkout,sessionkey:"sample-session"}));
     }
@@ -1475,6 +1489,10 @@ test("Letter of Certification requires a verified BDT 1,000 gateway payment befo
   try {
     await expect(startPayment(account,{id})).rejects.toMatchObject({status:503});
     process.env.OFFICIAL_SEAL = "fixtures/development/letter-seal-sample.png";
+    if (kind === "origin") {
+      await expect(startPayment(account,{id})).rejects.toMatchObject({status:503});
+      process.env.ORIGIN_SIGNERS = "president";
+    }
     expect(await startPayment(account,{id,amount:10})).toEqual({path:checkout});
     expect(await startPayment(account,{id})).toEqual({path:checkout});
     const form = new FormData();
@@ -1484,19 +1502,23 @@ test("Letter of Certification requires a verified BDT 1,000 gateway payment befo
     form.set("tran_id",tran);
     form.set("val_id","wrong-amount");
     expect(await gatewayNotification("success",form)).toEqual({path,issuingIds:[]});
-    form.set("val_id","flagged-payment");
-    expect(await gatewayNotification("ipn",form)).toEqual({path,issuingIds:[]});
     expect((await db.query("select state,amount from requests where id=$1",[id])).rows).toEqual([{state:"payment",amount:1000}]);
     expect((await db.query("select id from certificates where request_id=$1",[id])).rows).toEqual([]);
-    const {rows:[payment]} = await db.query("select id,stage,gateway_test_amount from payments where gateway_id=$1",[tran]);
-    expect(payment).toMatchObject({stage:"risk review",gateway_test_amount:null});
-    await page.reload();
-    await expect(download).toHaveCount(0);
-    await expect(page.getByText("Your payment is being reviewed.",{exact:false})).toBeVisible();
-
-    const {rows:[approver]} = await db.query<Account>("select * from accounts where staff_username='STAFF002'");
-    const {issuingIds} = await cashAction(approver,{id,payment:payment.id,action:"clear-risk",note:"Synthetic customer verified"});
-    expect(issuingIds).toEqual([id]);
+    if (kind === "letter") {
+      form.set("val_id","flagged-payment");
+      expect(await gatewayNotification("ipn",form)).toEqual({path,issuingIds:[]});
+      const {rows:[payment]} = await db.query("select id,stage,gateway_test_amount from payments where gateway_id=$1",[tran]);
+      expect(payment).toMatchObject({stage:"risk review",gateway_test_amount:null});
+      await page.reload();
+      await expect(download).toHaveCount(0);
+      await expect(page.getByText("Your payment is being reviewed.",{exact:false})).toBeVisible();
+      const {rows:[approver]} = await db.query<Account>("select * from accounts where staff_username='STAFF002'");
+      const {issuingIds} = await cashAction(approver,{id,payment:payment.id,action:"clear-risk",note:"Synthetic customer verified"});
+      expect(issuingIds).toEqual([id]);
+    } else {
+      form.set("val_id","verified-payment");
+      expect(await gatewayNotification("ipn",form)).toEqual({path,issuingIds:[id]});
+    }
     await issue(id);
     expect((await gatewayNotification("success",form)).issuingIds).toEqual([]);
     expect((await db.query("select stage,amount from payments where request_id=$1 order by created_at",[id])).rows)
@@ -1514,9 +1536,8 @@ test("Letter of Certification requires a verified BDT 1,000 gateway payment befo
   expect(pdf.status()).toBe(200);
   expect(pdf.headers()["content-type"]).toBe("application/pdf");
   expect((await pdf.body()).subarray(0,5).toString()).toBe("%PDF-");
-  await testInfo.attach("Letter of Certification",{body:await pdf.body(),contentType:"application/pdf"});
-  await office.close();
-});
+  await testInfo.attach(title,{body:await pdf.body(),contentType:"application/pdf"});
+}
 
 test("membership submission compresses large uploads and retains readable pages", async ({page}) => {
   await page.setExtraHTTPHeaders({"x-forwarded-for":"192.0.2.27"});
