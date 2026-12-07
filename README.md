@@ -45,7 +45,7 @@ Members sign in with their four-digit ID or verified email address and password.
 | `PORTAL_OPEN=1` | Enable member sign-in and applicant registration after activation checks. |
 | `PORTAL_CASH_INCENTIVE=1` | With `PORTAL_OPEN` unset, enable Cash Incentive and its supporting profile and signature updates for verified members. |
 | `SMTP_URL`, `MAIL_FROM`, `ENQUIRY_TO` | Private SMTP transport, sender (defaults to `info@banglacraft.org`), and Secretariat enquiry inbox. Verify delivery from the Google Workspace sender before opening registration. |
-| `SSL_MODE` | Use `sandbox` for testbox verification, `live-test` for authorized two-digit live checkout, or `live` for full-price checkout after handover. Letter of Certification and Certificate of Origin each charge BDT 1,000 on the live store in either live mode. Leave unset to use staff-recorded office cash where offered. |
+| `SSL_MODE` | Use `sandbox` for testbox verification, `live-test` for authorized two-digit live checkout, or `live` for full-price checkout after handover. Letter of Certification and Certificate of Origin each charge BDT 1,000. No Objection Certificate charges BDT 500. Each uses the live store in either live mode. Leave unset to use staff-recorded office cash where offered. |
 | `SSL_CALLBACK_ORIGIN` | HTTPS origin for SSLCommerz return and IPN URLs. Defaults to the portal origin. Browser returns still redirect to the portal origin. |
 | `SSL_TEST_REQUESTS` | Comma-separated request UUIDs for two-digit payment tests. Required for `live-test` checkout and optional in `sandbox`. Every request in a cart must be designated. |
 | `SSL_TEST_CARD_CHANNEL` | Direct card channel for sandbox and other service tests. Defaults to `visacard`. Use `mastercard` or `amexcard` for those cards. Live membership tests use SSLCommerz’s payment-method chooser. |
@@ -55,9 +55,13 @@ Members sign in with their four-digit ID or verified email address and password.
 | `SECRETARY_SIGNATURE`, `PRESIDENT_SIGNATURE`, `OFFICIAL_SEAL` | Absolute paths under `/run/banglacraft` to the approved JPEG or PNG files. The container reads them from the VPS's private directory. |
 | `LETTER_SIGNERS` | Set to the sole approved signatory, `secretary` or `president`. Letter of Certification checkout requires the configured signature and official seal to be readable. |
 | `ORIGIN_SIGNERS` | Set to `secretary`, or `president` when the Secretary is absent. Certificate of Origin checkout requires that single signature and the official seal. |
+| `NOC_SIGNERS` | Defaults to `secretary`. Set to `president` when the Secretary is absent. NOC checkout requires that single signature and the official seal. |
 | `OLLAMA_URL`, `OLLAMA_MODEL` | Optional internal Ollama endpoint for assisted letter drafting. The default model name is `qwen2.5:3b`. |
+| `NOC_OLLAMA_URL`, `NOC_OLLAMA_MODEL` | Private Ollama endpoint and vision model for drafting NOCs from application attachments. The default model is `qwen2.5vl:3b`. |
 
 Give the private signing directory and files read access for the container’s `node` group (GID 1000). Keep the configuration file readable only by the deployment administrator.
+
+Start the private NOC drafting service with `docker compose -f deploy/compose.ollama.yaml up -d` on the portal host after the portal network exists. Pull the model with `docker compose -f deploy/compose.ollama.yaml exec ollama ollama pull qwen2.5vl:3b` and set `NOC_OLLAMA_URL=http://ollama:11434` in the portal runtime. Back Office generates an editable draft from the signed application and attachments. Staff review the draft before approval and payment.
 
 The readiness route initializes the PostgreSQL schema. Import the authorized register after readiness, with the private CSV supplied on stdin. The import requires IDs 0001–0674, retains source fields, and leaves account activation and dues verification to the Secretariat. It skips already imported IDs.
 

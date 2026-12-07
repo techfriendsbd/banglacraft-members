@@ -1,11 +1,11 @@
-export const gatewayCertificateKinds: readonly string[] = ["letter","origin"];
-export const gatewayCertificateFee = 1000;
+export const gatewayCertificateFees = new Map([["letter",1000],["origin",1000],["noc",500]]);
+export const gatewayCertificateKinds = [...gatewayCertificateFees.keys()];
 
 export const services = [
   { key: "cash-incentive", name: "Cash Incentive Certificate", bn: "নগদ সহায়তা সনদ", description: "Apply for certification of export proceeds and locally sourced inputs.", icon: "coins" },
   { key: "origin", name: "Certificate of Origin", bn: "উৎপত্তি সনদ", description: "Request a GSP Form A certificate for an export shipment.", icon: "globe" },
   { key: "letter", name: "Letter of Certification", bn: "প্রত্যয়নপত্র", description: "Request an association letter for an event, financing, or another purpose.", icon: "letter" },
-  { key: "noc", name: "No Objection Certificate", bn: "অনাপত্তি সনদ", description: "Request clearance for returnable materials imported under bond.", icon: "shield" },
+  { key: "noc", name: "No Objection Certificate", bn: "অনাপত্তি সনদ", description: "Submit a signed application and supporting documents for Secretariat review.", icon: "shield" },
 ] as const;
 
 export type Field = { key: string; label: string; type?: string; optional?: boolean; options?: string[] };
@@ -15,6 +15,8 @@ const note = (key: string, label: string, optional = false) => field(key, label,
 const date = (key: string, label: string, optional = false) => field(key, label, "date", optional);
 const money = (key: string, label: string) => field(key, label, "decimal");
 const choice = (key: string, label: string, options: string[]): Field => ({ key, label, options });
+export const nocAttachmentApplication = "Signed application and supporting documents";
+export const nocBondedApplication = "Bonded import with shipment details";
 
 export const membershipFirmFields = [
   field("company", "1. Name of the firm (block letters)"),
@@ -106,7 +108,8 @@ export const forms: Record<string, Section[]> = {
     { title: "Event or financing details", fields: [field("representative", "Representative name", "text", true), field("title", "Representative title", "text", true), field("passport", "Passport details", "text", true), field("event", "Event and destination", "text", true), note("business", "Business and export activity", true), note("finance", "Intended use and circular reference", true)] },
   ],
   noc: [
-    { title: "Applicant and processing contract", fields: [field("exporter", "Applicant"), note("exporterAddress", "Applicant address", true), field("bond", "Bond licence number"), date("bondDate", "Bond licence date", true), note("beneficiary", "Beneficiary details"), field("contract", "Processing contract number"), date("contractDate", "Processing contract date", true)] },
+    { title: "Application", fields: [choice("nocMode", "Application format", [nocAttachmentApplication,nocBondedApplication]), field("exporter", "Applicant"), note("exporterAddress", "Applicant address", true)] },
+    { title: "Processing contract", fields: [field("bond", "Bond licence number"), date("bondDate", "Bond licence date", true), note("beneficiary", "Beneficiary details"), field("contract", "Processing contract number"), date("contractDate", "Processing contract date", true)] },
     { title: "Invoice and shipment documents", fields: [field("invoice", "Commercial invoice number"), date("invoiceDate", "Commercial invoice date", true), field("packing", "Packing list number"), date("packingDate", "Packing list date", true), field("hawb", "House air waybill number", "text", true), field("mawb", "Master air waybill number"), date("mawbDate", "Master air waybill date", true), field("weight", "Net weight and unit"), field("boxes", "Number of boxes", "integer"), field("boxMarks", "Box marks or range", "text", true)] },
     { title: "Value and declarations", fields: [field("currency", "Invoice currency (ISO code)"), money("invoiceValue", "Invoice total"), note("charges", "Processing and transport charges", true), { key: "declaration", label: "The materials are returnable, supplied without a letter of credit, and no payment is due for the materials.", type: "checkbox" }] },
   ],
@@ -138,10 +141,16 @@ export const membershipDocuments = [
 ];
 export const documents: Record<string, ReturnType<typeof doc>[]> = {
   "cash-incentive": [doc("forwarding", "Forwarding letter"), doc("order", "TT, PO or LC papers"), doc("invoice", "Commercial invoice"), doc("exp", "EXP form"), doc("packing", "Packing list"), doc("lading", "Bill of lading"), doc("shipping", "Shipping bill"), doc("prc", "Proceeds Realization Certificate")],
-  noc: [doc("request", "Signed request letter"), doc("invoice", "Commercial invoice"), doc("packing", "Packing list"), doc("airway", "Air waybill")],
+  noc: [doc("request", "Signed request letter"), doc("invoice", "Commercial invoice"), doc("packing", "Packing list"), doc("airway", "Air waybill"), doc("supporting", "Other supporting documents", true)],
   membership: membershipDocuments,
   profile: [doc("signature", "Authorized signature image", true)],
 };
+export function requestSections(kind:string, nocMode:unknown) {
+  return kind==="noc" && nocMode===nocAttachmentApplication ? forms.noc.slice(0,1) : forms[kind];
+}
+export function requestDocuments(kind:string, nocMode:unknown) {
+  return (documents[kind] || []).filter(doc => kind!=="noc" || nocMode!==nocAttachmentApplication || doc.key==="request" || doc.key==="supporting");
+}
 
 export const titles: Record<string, string> = {
   ...Object.fromEntries(services.map(({ key, name }) => [key, name])),

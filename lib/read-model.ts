@@ -92,7 +92,7 @@ export async function requestDetails(account: Account, value: string) {
         'amount',case when a.action in ('Submitted','Approved, payment requested','Cash receipt recorded','Full refund recorded') then a.detail->'amount' end,
         'fromState',a.detail->>'fromState','toState',a.detail->>'toState')) end as detail,
       case when $2 then ac.name else null end as actor from audit a left join accounts ac on ac.id=a.actor
-      where request_id=$1 and ($2 or a.action not in ('AI letter draft created','Request details edited')) order by a.id desc`,[id,account.kind === "staff"]),
+      where request_id=$1 and ($2 or a.action not in ('AI letter draft created','AI NOC draft created','Request details edited')) order by a.id desc`,[id,account.kind === "staff"]),
     query(`select rp.id,rp.stage,rp.channel,rp.amount,p.gateway_test_amount,p.checkout_company_id is not null as cart,rp.reference,rp.receipt_date::text,rp.settled_at,rp.active_online
       from request_payments rp join payments p on p.id=rp.id
       where rp.request_id=$1 and (rp.stage not in ('created','failed') or ($2 and rp.active_online))

@@ -4,7 +4,7 @@ import { Bell, Building2, ClipboardList, Download, FileCheck2, HandCoins, Layers
 import { accountHome, currentAccount, currentGuestAccount, manualVerificationCode, minimumPasswordLength } from "../../../lib/auth";
 import { certificateName } from "../../../lib/certificates";
 import { cashDeclarationThreshold } from "../../../lib/cash-settings";
-import { fiscalYear, forms, gatewayCertificateFee, gatewayCertificateKinds, moneyLabel, titles } from "../../../lib/catalog";
+import { fiscalYear, forms, gatewayCertificateFees, moneyLabel, nocAttachmentApplication, titles } from "../../../lib/catalog";
 import { hasRole, InputError, isSuperAdmin, isoDate, manualTesting, portalAccountAllowed, portalMode, query, reference, requestOpen, type Account, type PortalRequest } from "../../../lib/db";
 import { displayFormDate, parseFormDate } from "../../../lib/field-validation";
 import { cashIncentiveCart, cashIncentivePayment, certificates, notifications, officeQueue, openMembershipApplication, recent, report, requestDetails } from "../../../lib/read-model";
@@ -319,14 +319,16 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
       Object.assign(initial,{ email:account.email || "", representative:account.name === account.email ? "" : account.name });
     }
     if (id==="enquiry") Object.assign(initial,{ email:account.email || "",name:account.name });
+    if (id==="noc") initial.nocMode = nocAttachmentApplication;
     if (member) {
       if (["cash-incentive","origin","noc"].includes(id)) Object.assign(initial,{ exporter:member.name,exporterAddress:member.profile.address || "" });
       if (id==="profile") Object.assign(initial,{ company:member.name,representative:account.name,email:account.email || "",phone:member.profile.phone || "",address:member.profile.address || "",title:member.profile.title || "" });
       if (id==="letter") Object.assign(initial,{ representative:account.name,title:member.profile.title || "" });
     }
     const threshold = id==="cash-incentive" ? await cashDeclarationThreshold() : null;
-    return <><Heading title={titles[id]} sub={id==="enquiry" ? officeAddress : gatewayCertificateKinds.includes(id)
-      ? `Pay ৳${moneyLabel(gatewayCertificateFee)} through SSLCommerz after approval to download the signed PDF.`
+    const fee = gatewayCertificateFees.get(id);
+    return <><Heading title={titles[id]} sub={id==="enquiry" ? officeAddress : fee
+      ? `Pay ৳${moneyLabel(fee)} through SSLCommerz after approval to download the signed PDF.`
       : "Complete the required fields and save your progress at any time."}/><RequestForm kind={id} initial={initial} declarationThreshold={threshold}/></>;
   }
   if (screen==="request" && id && (!action || action==="edit")) {

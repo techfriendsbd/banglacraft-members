@@ -4,11 +4,12 @@ import { mock } from "node:test";
 import pg from "pg";
 import WebSocket from "ws";
 import { POST as paymentReturn } from "../app/api/payments/[event]/route";
-import { cardTestAmount, titles } from "../lib/catalog";
+import { cardTestAmount, nocBondedApplication, titles } from "../lib/catalog";
 import { issue, issueRequests } from "../lib/certificates";
 import type { Account } from "../lib/db";
 import { cashAction, gatewayNotification, membershipSandboxReturn, membershipSandboxVerification, startMembershipSandbox, startPayment } from "../lib/payments";
 import { report } from "../lib/read-model";
+import { updateRequest } from "../lib/workflow";
 
 const base = process.env.PLAYWRIGHT_BASE_URL || "http://127.0.0.1:3215";
 const db = new pg.Pool({ connectionString:process.env.DATABASE_URL });
@@ -429,23 +430,6 @@ async function serviceMember(page:Page) {
   const {rows:[account]} = await db.query("select must_change from accounts where username='0001'");
   if (account.must_change) await member(page,"0001");
   else await api(page.request,"sign-in",{username:"0001",password:"UpdatedMember!12345"});
-}
-async function approveService(office:Page, id:string, title:string, testInfo:TestInfo) {
-  for (const _stage of ["operator","reviewer","approver"]) await api(office.request,"decision",{id,action:"advance"});
-  const {rows:[approved]} = await db.query("select state,amount from requests where id=$1",[id]);
-  if (approved.state==="payment") {
-    await api(office.request,"cash",{id,action:"record",reference:`TEST-${id}`,amount:approved.amount,date:new Date().toISOString().slice(0,10)});
-    const {rows:[payment]} = await db.query("select id from payments where request_id=$1",[id]);
-    await api(office.request,"cash",{id,payment:payment.id,action:"review"});
-    await api(office.request,"cash",{id,payment:payment.id,action:"confirm"});
-  }
-  await expect.poll(async()=>(await db.query("select state from requests where id=$1",[id])).rows[0].state,{timeout:20000}).toBe("issued");
-  await office.goto(`/portal/request/${id}`);
-  const path = (await office.getByRole("link",{name:`Download ${title}`}).getAttribute("href"))!;
-  const pdf = await office.request.get(path);
-  expect(pdf.status()).toBe(200);
-  expect(pdf.headers()["content-type"]).toBe("application/pdf");
-  await testInfo.attach(title,{body:await pdf.body(),contentType:"application/pdf"});
 }
 test.afterAll(() => db.end());
 
@@ -1377,6 +1361,7 @@ test("No Objection Certificate captures document numbers and dates separately",a
   };
   const line = {description:"Synthetic craft material",hs:"530310",quantity:"124",unit:"kg",unitValue:"23.23"};
   await page.goto("/portal/new/noc");
+  await page.getByLabel("Application format").selectOption(nocBondedApplication);
   await page.getByRole("button",{name:"Submit request"}).click();
   await expect(page.getByLabel("Quantity",{exact:true})).toHaveAttribute("aria-invalid","true");
   await expect(page.getByLabel("Signed request letter")).toHaveAccessibleDescription("Upload this required document.");
@@ -1391,10 +1376,80 @@ test("No Objection Certificate captures document numbers and dates separately",a
   await expect(page).toHaveURL(/\/portal\/request\/[a-f0-9-]+$/);
   const id = page.url().split("/").at(-1)!;
   const {rows:[submitted]} = await db.query("select data,state from requests where id=$1",[id]);
-  expect(submitted).toEqual({data:{...data,lines:[line],declaration:true,rounding:"2880.52"},state:"operator"});
+  expect(submitted).toEqual({data:{...data,nocMode:nocBondedApplication,lines:[line],declaration:true,rounding:"2880.52"},state:"operator"});
   const office = await browser.newPage({baseURL:base});
   await staff(office,"STAFF002");
-  await approveService(office,id,"No Objection Certificate",testInfo);
+  await api(office.request,"decision",{id,action:"advance",nocPurpose:"Bonded materials for return",prose:"No objection to the returnable materials under the recorded processing contract."});
+  await api(office.request,"decision",{id,action:"advance"});
+  await api(office.request,"decision",{id,action:"advance"});
+  await verifyCertificateCheckout(page,office,id,"noc",testInfo);
+  await office.close();
+});
+
+test("NOC drafting reads a signed application and image before staff review and online payment",async ({page,browser},testInfo)=>{
+  await serviceMember(page);
+  await page.goto("/services/noc");
+  await expect(page.getByText("The service fee is ৳500.",{exact:false})).toBeVisible();
+  await page.goto("/portal/new/noc");
+  await expect(page.getByText("Pay ৳500 through SSLCommerz after approval",{exact:false})).toBeVisible();
+  await expect(page.getByLabel("Bond licence number")).toHaveCount(0);
+  await page.getByRole("button",{name:"Submit request"}).click();
+  await expect(page.getByLabel("Signed request letter")).toHaveAccessibleDescription("Upload this required document.");
+  const pdf = twoPageAttachment(1_300_000);
+  await page.getByLabel("Signed request letter").setInputFiles({name:"application.pdf",mimeType:"application/pdf",buffer:pdf});
+  await page.getByLabel("Other supporting documents").setInputFiles({name:"support.png",mimeType:"image/png",buffer:png});
+  await page.getByRole("button",{name:"Save draft"}).click();
+  await expect(page).toHaveURL(/\/portal\/request\/[a-f0-9-]+\/edit$/);
+  await expect(page.getByRole("button",{name:"application.pdf"})).toBeVisible();
+  await page.getByRole("button",{name:"Submit request"}).click();
+  await expect(page).toHaveURL(/\/portal\/request\/[a-f0-9-]+$/);
+  const id = page.url().split("/").at(-1)!;
+  const {rows:assets} = await db.query("select category,content from assets where request_id=$1 order by category",[id]);
+  expect(assets.map(asset=>asset.category)).toEqual(["request","supporting"]);
+  expect(assets[0].content.length).toBeLessThan(pdf.length);
+  expect(assets[1].content).toEqual(png);
+
+  const office = await browser.newPage({baseURL:base});
+  await staff(office,"STAFF002");
+  await api(office.request,"decision",{id,action:"advance"},400);
+  const {rows:[operator]} = await db.query<Account>("select * from accounts where staff_username='STAFF002'");
+  const endpoint = process.env.NOC_OLLAMA_URL;
+  process.env.NOC_OLLAMA_URL = "http://localhost:11434";
+  const draft = {nocPurpose:"Craft exhibition display",prose:"Banglacraft has no objection to the proposed display in synthetic application 419358."};
+  const generate = mock.method(globalThis,"fetch",(input:URL, init:RequestInit) => {
+    expect(input.href).toBe("http://localhost:11434/api/generate");
+    const body = JSON.parse(String(init.body));
+    if (body.images) {
+      expect(body.images).toEqual([png.toString("base64")]);
+      return Promise.resolve(Response.json({response:"Sample supporting image: exhibition display."}));
+    }
+    const {attachments} = JSON.parse(body.prompt);
+    expect(attachments[0].text.match(/Synthetic statement 419358/g)).toHaveLength(2);
+    expect(attachments[1].text).toBe("Sample supporting image: exhibition display.");
+    return Promise.resolve(Response.json({response:JSON.stringify(draft)}));
+  });
+  try {
+    await expect(updateRequest(operator,{id,action:"draft-noc"})).resolves.toMatchObject({issuing:false});
+    expect(generate.mock.callCount()).toBe(2);
+  } finally {
+    mock.restoreAll();
+    if (endpoint===undefined) delete process.env.NOC_OLLAMA_URL;
+    else process.env.NOC_OLLAMA_URL = endpoint;
+  }
+  await office.goto(`/portal/request/${id}`);
+  if (process.env.NOC_OLLAMA_URL) await expect(office.getByRole("button",{name:"Read attachments and draft with Ollama"})).toBeVisible();
+  await expect(office.getByLabel("NOC purpose")).toHaveValue(draft.nocPurpose);
+  await expect(office.getByLabel("English NOC draft")).toHaveValue(draft.prose);
+  await expect(page.getByText(draft.prose,{exact:true})).toHaveCount(0);
+  const reviewedText = "Banglacraft has no objection to the exhibition display described in application 419358.";
+  await office.getByLabel("English NOC draft").fill(reviewedText);
+  await office.getByRole("button",{name:"Send to Reviewer"}).click();
+  await expect(office.getByRole("button",{name:"Send to Approver"})).toBeVisible();
+  await api(office.request,"decision",{id,action:"advance"});
+  await api(office.request,"decision",{id,action:"advance",amount:1});
+  const {rows:[approved]} = await db.query("select summary from requests where id=$1",[id]);
+  expect(approved.summary).toMatchObject({nocPurpose:draft.nocPurpose,prose:reviewedText});
+  await verifyCertificateCheckout(page,office,id,"noc",testInfo);
   await office.close();
 });
 
@@ -1440,15 +1495,16 @@ test("Letter of Certification requires a verified BDT 1,000 gateway payment befo
   await office.close();
 });
 
-async function verifyCertificateCheckout(page:Page,office:Page,id:string,kind:"letter" | "origin",testInfo:TestInfo) {
+async function verifyCertificateCheckout(page:Page,office:Page,id:string,kind:"letter" | "origin" | "noc",testInfo:TestInfo) {
   const title = titles[kind];
+  const amount = kind==="noc" ? 500 : 1000;
   const path = `/portal/request/${id}`;
   await page.goto(path);
   await expect(page.getByText("Awaiting Payment",{exact:true})).toBeVisible();
-  await expect(page.locator(".payment-panel").getByText("৳1,000",{exact:true})).toBeVisible();
+  await expect(page.locator(".payment-panel").getByText(`৳${amount.toLocaleString("en-US")}`,{exact:true})).toBeVisible();
   const download = page.getByRole("link",{name:`Download ${title}`});
   await expect(download).toHaveCount(0);
-  await api(office.request,"cash",{id,action:"record",amount:1000},409);
+  await api(office.request,"cash",{id,action:"record",amount},409);
   await api(page.request,"decision",{id,action:"retry"},403);
   await db.query("update requests set state='issuing' where id=$1",[id]);
   try {
@@ -1460,7 +1516,7 @@ async function verifyCertificateCheckout(page:Page,office:Page,id:string,kind:"l
   const {rows:[account]} = await db.query<Account>("select * from accounts where username='0001'");
   await db.query("update companies set profile=profile||'{\"phone\":\"01712345678\"}'::jsonb where id=$1",[account.company_id]);
   const config = { PORTAL_TEST:"0",PORTAL_OPEN:"1",SSL_MODE:"live-test",SSL_LIVE_STORE:"synthetic",
-    SSL_LIVE_PASSWORD:"synthetic",SSL_TEST_REQUESTS:"",SMTP_URL:"",LETTER_SIGNERS:"secretary",ORIGIN_SIGNERS:"both",
+    SSL_LIVE_PASSWORD:"synthetic",SSL_TEST_REQUESTS:"",SMTP_URL:"",LETTER_SIGNERS:"secretary",ORIGIN_SIGNERS:"both",NOC_SIGNERS:"both",
     SECRETARY_SIGNATURE:"fixtures/development/letter-secretary-sample.png",
     PRESIDENT_SIGNATURE:"fixtures/development/letter-president-sample.png",OFFICIAL_SEAL:"" };
   const previousConfig = Object.keys(config).map(key => [key,process.env[key]] as const);
@@ -1472,7 +1528,7 @@ async function verifyCertificateCheckout(page:Page,office:Page,id:string,kind:"l
     expect(url.hostname).toBe("securepay.sslcommerz.com");
     if (url.pathname.endsWith("/api.php")) {
       const payload = init?.body as URLSearchParams;
-      expect(payload.get("total_amount")).toBe("1000");
+      expect(payload.get("total_amount")).toBe(String(amount));
       expect(payload.get("currency")).toBe("BDT");
       expect(payload.has("multi_card_name")).toBe(false);
       expect(payload.get("product_name")).toContain(title);
@@ -1483,15 +1539,15 @@ async function verifyCertificateCheckout(page:Page,office:Page,id:string,kind:"l
       return Promise.resolve(Response.json({APIConnect:"DONE",status:"CANCELLED",tran_id:tran,sessionkey:"sample-session"}));
     }
     const validation = url.searchParams.get("val_id");
-    return Promise.resolve(Response.json({status:"VALID",tran_id:tran,amount:validation === "wrong-amount" ? "10" : "1000",
+    return Promise.resolve(Response.json({status:"VALID",tran_id:tran,amount:validation === "wrong-amount" ? "10" : String(amount),
       currency:"BDT",risk_level:validation === "flagged-payment" ? "1" : "0",bank_tran_id:"sample-bank-reference"}));
   });
   try {
     await expect(startPayment(account,{id})).rejects.toMatchObject({status:503});
     process.env.OFFICIAL_SEAL = "fixtures/development/letter-seal-sample.png";
-    if (kind === "origin") {
+    if (kind !== "letter") {
       await expect(startPayment(account,{id})).rejects.toMatchObject({status:503});
-      process.env.ORIGIN_SIGNERS = "president";
+      process.env[kind==="origin" ? "ORIGIN_SIGNERS" : "NOC_SIGNERS"] = "president";
     }
     expect(await startPayment(account,{id,amount:10})).toEqual({path:checkout});
     expect(await startPayment(account,{id})).toEqual({path:checkout});
@@ -1502,7 +1558,7 @@ async function verifyCertificateCheckout(page:Page,office:Page,id:string,kind:"l
     form.set("tran_id",tran);
     form.set("val_id","wrong-amount");
     expect(await gatewayNotification("success",form)).toEqual({path,issuingIds:[]});
-    expect((await db.query("select state,amount from requests where id=$1",[id])).rows).toEqual([{state:"payment",amount:1000}]);
+    expect((await db.query("select state,amount from requests where id=$1",[id])).rows).toEqual([{state:"payment",amount}]);
     expect((await db.query("select id from certificates where request_id=$1",[id])).rows).toEqual([]);
     if (kind === "letter") {
       form.set("val_id","flagged-payment");
@@ -1522,7 +1578,7 @@ async function verifyCertificateCheckout(page:Page,office:Page,id:string,kind:"l
     await issue(id);
     expect((await gatewayNotification("success",form)).issuingIds).toEqual([]);
     expect((await db.query("select stage,amount from payments where request_id=$1 order by created_at",[id])).rows)
-      .toEqual([{stage:"cancelled",amount:1000},{stage:"credited",amount:1000}]);
+      .toEqual([{stage:"cancelled",amount},{stage:"credited",amount}]);
   } finally {
     mock.restoreAll();
     for (const [key,value] of previousConfig) {

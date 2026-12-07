@@ -2,8 +2,8 @@ import Link from "next/link";
 import { Download, ShieldCheck } from "lucide-react";
 import { certificateName, certificateSigningReady } from "../../lib/certificates";
 import {
-  cardTestAmount, documents, forms, gatewayCertificateKinds, legacyMembershipFields, legacyOriginFields, membershipActivities, membershipActivityLabel, membershipExports,
-  membershipProductionFields, membershipProducts, membershipSignatureLabel, moneyLabel, titles, type Field,
+  cardTestAmount, documents, gatewayCertificateKinds, legacyMembershipFields, legacyOriginFields, membershipActivities, membershipActivityLabel, membershipExports,
+  membershipProductionFields, membershipProducts, membershipSignatureLabel, moneyLabel, requestSections, titles, type Field,
 } from "../../lib/catalog";
 import { hasRole, isoDate, reference, requestOpen, type Account, type PortalRequest } from "../../lib/db";
 import { displayFormDate } from "../../lib/field-validation";
@@ -141,6 +141,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
   const requestPath = publicApplication ? "/portal/application" : "/portal/request";
   const cashIncentive = row.kind==="cash-incentive";
   const letter = row.kind==="letter";
+  const noc = row.kind==="noc";
   const gatewayCertificate = gatewayCertificateKinds.includes(row.kind);
   const membership = row.kind==="membership";
   const supportingGroups: SupportingGroup[] = cashIncentive ? [
@@ -209,8 +210,13 @@ export function RecordView({ details, account, sandboxOutcome }: {
         {row.kind==="letter" && row.state!=="approver" && <>
           <FormField label="Reference number" name="reference" required defaultValue={String(row.summary.reference || "")}/>
           <FormField label="English letter draft" as="textarea" rows={6} name="prose" maxLength={6000} defaultValue={String(row.summary.prose || "")} key={String(row.summary.prose || "")} required/></>}
+        {noc && row.state!=="approver" && <>
+          <FormField label="NOC purpose" name="nocPurpose" maxLength={160} required defaultValue={String(row.summary.nocPurpose || "")} key={String(row.summary.nocPurpose || "")}/>
+          <FormField label="English NOC draft" as="textarea" rows={7} name="prose" maxLength={4000} required defaultValue={String(row.summary.prose || "")} key={String(row.summary.prose || "")}/>
+        </>}
       </ActionForm>
       {row.kind==="letter" && row.state!=="approver" && process.env.OLLAMA_URL && <ActionForm operation="decision" base={{id:row.id,action:"draft-letter"}} label="Generate draft with Ollama" secondary/>}
+      {noc && row.state!=="approver" && process.env.NOC_OLLAMA_URL && <ActionForm operation="decision" base={{id:row.id,action:"draft-noc"}} label="Read attachments and draft with Ollama" secondary/>}
       <details className="decision-options"><summary>Request corrections</summary><ActionForm operation="decision" label="Send correction request" base={{id:row.id,action:"correct"}} secondary>
         <FormField label="Reason" as="textarea" name="note" maxLength={2000} rows={3} required/></ActionForm></details>
       {row.state==="approver" && <details className="decision-options"><summary>Decline request</summary><ActionForm operation="decision" label="Decline request" base={{id:row.id,action:"decline"}} secondary>
@@ -235,7 +241,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
           <img src={`/api/files/${photo.id}?inline=1${publicApplication ? "&application=1" : ""}`} alt="Representative’s passport-size photograph"/>
           <figcaption>Passport-size photograph</figcaption>
         </figure>}
-        {forms[row.kind].map(section=><div key={section.title} className="record-section"><h3>{section.title}</h3>
+        {requestSections(row.kind,row.data.nocMode).map(section=><div key={section.title} className="record-section"><h3>{section.title}</h3>
           {membership && section.fields===membershipProductionFields ? <>
             <MembershipTable table={membershipProducts} data={row.data}/>
             {row.data.manufacturer && <DetailFields fields={section.fields} data={row.data}/>}
@@ -248,6 +254,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
           <div className="record-section"><h3>Earlier application details</h3><DetailFields fields={earlierFields} data={row.data}/></div>}
         {Array.isArray(row.data.lines) && <><h3>Goods lines</h3><ul>{row.data.lines.map((line,index)=><li key={index}>{[line.description,line.hs,line.quantity,line.unit,line.unitValue].join(" · ")}</li>)}</ul>{row.data.rounding && <div className="notice">Goods line total {String(row.data.rounding)} differs from the invoice total.</div>}</>}
         {staff && letter && row.summary.prose && <><h3>Letter draft · {row.summary.reference}</h3><p className="pre-line">{row.summary.prose}</p></>}
+        {staff && noc && row.summary.prose && <><h3>{row.summary.nocPurpose}</h3><p className="pre-line">{row.summary.prose}</p></>}
         {row.kind==="renewal" && <p>Annual membership dues for the year ending June {row.year}.</p>}
         {supportingGroups.length>0 && <><h3>Supporting documents</h3><SupportingDocuments groups={supportingGroups}/></>}
       </section>

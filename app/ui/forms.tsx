@@ -4,10 +4,10 @@ import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { CircleAlert, Eye, EyeOff, ImageIcon, LoaderCircle, Plus, Trash2, UploadCloud } from "lucide-react";
 import {
-  annualMembershipDues, cashExporterDeclaration, documents, forms, goodsFields, membershipActivities, membershipActivityLabel, membershipAdmissionFee, membershipBankFields,
+  annualMembershipDues, cashExporterDeclaration, goodsFields, membershipActivities, membershipActivityLabel, membershipAdmissionFee, membershipBankFields,
   membershipCategory, membershipClosingFields, membershipExports, membershipFirmFields, membershipOtherSociety,
   membershipJoiningFee, membershipProductionFields, membershipProductionLabel, membershipProducts, membershipRegistrationFields,
-  membershipSignatureLabel, membershipStatus, moneyLabel, type Field,
+  membershipSignatureLabel, membershipStatus, moneyLabel, nocAttachmentApplication, nocBondedApplication, requestDocuments, requestSections, type Field,
 } from "../../lib/catalog";
 import type { PortalRequest } from "../../lib/db";
 import { hasMembershipAttachment } from "../../lib/membership-validation";
@@ -138,13 +138,13 @@ export function NewPasswordInput({ label,minimum }: {label:string;minimum:number
   </div>;
 }
 
-export function FieldInput({ field, initial, prefix = "", disabled = false, row }: {field:Field;initial?:string|boolean;prefix?:string;disabled?:boolean;row?:number}) {
+export function FieldInput({ field, initial, prefix = "", disabled = false, row, onSelect }: {field:Field;initial?:string|boolean;prefix?:string;disabled?:boolean;row?:number;onSelect?:(value:string)=>void}) {
   const { key,label,type,options,optional } = field;
   const name = prefix+key;
   const value = typeof initial === "string" ? initial : "";
   if (type === "checkbox") return <CheckField name={name} defaultChecked={initial===true} disabled={disabled}>{label}</CheckField>;
   const props = {row,name,defaultValue:value,disabled,label:<>{label}{optional && <small>Optional</small>}</>};
-  if (options) return <FormField {...props} as="select"><option value="">Select</option>{options.map(item=><option key={item}>{item}</option>)}</FormField>;
+  if (options) return <FormField {...props} as="select" onChange={onSelect && (event=>onSelect(event.target.value))}><option value="">Select</option>{options.map(item=><option key={item}>{item}</option>)}</FormField>;
   if (type === "textarea") return <FormField {...props} as="textarea" className="field-wide" rows={3} maxLength={4000}/>;
   return <FormField {...props} type={["decimal","integer","capital","year"].includes(type || "") ? "text" : (type || "text")}
     maxLength={type === "year" ? 4 : 300} inputMode={type === "decimal" || type === "capital" ? "decimal" : type === "integer" || type === "year" ? "numeric" : undefined}
@@ -310,6 +310,8 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
   const [error,setError] = useState("");
   const [saved,setSaved] = useState("");
   const [selections,setSelections] = useState<Record<string,File[]>>({});
+  const [nocMode,setNocMode] = useState(String(initial.nocMode || nocBondedApplication));
+  const bondedNoc = kind==="noc" && nocMode!==nocAttachmentApplication;
   const photo = selections.photo?.[0];
   const [photoPreview,setPhotoPreview] = useState("");
   useEffect(() => {
@@ -324,20 +326,21 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
   const savedId = useRef(id);
   const operationPrefix = publicApplication ? "application-" : "";
   const requestPath = publicApplication ? "/portal/application" : "/portal/request";
-  const fieldDefinitions = forms[kind].flatMap(section => section.fields);
+  const sections = requestSections(kind,nocMode);
+  const fieldDefinitions = sections.flatMap(section => section.fields);
   const membership = kind === "membership";
   const joiningPayment = membership && !staff && !correction;
   const cashDeclaration = kind === "cash-incentive" && !staff;
-  const requestDocuments = documents[kind] || [];
-  const photoDoc = membership ? requestDocuments.find(doc=>doc.key==="photo") : undefined;
-  const signatureDoc = membership ? requestDocuments.find(doc=>doc.key==="signature") : undefined;
+  const documentFields = requestDocuments(kind,nocMode);
+  const photoDoc = membership ? documentFields.find(doc=>doc.key==="photo") : undefined;
+  const signatureDoc = membership ? documentFields.find(doc=>doc.key==="signature") : undefined;
   const savedPhoto = files.findLast(asset=>asset.category==="photo" && asset.mime.startsWith("image/"));
-  const supporting = requestDocuments.filter(doc=>doc !== photoDoc && doc !== signatureDoc);
+  const supporting = documentFields.filter(doc=>doc !== photoDoc && doc !== signatureDoc);
   const legacyApplication = files.filter(asset=>membership && asset.category==="application");
   function requestData(values:FormData) {
     const data:Record<string,unknown> = Object.fromEntries(fieldDefinitions.map(field=>[field.key,
       field.type==="checkbox" ? values.has(field.key) : String(values.get(field.key) || "")]));
-    const tables = membership ? [membershipProducts,membershipExports] : kind==="noc" ? [{key:"lines",fields:goodsFields}] : [];
+    const tables = membership ? [membershipProducts,membershipExports] : bondedNoc ? [{key:"lines",fields:goodsFields}] : [];
     for (const table of tables) {
       const columns = table.fields.map(field=>values.getAll(`${table.key}-${field.key}`));
       data[table.key] = columns[0].map((_,index)=>Object.fromEntries(table.fields.map((field,column)=>[field.key,columns[column][index]])));
@@ -346,7 +349,7 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
   }
   const validation = useFormValidation(async (form,mode)=>{
     const values = portalFormData(form);
-    const selected = new Map(requestDocuments.map(doc=>[doc.key,values.getAll(`file-${doc.key}`).filter((value):value is File=>value instanceof File && !!value.name)]));
+    const selected = new Map(documentFields.map(doc=>[doc.key,values.getAll(`file-${doc.key}`).filter((value):value is File=>value instanceof File && !!value.name)]));
     const issues = requestFieldIssues(kind,requestData(values),staff || mode==="submit",{
       legacyMembership:membership && staff && initial.officialForm!==true,
       hasAttachment:staff ? undefined : category=>hasMembershipAttachment(files,category) || !!selected.get(category)?.length,
@@ -362,7 +365,7 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
     return items.map(asset=>({name:asset.name,mime:asset.mime,href:href(asset)}));
   }
   const portrait = photoPreview || (savedPhoto ? `${href(savedPhoto)}${publicApplication ? "&" : "?"}inline=1` : "");
-  function uploadField(doc:typeof requestDocuments[number], label = doc.label) {
+  function uploadField(doc:typeof documentFields[number], label = doc.label) {
     const image = doc.key === "signature" || doc.key === "photo";
     return <div className="upload-field" key={doc.key}><FormField label={<>{label}{doc.optional && <small>{doc.hint || "Optional"}</small>}</>}
         name={"file-"+doc.key} type="file" accept={image ? ".png,.jpg,.jpeg" : ".pdf,.png,.jpg,.jpeg"} multiple={!image} disabled={!!pending}
@@ -395,11 +398,11 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
       }
       const result = await send(operationPrefix+"save",{id:savedId.current,kind,data});
       savedId.current = result.id;
-      for (const doc of requestDocuments) {
+      for (const doc of documentFields) {
         const input = form.elements.namedItem("file-"+doc.key) as HTMLInputElement;
         const selected = Array.from(input.files || []);
         for (const [index,file] of selected.entries()) {
-          const prepared = membership && doc.key!=="signature" && file.size>=uploadCompressionThreshold
+          const prepared = (membership || kind==="noc") && doc.key!=="signature" && file.size>=uploadCompressionThreshold
             ? await compressUpload(file,()=>showProgress(`Optimizing ${file.name}…`))
             : file;
           showProgress(`Uploading ${file.name}…`);
@@ -456,9 +459,14 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
         {staff ? <span>{photoDoc.label}</span> : uploadField(photoDoc)}
       </div>}
       signature={!staff && signatureDoc ? uploadField(signatureDoc,membershipSignatureLabel) : undefined}
-    /> : forms[kind].map(section => <section className="panel" key={section.title}><h2>{section.title}</h2><div className="fields">{section.fields.map(field =>
-      <FieldInput key={field.key} field={field} initial={typeof initial[field.key] !== "object" ? initial[field.key] as string|boolean : undefined}/>)}</div></section>)}
-    {kind === "noc" && <section className="panel"><h2>Goods lines</h2>
+    /> : sections.map(section => <section className="panel" key={section.title}><h2>{section.title}</h2><div className="fields">{section.fields.map(field =>
+      field.key==="nocMode" ? <FieldInput key={field.key} field={field} initial={nocMode} onSelect={value=>{
+        setNocMode(value);
+        if (value===nocAttachmentApplication) {
+          setSelections(current=>Object.fromEntries(Object.entries(current).filter(([key])=>key==="request" || key==="supporting")));
+        }
+      }}/> : <FieldInput key={field.key} field={field} initial={typeof initial[field.key] !== "object" ? initial[field.key] as string|boolean : undefined}/>)}</div></section>)}
+    {bondedNoc && <section className="panel"><h2>Goods lines</h2>
       {goods.map(({ key,data },index)=><fieldset className="goods-group" key={key}><legend>Goods line {index+1}</legend><div className="fields">
         {goodsFields.map(field=><FieldInput key={field.key} field={field} initial={data[field.key]} prefix="lines-" row={index}/>)}</div>
         {goods.length>1 && <button type="button" className="text-link" onClick={() => setGoods(goods.filter(item=>item.key!==key))}><Trash2 size={16}/>Remove goods line {index+1}</button>}</fieldset>)}

@@ -4,7 +4,7 @@ import type { PoolClient } from "pg";
 import QRCode from "qrcode";
 import { chromium } from "playwright-core";
 import { mail } from "./auth";
-import { gatewayCertificateKinds, titles } from "./catalog";
+import { gatewayCertificateKinds, nocAttachmentApplication, titles } from "./catalog";
 import { type PortalRequest, appOrigin, check, isoDate, query, reference, transaction } from "./db";
 import { audit, createMember, emailUpdate } from "./workflow";
 
@@ -22,7 +22,7 @@ async function artwork(name: string) {
 }
 async function signers(kind: string, preview: boolean) {
   if (preview || testing()) return {};
-  const names = kind === "noc" ? "secretary" : kind === "membership" || kind === "renewal" || kind === "cash-incentive" ? "both" :
+  const names = kind === "noc" ? process.env.NOC_SIGNERS || "secretary" : kind === "membership" || kind === "renewal" || kind === "cash-incentive" ? "both" :
     kind === "letter" ? process.env.LETTER_SIGNERS : process.env.ORIGIN_SIGNERS;
   const designations = gatewayCertificateKinds.includes(kind) ? ["secretary","president"] : ["secretary","president","both"];
   check(names && designations.includes(names), "The signing designation has not been configured.",503);
@@ -129,6 +129,9 @@ async function markup(row: PortalRequest, company: { name:string; serial:string;
   } else if (row.kind === "letter") {
     body = `${header}${watermark}${date}<h1>Letter of Certification</h1><p>${escape(item.recipient || "To whom it may concern")}</p>
       <p><b>${escape(company.name)}</b> · Membership ID ${escape(company.serial)}</p><p class="prose">${escape(row.summary.prose)}</p>${signing}`;
+  } else if (item.nocMode === nocAttachmentApplication) {
+    body = `<main class="noc">${header}${watermark}${date}<h1>No Objection Certificate</h1>
+      <h2>${escape(row.summary.nocPurpose)}</h2><p>${escape(item.exporter)}</p><p class="prose">${escape(row.summary.prose)}</p>${signing}</main>`;
   } else {
     const applicant = pick("exporter","exporterAddress");
     const dated = (key:string,dateKey:string) => `${escape(item[key])}${item[dateKey] ? ` · <span class="document-date">${escape(item[dateKey])}</span>` : ""}`;
@@ -147,8 +150,9 @@ async function markup(row: PortalRequest, company: { name:string; serial:string;
         <tfoot><tr><th colspan="3">Declared invoice total (${escape(item.currency)})</th><td>${escape(item.invoiceValue)}</td></tr></tfoot>
       </table>
       ${item.charges ? `<p>Processing and transport charges · ${escape(item.charges)}</p>` : ""}
-      <p>The applicant will process the raw materials and return the finished or processed goods to the beneficiary. No letter of credit is involved and no payment is due for the materials.</p>
-      <p>Banglacraft has no objection to releasing these raw materials under bond on a free-of-cost, returnable basis.</p>${signing}</main>`;
+      ${row.summary.prose ? `<h2>${escape(row.summary.nocPurpose)}</h2><p class="prose">${escape(row.summary.prose)}</p>` :
+        `<p>The applicant will process the raw materials and return the finished or processed goods to the beneficiary. No letter of credit is involved and no payment is due for the materials.</p>
+        <p>Banglacraft has no objection to releasing these raw materials under bond on a free-of-cost, returnable basis.</p>`}${signing}</main>`;
   }
   return `<!doctype html><html lang="${row.kind === "cash-incentive" ? "bn" : "en"}"><meta charset="utf-8"><style>${styles}</style><body>${body}</body></html>`;
 }

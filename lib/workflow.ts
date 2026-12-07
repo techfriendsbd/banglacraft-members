@@ -1,14 +1,15 @@
 import type { PoolClient } from "pg";
 import { hashPassword, mail, mailConfigured, temporaryPassword, validEmail } from "./auth";
 import {
-  cashExporterDeclaration, defaultTariff, documents, fiscalYear, forms, gatewayCertificateFee, gatewayCertificateKinds, goodsFields, legacyMembershipFields, legacyOriginFields,
-  annualMembershipDues, membershipExports, membershipJoiningFee, membershipProducts, titles, type Field,
+  cashExporterDeclaration, defaultTariff, documents, fiscalYear, forms, gatewayCertificateFees, goodsFields, legacyMembershipFields, legacyOriginFields,
+  annualMembershipDues, membershipExports, membershipJoiningFee, membershipProducts, nocAttachmentApplication, requestSections, titles, type Field,
 } from "./catalog";
 import { hasMembershipAttachment, membershipRowHasData, type MembershipAttachment } from "./membership-validation";
 import { publishMembershipHandoff } from "./membership-realtime";
 import { cashDeclarationThreshold } from "./cash-settings";
 import { decimalPattern, documentError, documentLimit, documentMime, validDate } from "./field-validation";
 import { feeBandValidation } from "./action-validation";
+import { generateNocDraft } from "./noc-draft";
 import { requestFieldIssues } from "./request-validation";
 import { openMembershipApplication } from "./read-model";
 import {
@@ -77,7 +78,7 @@ function clean(kind: string, value: unknown, final: boolean, {previous,attachmen
 } = {}) {
   check(value && typeof value === "object" && !Array.isArray(value), "Enter request details.");
   const candidate = value as Record<string, unknown>;
-  const fields = forms[kind].flatMap(section => section.fields);
+  const fields = requestSections(kind,candidate.nocMode).flatMap(section => section.fields);
   const legacyStaffEdit = kind === "membership" && final && !!previous && previous.officialForm !== true;
   const completeMembership = kind === "membership" && final && !legacyStaffEdit;
   checkFields(requestFieldIssues(kind,candidate,final,{
@@ -104,7 +105,7 @@ function clean(kind: string, value: unknown, final: boolean, {previous,attachmen
     }
   }
   if (previous) Object.assign(data,requestHistory(kind,previous));
-  if (kind === "noc") {
+  if (kind === "noc" && data.nocMode !== nocAttachmentApplication) {
     const goods = Array.isArray(candidate.lines) ? candidate.lines : [];
     check(goods.length <= 25 && (!final || goods.length > 0), "Add between 1 and 25 goods lines.");
     data.lines = goods.map((line) => sanitize(goodsFields, line && typeof line === "object" ? line : {}) as Record<string,string>);
@@ -219,7 +220,7 @@ export async function submit(account: Account, body: Record<string, unknown>) {
     await client.query(`update requests set data=$2,amount=$3,year=$4,signature=$5,
       submitted_at=case when kind='cash-incentive' then now() end,
       submitted_data=case when kind='cash-incentive' then $2::jsonb end,
-      summary=case when kind='cash-incentive' then '{}'::jsonb else summary end where id=$1`,
+      summary=case when kind in ('cash-incentive','noc') then '{}'::jsonb else summary end where id=$1`,
       [row.id,data,amount,previouslyPaid ? row.year : year,signature]);
     await transition(client,row,state,account,account.kind,"Submitted",{ ...(signature ? { signature } : {}), ...(state==="payment" ? { amount } : {}) });
     if (state === "operator") await notice(client,row,"A new request is ready for intake.",true);
@@ -232,8 +233,25 @@ export async function submit(account: Account, body: Record<string, unknown>) {
   return { path: account.kind === "guest" ? `/portal/application/${row.id}` : `/portal/request/${row.id}` };
 }
 
+async function draftNoc(account:Account, value:unknown) {
+  const id = idString(value);
+  const [row] = await query<PortalRequest & { revision:string }>(
+    "select *,updated_at::text as revision from requests where id=$1 and kind='noc'",[id]);
+  check(row && row.state!=="approver" && stageFor(account,row),"You cannot draft this NOC at its current stage.",403);
+  const {model,...draft} = await generateNocDraft(row);
+  await transaction(async client => {
+    const updated = await client.query(`update requests set summary=summary||$2::jsonb,updated_at=now()
+      where id=$1 and updated_at=$3::timestamptz and state=$4`,[id,JSON.stringify(draft),row.revision,row.state]);
+    check(updated.rowCount,"The application changed during drafting. Refresh it and generate a new draft.",409);
+    const role = row.state==="operator" && !hasRole(account,"operator") ? account.roles.find(value => ["admin","vendor"].includes(value))! : row.state;
+    await audit(client,row,account,role,"AI NOC draft created",{...draft,model});
+  });
+  return {path:`/portal/request/${id}`,issuing:false,id};
+}
+
 export async function updateRequest(account: Account, body: Record<string, unknown>) {
   const action = String(body.action);
+  if (action === "draft-noc") return draftNoc(account,body.id);
   const note = String(body.note || "").trim().slice(0, 2000);
   const result = await transaction(async client => {
     const row = await lookup(client,body.id);
@@ -259,10 +277,11 @@ export async function updateRequest(account: Account, body: Record<string, unkno
     if (action === "edit" || action === "draft-letter") {
       check(!restricted(account,row.kind) && row.state !== "approver","Editing is unavailable at this stage.",403);
       if (action === "edit") {
-        const attachments = row.kind === "membership" && row.data.officialForm === true ? await requestAttachments(client,row.id) : undefined;
+        const attachments = row.kind === "noc" || row.kind === "membership" && row.data.officialForm === true ? await requestAttachments(client,row.id) : undefined;
         const data = clean(row.kind,body.data,true,{previous:row.data,attachments});
-        await client.query("update requests set data=$2,updated_at=now() where id=$1", [row.id,data]);
         const changes = Object.keys({ ...row.data,...data }).filter(key => JSON.stringify(row.data[key]) !== JSON.stringify(data[key]));
+        await client.query(`update requests set data=$2,updated_at=now(),
+          summary=case when $3 then summary-'nocPurpose'-'prose' else summary end where id=$1`,[row.id,data,row.kind==="noc" && changes.length>0]);
         await audit(client,row,account,role,"Request details edited",{ fields: changes, before: Object.fromEntries(changes.map(key => [key,row.data[key]])), after: Object.fromEntries(changes.map(key => [key,data[key]])) });
       } else {
         check(row.kind === "letter" && process.env.OLLAMA_URL,"The drafting service is unavailable.",503);
@@ -298,8 +317,19 @@ export async function updateRequest(account: Account, body: Record<string, unkno
       ]);
       summary = { reference:ref,prose };
     }
-    if (row.state === "approver" && gatewayCertificateKinds.includes(row.kind)) {
-      amount = gatewayCertificateFee;
+    if (row.kind === "noc") {
+      const editable = row.state !== "approver";
+      const nocPurpose = String((editable && body.nocPurpose) || summary.nocPurpose || "").trim();
+      const prose = String((editable && body.prose) || summary.prose || "").trim();
+      checkFields([
+        ...(nocPurpose && nocPurpose.length<=160 ? [] : [{name:"nocPurpose",message:"Enter the reviewed NOC purpose in up to 160 characters."}]),
+        ...(prose && prose.length<=4000 ? [] : [{name:"prose",message:"Enter the reviewed NOC text in up to 4,000 characters."}]),
+      ]);
+      summary = {...summary,nocPurpose,prose};
+    }
+    const certificateFee = gatewayCertificateFees.get(row.kind);
+    if (row.state === "approver" && certificateFee) {
+      amount = certificateFee;
       state = "payment";
     }
     if (row.state === "approver" && row.kind === "cash-incentive") state = "payment";

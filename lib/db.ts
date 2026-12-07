@@ -1,7 +1,7 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import { sql } from "drizzle-orm";
 import { Pool, type PoolClient, type QueryResultRow } from "pg";
-import { gatewayCertificateFee, gatewayCertificateKinds } from "./catalog";
+import { gatewayCertificateFees } from "./catalog";
 
 const globalDb = globalThis as typeof globalThis & { banglacraftPool?: Pool };
 const pool = globalDb.banglacraftPool ??= new Pool({ max: 12, connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 5000 });
@@ -165,9 +165,10 @@ export function migrate() {
     // A document approved under the former free workflow may still be waiting for issuance.
     await tx.execute(sql`
       with awaiting_payment as (
-        update requests set state='payment',amount=${gatewayCertificateFee},updated_at=now()
-        where kind in (${sql.join(gatewayCertificateKinds.map(kind => sql`${kind}`),sql`, `)}) and state='issuing' and amount=0
-        returning id,company_id,account_id,amount
+        update requests r set state='payment',amount=fee.amount,updated_at=now()
+        from (values ${sql.join([...gatewayCertificateFees].map(([kind,amount])=>sql`(${kind}::text,${amount}::int)`),sql`, `)}) as fee(kind,amount)
+        where r.kind=fee.kind and r.state='issuing' and r.amount=0
+        returning r.id,r.company_id,r.account_id,r.amount
       ), history as (
         insert into audit(request_id,company_id,role,action,detail)
         select id,company_id,'system','Approved, payment requested',

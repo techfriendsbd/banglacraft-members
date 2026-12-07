@@ -1,4 +1,4 @@
-import { documents, forms, goodsFields, membershipExports, membershipProducts, type Field } from "./catalog";
+import { goodsFields, membershipExports, membershipProducts, nocAttachmentApplication, nocBondedApplication, requestDocuments, requestSections, type Field } from "./catalog";
 import { decimalPattern, phonePattern, validDate, validEmail, type FieldIssue } from "./field-validation";
 import { legacyMembershipRequired, membershipRowHasData, missingMembershipItems } from "./membership-validation";
 
@@ -29,9 +29,9 @@ export function requestFieldIssues(kind:string, data:Record<string,unknown>, fin
   const purpose = typeof data.purpose==="string" ? data.purpose.trim() : "";
   const conditional = kind==="letter" && final ? purpose==="Event" ? ["representative","title","event"] :
     purpose==="Financing" ? ["business","finance"] : [] : [];
-  for (const field of forms[kind].flatMap(section=>section.fields)) {
+  for (const field of requestSections(kind,data.nocMode).flatMap(section=>section.fields)) {
     const required = final && (legacyMembership ? legacyMembershipRequired.has(field.key) : !field.optional) || conditional.includes(field.key);
-    const message = fieldError(field,data[field.key],required);
+    const message = fieldError(field,field.key==="nocMode" ? data.nocMode ?? nocBondedApplication : data[field.key],required);
     if (message) issues.push({name:field.key,message});
   }
   if (membership) {
@@ -48,7 +48,7 @@ export function requestFieldIssues(kind:string, data:Record<string,unknown>, fin
     }
     if (completeMembership) issues.push(...missingMembershipItems(data,hasAttachment));
   }
-  if (kind==="noc") {
+  if (kind==="noc" && data.nocMode!==nocAttachmentApplication) {
     const rows = Array.isArray(data.lines) ? data.lines : [];
     if (final && !rows.length) issues.push({name:"lines-description",row:0,message:"Add at least one goods line."});
     const rowStart = issues.length;
@@ -75,7 +75,7 @@ export function requestFieldIssues(kind:string, data:Record<string,unknown>, fin
     }
   }
   if (final && !membership && hasAttachment) {
-    for (const doc of documents[kind] || []) {
+    for (const doc of requestDocuments(kind,data.nocMode)) {
       if (!doc.optional && !hasAttachment(doc.key)) issues.push({name:`file-${doc.key}`,message:"Upload this required document."});
     }
   }
