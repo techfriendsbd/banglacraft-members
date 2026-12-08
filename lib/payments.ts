@@ -44,10 +44,14 @@ function gateway():Gateway|undefined {
   if (store && secret) return {store,secret,base:"https://securepay.sslcommerz.com"};
 }
 export type CheckoutMethod = "sslcommerz" | "test" | null;
-const scopedCardTesting = () => process.env.SSL_MODE === "live-test" ||
-  (process.env.SSL_MODE === "sandbox" && !!process.env.SSL_TEST_REQUESTS?.trim());
-export function cardTestRequest(id: string): boolean {
-  return scopedCardTesting() && !!process.env.SSL_TEST_REQUESTS?.split(",").some(value => value.trim().toLowerCase() === id);
+function scopedCardTesting(kind?: string) {
+  if (process.env.SSL_MODE === "live-test") {
+    return kind !== "membership" || process.env.SSL_MEMBERSHIP_LIVE !== "1";
+  }
+  return process.env.SSL_MODE === "sandbox" && !!process.env.SSL_TEST_REQUESTS?.trim();
+}
+export function cardTestRequest(id: string, kind?: string): boolean {
+  return scopedCardTesting(kind) && !!process.env.SSL_TEST_REQUESTS?.split(",").some(value => value.trim().toLowerCase() === id);
 }
 export function useHostedMembershipTestCheckout() {
   return process.env.SSL_MODE === "live-test";
@@ -59,8 +63,8 @@ export function checkoutMethod(id?: string, kind?: string): CheckoutMethod {
   if (kind === "cash-incentive") return gateway() && certificateGatewayAllowed() ? "sslcommerz" : manualTesting() && !scopedCardTesting() ? "test" : null;
   // These services use the full amount on the live store during scoped card tests for other requests.
   if (kind && gatewayCertificateKinds.includes(kind)) return gateway() && certificateGatewayAllowed() ? "sslcommerz" : null;
-  if (gateway()) return !scopedCardTesting() || (id && cardTestRequest(id)) ? "sslcommerz" : null;
-  return !scopedCardTesting() && manualTesting() ? "test" : null;
+  if (gateway()) return !scopedCardTesting(kind) || (id && cardTestRequest(id,kind)) ? "sslcommerz" : null;
+  return !scopedCardTesting(kind) && manualTesting() ? "test" : null;
 }
 
 function membershipSandboxConfig() {
@@ -221,8 +225,8 @@ export async function startPayment(account: Account, body: Record<string, unknow
         check(await certificateSigningReady(row,client),"Online payment is temporarily unavailable for this service. Contact the Secretariat for an update.",503);
       }
     }
-    const test = !cart && !gatewayCertificate && scopedCardTesting();
-    check(!test || ids.every(cardTestRequest),"Online payment testing is unavailable for this selection.",403);
+    const test = !cart && !gatewayCertificate && scopedCardTesting(kind);
+    check(!test || ids.every(id => cardTestRequest(id,kind)),"Online payment testing is unavailable for this selection.",403);
     if (!cart && previous?.stage === "started" && previous.actors.url) return { url:previous.actors.url };
     const hostedTest = kind === "membership" && useHostedMembershipTestCheckout();
     const cardChannel = test && !hostedTest ? testCardChannel() : undefined;

@@ -13,7 +13,7 @@ export default async function MembershipPage() {
   const [account,guest] = await Promise.all([currentAccount(),currentGuestAccount()]);
   const legacyApplication = !account && guest && await openMembershipApplication(guest.id);
   const intakeOpen = portalMode()==="full";
-  const method = checkoutMethod();
+  const method = checkoutMethod(undefined,"membership");
   return <PublicFrame><div className="site-width page-body"><p className="eyebrow"><BadgeCheck size={18}/> <T en="Membership" bn="সদস্যপদ"/></p>
     <h1><T en="Become a member" bn="সদস্য হোন"/></h1><p className="lead"><T en="Handicraft manufacturers and exporters can apply under Ordinary or Associate membership." bn="হস্তশিল্প প্রস্তুতকারক ও রপ্তানিকারকেরা সাধারণ বা সহযোগী সদস্যপদের জন্য আবেদন করতে পারেন।"/></p>
     <div className="content-grid"><section className="panel"><h2><T en="Application checklist" bn="আবেদনের কাগজপত্র"/></h2><ul className="checklist">

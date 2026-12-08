@@ -54,12 +54,12 @@ async function MembershipPayment({ details,publicApplication,sandboxOutcome }: {
   details:Awaited<ReturnType<typeof requestDetails>>;publicApplication:boolean;sandboxOutcome?:SandboxOutcome;
 }) {
   const {row,payments} = details;
-  const method = checkoutMethod(row.id);
+  const method = checkoutMethod(row.id,row.kind);
   const review = payments.some(payment=>["recorded","reviewed","risk review"].includes(payment.stage));
   const checkout = payments.find(payment=>payment.active_online);
   const sandbox = publicApplication && membershipSandboxAvailable(row.id);
   const sandboxVerification = sandbox ? await membershipSandboxVerification(row.id) : undefined;
-  const testAmount = checkout?.gateway_test_amount ?? ((sandbox || (method && cardTestRequest(row.id))) ? cardTestAmount(row.amount) : null);
+  const testAmount = checkout?.gateway_test_amount ?? ((sandbox || (method && cardTestRequest(row.id,row.kind))) ? cardTestAmount(row.amount) : null);
   const hostedTest = useHostedMembershipTestCheckout();
   const testLabel = hostedTest ? "Live SSLCommerz test" : "Pre-handover card test";
   const checkoutAmount = `৳${moneyLabel(testAmount ?? row.amount)}`;

@@ -8,7 +8,7 @@ import { POST as paymentReturn } from "../app/api/payments/[event]/route";
 import { cardTestAmount, fiscalYear, nocBondedApplication, titles } from "../lib/catalog";
 import { issue } from "../lib/certificates";
 import { isoDate, reference as cashReference, transaction, type Account, type PortalRequest } from "../lib/db";
-import { cashAction, gatewayNotification, membershipSandboxReturn, membershipSandboxVerification, startMembershipSandbox, startPayment } from "../lib/payments";
+import { cardTestRequest, cashAction, checkoutMethod, gatewayNotification, membershipSandboxReturn, membershipSandboxVerification, startMembershipSandbox, startPayment } from "../lib/payments";
 import { creditRequest, updateRequest } from "../lib/workflow";
 
 const base = process.env.PLAYWRIGHT_BASE_URL || "http://127.0.0.1:3215";
@@ -1098,11 +1098,13 @@ async function verifyMembershipSandbox(id:string) {
 
 async function verifyLiveMembershipTestCheckout(id:string) {
   const {rows:[applicant]} = await db.query<Account>("select a.* from accounts a join requests r on r.account_id=a.id where r.id=$1",[id]);
-  const config = {PORTAL_TEST:"0",SSL_MODE:"live-test",SSL_LIVE_STORE:"synthetic",SSL_LIVE_PASSWORD:"synthetic",SSL_TEST_REQUESTS:id,SSL_TEST_CARD_CHANNEL:"visacard"};
+  const config = {PORTAL_TEST:"0",SSL_MODE:"live-test",SSL_MEMBERSHIP_LIVE:"0",SSL_LIVE_STORE:"synthetic",SSL_LIVE_PASSWORD:"synthetic",
+    SSL_TEST_REQUESTS:"",SSL_TEST_CARD_CHANNEL:"visacard"};
   const previous = Object.keys(config).map(key=>[key,process.env[key]] as const);
   Object.assign(process.env,config);
   const hostedUrl = "https://pay.sslcommerz.com/checkout";
   let transactionId = "";
+  let checkoutAmount = "20";
   const fetch = mock.method(globalThis,"fetch",(input:URL|string,init?:RequestInit)=>{
     const url = new URL(input);
     expect(url.origin).toBe("https://securepay.sslcommerz.com");
@@ -1110,19 +1112,36 @@ async function verifyLiveMembershipTestCheckout(id:string) {
       return Promise.resolve(Response.json({APIConnect:"DONE",status:"CANCELLED",tran_id:transactionId,sessionkey:"live-test-session"}));
     }
     const payload = init?.body as URLSearchParams;
-    expect(payload.get("total_amount")).toBe("20");
+    expect(payload.get("total_amount")).toBe(checkoutAmount);
     expect(payload.has("multi_card_name")).toBe(false);
     transactionId = payload.get("tran_id")!;
     return Promise.resolve(Response.json({status:"SUCCESS",GatewayPageURL:hostedUrl,sessionkey:"live-test-session",
       desc:[{gw:"visacard",redirectGatewayURL:"https://securepay.sslcommerz.com/visa"}]}));
   });
   try {
+    expect(checkoutMethod(id,"membership")).toBeNull();
+    await expect(startPayment(applicant,{id})).rejects.toMatchObject({status:403});
+    expect(fetch.mock.callCount()).toBe(0);
+    process.env.SSL_TEST_REQUESTS = id;
     expect(await startPayment(applicant,{id})).toEqual({path:hostedUrl});
     expect(await startPayment(applicant,{id})).toEqual({path:hostedUrl});
     expect(fetch.mock.callCount()).toBe(1);
     const {rows:[attempt]} = await db.query("select amount,gateway_test_amount from payments where gateway_id=$1",[transactionId]);
     expect(attempt).toEqual({amount:20000,gateway_test_amount:20});
     const notification = new FormData();
+    notification.set("tran_id",transactionId);
+    expect((await gatewayNotification("cancel",notification)).path).toBe(`/portal/application/${id}`);
+
+    process.env.SSL_MEMBERSHIP_LIVE = "1";
+    expect(cardTestRequest(id,"membership")).toBe(false);
+    process.env.SSL_TEST_REQUESTS = "";
+    expect(checkoutMethod(undefined,"membership")).toBe("sslcommerz");
+    expect(checkoutMethod(id,"membership")).toBe("sslcommerz");
+    expect(checkoutMethod(id,"renewal")).toBeNull();
+    checkoutAmount = "20000";
+    expect(await startPayment(applicant,{id})).toEqual({path:hostedUrl});
+    expect((await db.query("select amount,gateway_test_amount from payments where gateway_id=$1",[transactionId])).rows)
+      .toEqual([{amount:20000,gateway_test_amount:null}]);
     notification.set("tran_id",transactionId);
     expect((await gatewayNotification("cancel",notification)).path).toBe(`/portal/application/${id}`);
   } finally {
