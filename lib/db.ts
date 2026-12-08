@@ -1,7 +1,7 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import { sql } from "drizzle-orm";
 import { Pool, type PoolClient, type QueryResultRow } from "pg";
-import { cashPaymentState, fiscalYear, gatewayCertificateFees } from "./catalog";
+import { cashPaymentState, defaultTariff, defaultTariffEffective, fiscalYear, gatewayCertificateFees } from "./catalog";
 
 const globalDb = globalThis as typeof globalThis & { banglacraftPool?: Pool };
 const pool = globalDb.banglacraftPool ??= new Pool({ max: 12, connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 5000 });
@@ -182,6 +182,19 @@ export function migrate() {
         subject text not null, body text not null, created_at timestamptz not null default now()
       );
       alter table dev_mail add column if not exists reply_to text;
+    `);
+    // Complete the original published tariff only when its first 27 bands match the circular.
+    await tx.execute(sql`
+      with restored as (
+        update fee_versions set bands=${JSON.stringify(defaultTariff)}::jsonb
+        where effective=${defaultTariffEffective}::date and state='published'
+          and bands=${JSON.stringify(defaultTariff.slice(0,27))}::jsonb
+        returning id
+      )
+      insert into audit(role,action,detail)
+      select 'system','Cash Incentive tariff completed',
+        jsonb_build_object('version',id,'previousBandCount',27,'bandCount',${defaultTariff.length}::int)
+      from restored
     `);
     // A document approved under the former free workflow may still be waiting for issuance.
     await tx.execute(sql`

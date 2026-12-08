@@ -3,14 +3,14 @@ import { notFound, redirect } from "next/navigation";
 import { Bell, Building2, ClipboardList, Download, FileCheck2, HandCoins, Layers3, LockKeyhole, Search, ShieldCheck, UsersRound } from "lucide-react";
 import { accountHome, currentAccount, currentGuestAccount, manualVerificationCode, minimumPasswordLength } from "../../../lib/auth";
 import { certificateName } from "../../../lib/certificates";
-import { cashDeclarationThreshold } from "../../../lib/cash-settings";
+import { canManageCashFees, cashDeclarationThreshold } from "../../../lib/cash-settings";
 import { fiscalYear, forms, gatewayCertificateFees, moneyLabel, nocAttachmentApplication, titles } from "../../../lib/catalog";
 import { hasRole, InputError, isSuperAdmin, isoDate, manualTesting, portalAccountAllowed, portalMode, query, reference, requestOpen, type Account, type PortalRequest } from "../../../lib/db";
 import { displayFormDate, parseFormDate } from "../../../lib/field-validation";
 import { cashIncentiveCart, cashIncentivePayment, certificates, notifications, officeQueue, openMembershipApplication, recent, report, requestDetails } from "../../../lib/read-model";
 import { checkoutMethod, membershipSandboxAvailable, sandboxPaymentOutcome } from "../../../lib/payments";
 import { memberRecord, members } from "../../../lib/register";
-import { feeVersions, stageFor } from "../../../lib/workflow";
+import { cashFeeBands, feeVersions, stageFor } from "../../../lib/workflow";
 import { officeAddress, ServiceCards, Status, T } from "../../ui/common";
 import { ActionForm, AwaitIssuance, NewPasswordInput, ReportFilterForm, RequestForm, TestVerificationCode } from "../../ui/forms";
 import { CheckField, FormField } from "../../ui/form-validation";
@@ -177,14 +177,26 @@ function reportDate(value:unknown) {
   const date = typeof value==="string" ? parseFormDate(value) : undefined;
   return date?.startsWith("20") ? date : undefined;
 }
-async function Fees({ account }: {account:Account}) {
+async function Fees({ account,draftId }: {account:Account;draftId?:string}) {
   const versions = await feeVersions(account);
-  return <><Heading title="Cash Incentive fee schedule" sub="Charges use the first inclusive USD ceiling that covers the verified net FOB."/>
+  const today = isoDate();
+  if (draftId) {
+    const draft = versions.find(version=>version.id===draftId && version.state==="draft");
+    if (!draft) notFound();
+    return <><Link className="text-link" href="/portal/fees">Back to fee schedule</Link>
+      <Heading title="Edit fee draft"/><section className="panel">
+        <FeeDraftForm id={draft.id} effective={draft.effective} minDate={today} bands={draft.bands}/>
+      </section></>;
+  }
+  return <><Heading title="Cash Incentive fee schedule" sub="Each application uses the first published USD ceiling that covers its declared net FOB."/>
     <section className="panel"><h2>Fee versions</h2>{versions.map(version=><details className="decision-options" key={version.id}><summary>{dateLabel(version.effective)} · {version.state} · {version.bands.length} bands</summary>
       <div className="table-scroll"><table><thead><tr><th scope="col">FOB ceiling (USD)</th><th scope="col">Flat service charge (BDT)</th></tr></thead><tbody>{version.bands.map(([limit,amount])=><tr key={limit}><td>{moneyLabel(limit)}</td><td>{moneyLabel(amount)}</td></tr>)}</tbody></table></div>
-      {account.office==="secretary" && hasRole(account,"approver") && version.state==="draft" && <ActionForm operation="fees" base={{id:version.id,action:"publish"}} label="Publish fee version"/>}</details>)}</section>
-    <section className="panel"><h2>Create a fee draft</h2><FeeDraftForm effective={isoDate()}
-      bands={versions.find(item=>item.state==="published")?.bands || []}/></section></>;
+      {version.state==="draft" && <div className="actions">
+        <Link className="btn btn-outline" href={`/portal/fees/${version.id}`}>Edit draft</Link>
+        {account.office==="secretary" && hasRole(account,"approver") && <ActionForm operation="fees" base={{id:version.id,action:"publish"}} label="Publish fee version"/>}
+      </div>}</details>)}</section>
+    <section className="panel"><h2>Create a fee draft</h2><FeeDraftForm effective={today}
+      bands={versions.find(item=>item.state==="published" && item.effective<=today)?.bands || []}/></section></>;
 }
 function History() {
   return <><Heading title="Historical records" sub="Add existing office receipts or membership certificates using their original dates."/>
@@ -263,6 +275,7 @@ async function PublicApplication(path:string[],search:SearchParams) {
 async function getContent(account:Account,path:string[],search:SearchParams) {
   const [screen,id,action] = path;
   const staff = account.kind==="staff";
+  if (screen==="fees" && !action && canManageCashFees(account)) return <Fees account={account} draftId={id}/>;
   if (isSuperAdmin(account)) {
     if (screen==="staff" && !action) return <StaffAccounts account={account} target={id}/>;
     notFound();
@@ -272,15 +285,11 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
   if (screen==="test-inbox" && !id && staff && account.office==="secretary" && manualTesting()) return <TestInbox/>;
   if (screen==="reports" && !id && staff) return <Reports search={search}/>;
   if (screen==="members" && staff) return id ? <MemberProfile serial={id} account={account}/> : <RegisterList search={search}/>;
-  if (screen==="fees" && !id && staff) {
-    if (!(hasRole(account,"admin","vendor") || account.office==="secretary")) notFound();
-    return <Fees account={account}/>;
-  }
   if (screen==="cash-settings" && !id && hasRole(account,"admin")) {
     const percentage = await cashDeclarationThreshold();
     return <><Heading title="Cash Incentive settings" sub="Set the domestic-material threshold for new exporter declarations."/>
       <section className="panel">
-        <p>{percentage===null ? "The domestic-material threshold is awaiting configuration." : `Current threshold · More than ${percentage}%`}</p>
+        <p>{percentage===null ? "New applications use the standard exporter declaration." : `Current threshold · More than ${percentage}%`}</p>
         <ActionForm operation="cash-settings" label="Save threshold" key={percentage ?? "unset"}>
           <FormField className="fee-effective" label="Domestic-material threshold (%)"
             name="percentage" type="number" min={0} max={99} step={1} required defaultValue={percentage ?? undefined}/>
@@ -326,11 +335,13 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
       if (id==="profile") Object.assign(initial,{ company:member.name,representative:account.name,email:account.email || "",phone:member.profile.phone || "",address:member.profile.address || "",title:member.profile.title || "" });
       if (id==="letter") Object.assign(initial,{ representative:account.name,title:member.profile.title || "" });
     }
-    const threshold = id==="cash-incentive" ? await cashDeclarationThreshold() : null;
+    const [threshold,cashBands] = id==="cash-incentive"
+      ? await Promise.all([cashDeclarationThreshold(),cashFeeBands()])
+      : [null,[]];
     const fee = gatewayCertificateFees.get(id);
     return <><Heading title={titles[id]} sub={id==="enquiry" ? officeAddress : fee
       ? `Service Charge BDT ${fee}`
-      : "Complete the required fields and save your progress at any time."}/><RequestForm kind={id} initial={initial} declarationThreshold={threshold}/></>;
+      : "Complete the required fields and save your progress at any time."}/><RequestForm kind={id} initial={initial} declarationThreshold={threshold} cashBands={cashBands}/></>;
   }
   if (screen==="request" && id && (!action || action==="edit")) {
     const details = await requestDetails(account,id);
@@ -339,10 +350,12 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
       const mayEdit = staff ? !limited && row.state!=="approver" && stageFor(account,row) :
         (row.kind!=="membership" || account.kind==="applicant") && requestOpen(row.kind) && ["draft","corrections"].includes(row.state);
       if (!mayEdit) notFound();
-      const threshold = row.kind==="cash-incentive" && !staff ? await cashDeclarationThreshold() : null;
+      const [threshold,cashBands] = row.kind==="cash-incentive" && !staff
+        ? await Promise.all([cashDeclarationThreshold(),cashFeeBands(row.summary.pricedFob ? String(row.summary.feeVersion) : undefined)])
+        : [null,[]];
       return <><Link className="text-link" href={`/portal/request/${row.id}`}>Back to request</Link><Heading title={titles[row.kind]} sub={reference(row.id)}/>
         {row.kind==="enquiry" && !staff && <p className="muted">{officeAddress}</p>}
-        <RequestForm kind={row.kind} id={row.id} initial={row.data} assets={details.assets} staff={staff} correction={row.state==="corrections"} declarationThreshold={threshold}/></>;
+        <RequestForm kind={row.kind} id={row.id} initial={row.data} assets={details.assets} staff={staff} correction={row.state==="corrections"} declarationThreshold={threshold} cashBands={cashBands}/></>;
     }
     return <RecordView details={details} account={account}/>;
   }

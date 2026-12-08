@@ -25,7 +25,7 @@ function FeeRows({rows,canAdd,insert,remove}: {rows:Row[];canAdd:boolean;insert:
   </tr>)}</tbody>;
 }
 
-export function FeeDraftForm({ effective,bands }: {effective:string;bands:number[][]}) {
+export function FeeDraftForm({ effective,bands,id,minDate=effective }: {effective:string;bands:number[][];id?:string;minDate?:string}) {
   const [rows,setRows] = useState(()=>initialRows(bands));
   const [saved,setSaved] = useState(false);
   const nextId = useRef(rows.length);
@@ -58,11 +58,11 @@ export function FeeDraftForm({ effective,bands }: {effective:string;bands:number
     setSaved(false);
   }
 
-  return <ActionForm operation="fees" label="Save draft" onSuccess={()=>{
-    setRows(initialRows(bands));
+  return <ActionForm operation="fees" base={id ? {id} : undefined} label="Save draft" onSuccess={()=>{
+    if (!id) setRows(initialRows(bands));
     setSaved(true);
   }}>
-    <FormField className="fee-effective" label="Effective date" type="date" name="effective" defaultValue={effective} min={effective} required/>
+    <FormField className="fee-effective" label="Effective date" type="date" name="effective" defaultValue={effective} min={minDate} required/>
     <div onChange={()=>setSaved(false)}>
       <p className="muted fee-band-help" id="fee-band-help">Enter fee bands in ascending USD order. Fully blank rows are skipped when you save.</p>
       <div className="fee-band-scroll">

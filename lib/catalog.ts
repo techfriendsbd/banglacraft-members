@@ -81,7 +81,10 @@ export const legacyOriginFields = [
   field("declarationPlace", "Place of declaration"), field("references", "Document references"),
 ];
 
-export function cashExporterDeclaration(percentage:number) {
+export function cashExporterDeclaration(percentage:number|null) {
+  if (percentage===null) {
+    return "এতদ্বারা প্রত্যয়ন করা যাইতেছে যে, রপ্তানিকৃত হাতে তৈরী পণ্যে ব্যবহৃত দেশীয় উপকরণ, সরবরাহকারী এবং নগদ সহায়তার আবেদন সংক্রান্ত উপরোক্ত তথ্য সঠিক ও নির্ভুল। বিদেশী ক্রেতা/আমদানিকারকের ক্রয়াদেশের যথার্থতা/বিশ্বাসযোগ্যতা সম্পর্কেও নিশ্চিত করা হইল।";
+  }
   const threshold = new Intl.NumberFormat("bn-BD",{useGrouping:false}).format(percentage);
   return `এতদ্বারা প্রত্যয়ন করা যাইতেছে যে, দেশে উৎপাদিত উপকরণাদির ${threshold}% এর ঊর্ধ্বে (০৬% হারে নগদ সহায়তার দাবির ক্ষেত্রে) ব্যবহার করিয়া উৎপাদিত হাতে তৈরী পণ্য রপ্তানীর বিপরীতে নগদ সহায়তার জন্য উপরোক্ত অনুচ্ছেদ সমূহের বক্তব্য সঠিক ও নির্ভুল। বিদেশী ক্রেতা/আমদানিকারকের ক্রয়াদেশের যথার্থতা/বিশ্বাসযোগ্যতা সম্পর্কেও নিশ্চিত করা হইল।`;
 }
@@ -163,11 +166,17 @@ export const statuses: Record<string, string> = {
   issued: "Issued", completed: "Completed", declined: "Declined", refund: "Refund pending",
 };
 export const maximumFeeBands = 120;
+export function cashFeeBand(bands:number[][], netFob:number) {
+  return bands.find(([ceiling])=>netFob<=ceiling);
+}
+export const defaultTariffEffective = "2023-02-15";
 export const defaultTariff = [
   [1000,450],[5000,720],[10000,1080],[15000,1440],[20000,1800],[25000,2880],[35000,3600],[45000,4680],
   [55000,5760],[65000,7200],[75000,8640],[85000,10800],[95000,12960],[105000,15840],[115000,17280],
   [125000,18720],[135000,20160],[145000,21600],[155000,23040],[165000,24000],[175000,25200],[185000,26400],
   [195000,27600],[205000,28800],[215000,30000],[225000,31200],[235000,32400],
+  [245000,33600],[255000,34800],[265000,36000],[275000,37200],[285000,38400],[295000,39600],
+  [305000,40800],[315000,42000],[325000,43200],[335000,44400],[345000,45600],[355000,46800],
 ];
 export function fiscalYear(date = new Date()) {
   const dhaka = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Dhaka", year: "numeric", month: "numeric" }).formatToParts(date);

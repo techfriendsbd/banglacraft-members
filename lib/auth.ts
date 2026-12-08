@@ -6,6 +6,7 @@ import { cache } from "react";
 import type SMTPTransport from "nodemailer/lib/smtp-transport";
 import { type Account, appOrigin, check, checkField, checkFields, InputError, isSuperAdmin, manualTesting, portalAccountAllowed, portalMode, query, transaction } from "./db";
 import { actionFieldIssues } from "./action-validation";
+import { canManageCashFees } from "./cash-settings";
 import { validEmail } from "./field-validation";
 
 const sessionCookie = "bc_session";
@@ -77,12 +78,13 @@ export async function requireGuestAccount() {
   check(account,"Open the application from the browser where you started it.",401);
   return account;
 }
-export async function requireAccount(scope: "portal" | "staff-accounts" = "portal") {
+export async function requireAccount(scope: "portal" | "staff-accounts" | "fees" = "portal") {
   const account = await currentAccount();
   check(account, "Please sign in to continue.", 401);
   check(portalAccountAllowed(account), "This account cannot use the portal.",403);
   check(!account.must_change, "Change your temporary password before continuing.", 403);
-  check(isSuperAdmin(account) === (scope === "staff-accounts"), "You do not have access to this area.",403);
+  check(scope === "fees" ? canManageCashFees(account) : isSuperAdmin(account) === (scope === "staff-accounts"),
+    "You do not have access to this area.",403);
   return account;
 }
 export function accountHome(account: Account) {

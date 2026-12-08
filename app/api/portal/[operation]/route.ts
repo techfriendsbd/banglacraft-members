@@ -52,6 +52,7 @@ export async function POST(request: Request, context: { params: Promise<{ operat
     if (operation === "sign-out") return Response.json(await signOut(body.backOffice===true));
     if (operation === "staff-accounts") return Response.json(await saveStaffAccount(await requireAccount("staff-accounts"),body));
     if (operation === "activate-staff-signatures") return Response.json(await activateStaffSignatures(await requireAccount("staff-accounts")));
+    if (operation === "fees") return Response.json(await editFee(await requireAccount("fees"),body));
     if (operation === "application-save") {
       return Response.json(await save(await requireGuestAccount(),{ ...body,kind:"membership" }));
     }
@@ -68,7 +69,6 @@ export async function POST(request: Request, context: { params: Promise<{ operat
       return Response.json({ path });
     }
     if (operation === "read") return Response.json(await markRead(account));
-    if (operation === "fees") return Response.json(await editFee(account,body));
     if (operation === "cash-settings") return Response.json(await saveCashDeclarationThreshold(account,body.percentage));
     if (operation === "member") return Response.json(await updateMember(account,body));
     if (operation === "cash") {

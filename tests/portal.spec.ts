@@ -688,8 +688,13 @@ test("Super Admin manages staff accounts and is blocked from workflows and docum
 });
 
 test("fee draft supports editable bands, insertion, removal and blank rows",async ({page}) => {
-  await staff(page,"STAFF002");
+  await api(page.request,"backoffice-sign-in",{username:"superadmin@example.test",password:"TestStaff!12345"});
+  await page.goto("/portal/staff");
   await page.getByRole("link",{name:"Fee schedule"}).click();
+  const published = page.locator("details").filter({hasText:"published · 39 bands"});
+  await published.getByText(/published · 39 bands/).click();
+  await expect(published.getByRole("row").last()).toContainText("355,000");
+  await expect(published.getByRole("row").last()).toContainText("46,800");
   await expect(page.getByLabel("Effective date")).toHaveValue(/^\d{2}\/\d{2}\/\d{4}$/);
   const editor = page.getByRole("table",{name:"Fee draft bands"});
   await expect(editor.getByRole("columnheader",{name:"FOB ceiling (USD)"})).toBeVisible();
@@ -711,10 +716,19 @@ test("fee draft supports editable bands, insertion, removal and blank rows",asyn
   await editor.getByRole("button",{name:"Remove row 3",exact:true}).click();
   await page.getByRole("button",{name:"Save draft"}).click();
   await expect(page.getByRole("status")).toContainText("Fee draft saved");
-  await page.getByText(/draft · 27 bands/).click();
-  const version = page.locator("details[open]").filter({hasText:"draft · 27 bands"});
+  await page.getByText(/draft · 39 bands/).click();
+  const version = page.locator("details[open]").filter({hasText:"draft · 39 bands"});
   await expect(version.getByRole("row").filter({hasText:"3,000"})).toContainText("500");
   await expect(version.getByRole("cell",{name:"5,000",exact:true})).toHaveCount(0);
+  await version.getByRole("link",{name:"Edit draft"}).click();
+  await expect(page.getByRole("heading",{name:"Edit fee draft"})).toBeVisible();
+  const draftId = page.url().split("/").at(-1)!;
+  await expect(charge).toHaveValue("500");
+  await charge.fill("550");
+  await page.getByRole("button",{name:"Save draft"}).click();
+  await expect(page).toHaveURL(base+"/portal/fees");
+  expect((await db.query("select bands->1 as band from fee_versions where id=$1",[draftId])).rows[0].band).toEqual([3000,550]);
+  await api(page.request,"fees",{id:draftId,action:"publish"},403);
   await page.setViewportSize({width:390,height:844});
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });
@@ -1170,23 +1184,24 @@ async function verifyMembershipCheckout(id:string) {
 
 test("Cash Incentive charges each application before routing the exact paid cart to the Operator",async ({browser,page},testInfo) => {
   const threshold = 80;
-  const {rows:[fee]} = await db.query("insert into fee_versions(effective,bands,state) values($1,$2,'published') returning id",
-    [isoDate(),JSON.stringify([[1000,450],[5000,1000]])]);
-  await member(page,"0001");
+  await serviceMember(page);
   await page.goto("/portal/new/cash-incentive");
+  const {rows:[fee]} = await db.query("select id,bands from fee_versions where effective='2023-02-15' and state='published'");
+  expect(fee.bands).toHaveLength(39);
   const addToCart = page.getByRole("button",{name:"Add to Cash Incentive cart"});
-  await expect(addToCart).toBeDisabled();
+  await expect(addToCart).toBeEnabled();
+  const fobInput = page.getByLabel("Net FOB, field 12 (USD)",{exact:true});
+  await fobInput.fill("235000");
+  await expect(page.getByText("Service charge BDT 32,400",{exact:true})).toBeVisible();
+  await fobInput.fill("235000.01");
+  await expect(page.getByText("Service charge BDT 33,600",{exact:true})).toBeVisible();
+  await fobInput.fill("355000.01");
+  await expect(page.getByText("No published service charge covers this net FOB.",{exact:true})).toBeVisible();
   await api(page.request,"cash-settings",{percentage:threshold},403);
+  await api(page.request,"fees",{action:"draft"},403);
   await db.query("update accounts set roles=array_append(roles,'admin') where staff_username='STAFF001' and not ('admin'=any(roles))");
   const operator = await browser.newPage({ baseURL:base });
   await staff(operator,"STAFF001");
-  await operator.getByRole("link",{name:"Cash Incentive settings"}).click();
-  await operator.getByLabel("Domestic-material threshold (%)").fill(String(threshold));
-  await operator.getByRole("button",{name:"Save threshold"}).click();
-  await expect(operator.getByText("Current threshold · More than 80%")).toBeVisible();
-  await api(operator.request,"cash-settings",{percentage:100},400);
-  await page.reload();
-  await expect(page.getByText(/৮০% এর ঊর্ধ্বে/)).toBeVisible();
   const profileImage = await operator.request.post(base+"/api/portal/member-signature",{headers:{origin:base},multipart:{
     serial:"0001",file:{name:"synthetic.png",mimeType:"image/png",buffer:png},
   }});
@@ -1212,13 +1227,19 @@ test("Cash Incentive charges each application before routing the exact paid cart
   for (const category of ["order","invoice","exp","packing","lading","shipping","prc"]) await upload(page.request,id,category);
   await upload(page.request,id,"invoice");
   await page.reload();
+  await expect(page.getByText("Service charge BDT 450",{exact:true})).toBeVisible();
   await addToCart.click();
   await expect(page).toHaveURL(base+"/portal/cart");
   const { rows:[submitted] } = await db.query("select state,amount,summary,signature,submitted_at,submitted_data from requests where id=$1",[id]);
   expect(submitted).toMatchObject({state:"cash-payment",amount:450,summary:{pricedFob:"263.49",feeVersion:fee.id,ceiling:1000}});
   expect(submitted.submitted_at).toBeInstanceOf(Date);
   expect(submitted.submitted_data.invoice).toBe("INV1");
-  expect(submitted.submitted_data.cashExporterDeclaration).toContain("৮০% এর ঊর্ধ্বে");
+  expect(submitted.submitted_data.cashExporterDeclaration).toContain("দেশীয় উপকরণ");
+  await operator.getByRole("link",{name:"Cash Incentive settings"}).click();
+  await operator.getByLabel("Domestic-material threshold (%)").fill(String(threshold));
+  await operator.getByRole("button",{name:"Save threshold"}).click();
+  await expect(operator.getByText("Current threshold · More than 80%")).toBeVisible();
+  await api(operator.request,"cash-settings",{percentage:100},400);
   const staleThreshold = 79;
   await api(operator.request,"cash-settings",{percentage:staleThreshold});
   const request = "/portal/request/"+id;
@@ -1242,16 +1263,17 @@ test("Cash Incentive charges each application before routing the exact paid cart
   };
   const second = await submitAnother("INV2","1000.01");
   const third = await submitAnother("INV3","1000");
-  const pending = await submitAnother("INV4","123");
+  const pending = await submitAnother("INV4","355000");
   await api(operator.request,"cash-settings",{percentage:threshold});
   for (const other of [second,third,pending]) await api(page.request,"submit",{id:other,declarationThreshold:threshold});
   await page.goto("/portal/cart");
   await expect(page.getByRole("heading",{name:"Cash Incentive cart"})).toBeVisible();
   await expect(page.getByRole("row").filter({hasText:cashReference(id)}).getByRole("cell",{name:"৳450"})).toBeVisible();
-  await expect(page.getByRole("row").filter({hasText:cashReference(second)}).getByRole("cell",{name:"৳1,000"})).toBeVisible();
+  await expect(page.getByRole("row").filter({hasText:cashReference(second)}).getByRole("cell",{name:"৳720"})).toBeVisible();
   await expect(page.getByRole("row").filter({hasText:cashReference(third)}).getByRole("cell",{name:"৳450"})).toBeVisible();
+  await expect(page.getByRole("row").filter({hasText:cashReference(pending)}).getByRole("cell",{name:"৳46,800"})).toBeVisible();
   await page.getByRole("checkbox",{name:`Select application ${cashReference(pending)}`}).uncheck();
-  await expect(page.locator(".cart-total")).toContainText("৳1,900");
+  await expect(page.locator(".cart-total")).toContainText("৳1,620");
   const { rows:signatures } = await db.query("select id,signature,submitted_data from requests where id=any($1::uuid[])",[[id,second]]);
   expect(signatures.find(row=>row.id===id)?.signature).toBe(submitted.signature);
   expect(signatures.find(row=>row.id===second)?.signature).not.toBe(submitted.signature);
@@ -1337,7 +1359,7 @@ async function verifyCashIncentiveCheckout(page:Page,selected:string[],pending:s
     expect(url.hostname).toBe("securepay.sslcommerz.com");
     if (url.pathname.endsWith("/api.php")) {
       const payload = init?.body as URLSearchParams;
-      expect(payload.get("total_amount")).toBe("1900");
+      expect(payload.get("total_amount")).toBe("1620");
       expect(payload.has("multi_card_name")).toBe(false);
       expect(payload.get("currency")).toBe("BDT");
       transactionId = payload.get("tran_id")!;
@@ -1347,7 +1369,7 @@ async function verifyCashIncentiveCheckout(page:Page,selected:string[],pending:s
       return Promise.resolve(Response.json({ APIConnect:"DONE", status:"CANCELLED",tran_id:transactionId,sessionkey:"synthetic-session" }));
     }
     const validation = url.searchParams.get("val_id");
-    const amount = validation === "underpaid" ? "1899.99" : validation === "overpaid" ? "1900.01" : "1900.00";
+    const amount = validation === "underpaid" ? "1619.99" : validation === "overpaid" ? "1620.01" : "1620.00";
     return Promise.resolve(Response.json({ status:"VALID",tran_id:transactionId,amount,currency:validation === "wrong-currency" ? "USD" : "BDT",risk_level:"0",bank_tran_id:"Synthetic checkout" }));
   });
   try {
@@ -1368,7 +1390,7 @@ async function verifyCashIncentiveCheckout(page:Page,selected:string[],pending:s
     expect(allocations).toHaveLength(3);
     expect(allocations).toEqual(expect.arrayContaining([
       {request_id:first,amount:450,stage:"started",gateway_test_amount:null},
-      {request_id:second,amount:1000,stage:"started",gateway_test_amount:null},
+      {request_id:second,amount:720,stage:"started",gateway_test_amount:null},
       {request_id:third,amount:450,stage:"started",gateway_test_amount:null},
     ]));
     returnForm.set("tran_id",transactionId);
@@ -1389,7 +1411,7 @@ async function verifyCashIncentiveCheckout(page:Page,selected:string[],pending:s
     expect((await db.query("select count(*)::int from certificates where request_id=any($1::uuid[])",[ids])).rows).toEqual([{count:0}]);
     const {rows:[ledger]} = await db.query(`select count(*)::int as count,sum(amount)::int as total from request_payments
       where request_id=any($1::uuid[]) and stage='credited'`,[ids]);
-    expect(ledger).toEqual({count:3,total:1900});
+    expect(ledger).toEqual({count:3,total:1620});
     await expect(startPayment(account,{ids:selected})).rejects.toMatchObject({status:409});
     await page.goto(verified.path);
     await expect(page.getByRole("heading",{name:"Payment verified"})).toBeVisible();

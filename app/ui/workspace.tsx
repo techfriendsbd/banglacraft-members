@@ -1,18 +1,21 @@
 import Link from "next/link";
 import { Bell, ClipboardList, Files, House, Inbox, LayoutDashboard, LogOut, Receipt, Settings2, ShoppingCart, UsersRound, ChartNoAxesCombined, Banknote } from "lucide-react";
 import { isSuperAdmin, manualTesting, type Account } from "../../lib/db";
+import { canManageCashFees } from "../../lib/cash-settings";
 import { Brand, T } from "./common";
 import { ActionForm } from "./forms";
 import { Preferences } from "./preferences";
+
+const feeScheduleLink = ["fees","Fee schedule","ফি তালিকা",Banknote] as const;
 
 export function Workspace({ account, section, children }: {account:Account;section:string;children:React.ReactNode}) {
   const staff = account.kind === "staff";
   const member = account.kind === "member";
   const superadmin = isSuperAdmin(account);
-  const routes = superadmin ? [["staff","Staff accounts","কর্মী অ্যাকাউন্ট",UsersRound]] as const : staff ? [
+  const routes = superadmin ? [["staff","Staff accounts","কর্মী অ্যাকাউন্ট",UsersRound],feeScheduleLink] as const : staff ? [
     ["office","Work queue","কাজের তালিকা",LayoutDashboard],["members","Member register","সদস্য তালিকা",UsersRound],
     ["reports","Reports","প্রতিবেদন",ChartNoAxesCombined],["notifications","Notifications","বিজ্ঞপ্তি",Bell],
-    ...(account.office==="secretary" || account.roles.some(role=>["vendor","admin"].includes(role)) ? [["fees","Fee schedule","ফি তালিকা",Banknote] as const] : []),
+    ...(canManageCashFees(account) ? [feeScheduleLink] : []),
     ...(account.roles.includes("admin") ? [["cash-settings","Cash Incentive settings","নগদ সহায়তার সেটিংস",Settings2] as const] : []),
     ...(account.roles.includes("operator") ? [["history","Historical records","পুরোনো রেকর্ড",Receipt] as const] : []),
     ...(manualTesting() && account.office==="secretary" ? [["test-inbox","Test email inbox","পরীক্ষার ইমেইল",Inbox] as const] : []),

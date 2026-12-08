@@ -1,12 +1,12 @@
 import type { PoolClient } from "pg";
 import { hashPassword, mail, mailConfigured, temporaryPassword, validEmail } from "./auth";
 import {
-  cashExporterDeclaration, cashPaymentState, defaultTariff, documents, fiscalYear, forms, gatewayCertificateFees, goodsFields, legacyMembershipFields, legacyOriginFields,
+  cashExporterDeclaration, cashFeeBand, cashPaymentState, defaultTariff, defaultTariffEffective, documents, fiscalYear, forms, gatewayCertificateFees, goodsFields, legacyMembershipFields, legacyOriginFields,
   annualMembershipDues, membershipExports, membershipJoiningFee, membershipProducts, nocAttachmentApplication, requestSections, secretariatEmail, titles, type Field,
 } from "./catalog";
 import { hasMembershipAttachment, membershipRowHasData, type MembershipAttachment } from "./membership-validation";
 import { publishMembershipHandoff } from "./membership-realtime";
-import { cashDeclarationThreshold } from "./cash-settings";
+import { canManageCashFees, cashDeclarationThreshold } from "./cash-settings";
 import { decimalPattern, documentError, documentLimit, documentMime, validDate } from "./field-validation";
 import { feeBandValidation } from "./action-validation";
 import { generateNocDraft } from "./noc-draft";
@@ -212,7 +212,6 @@ export async function submit(account: Account, body: Record<string, unknown>) {
         signature ??= member.signature;
         check(signature, "Upload your authorized signature through Update Profile before submitting.", 409);
         const threshold = await cashDeclarationThreshold(client);
-        check(threshold !== null,"The Secretariat must set the Cash Incentive declaration before submission.",409);
         check(body.declarationThreshold === threshold,"Reload the form to review the current Cash Incentive declaration before submitting.",409);
         data.cashExporterDeclaration = cashExporterDeclaration(threshold);
         const quote = await cashFee(client,get(data,"fob"),cashAlreadyPaid ? String(row.summary.feeVersion) : undefined);
@@ -422,50 +421,65 @@ export async function updateRequest(account: Account, body: Record<string, unkno
 }
 
 type Fee = { id: string; bands: number[][]; effective: string; state: string };
+async function feeForRequest(client:PoolClient, feeVersion?:string) {
+  return feeVersion ? (await client.query<Fee>("select * from fee_versions where id=$1",[feeVersion])).rows[0] : currentFee(client);
+}
+export async function cashFeeBands(feeVersion?:string) {
+  return transaction(async client => (await feeForRequest(client,feeVersion))?.bands ?? []);
+}
 async function cashFee(client: PoolClient, fob: string, feeVersion?: string) {
   checkField(decimalPattern.test(fob) && Number(fob) > 0,"fob","Enter a positive net FOB in USD.");
-  const fee = feeVersion ? (await client.query<Fee>("select * from fee_versions where id=$1",[feeVersion])).rows[0] : await currentFee(client);
+  const fee = await feeForRequest(client,feeVersion);
   check(fee,"The original fee schedule is unavailable. Contact the Secretary.",409);
-  const band = fee.bands.find(([ceiling]) => Number(fob) <= ceiling);
-  checkField(band,"fob","The value exceeds the fee schedule. Contact the Secretary.");
+  const band = cashFeeBand(fee.bands,Number(fob));
+  checkField(band,"fob","No published service charge covers this net FOB.");
   return { feeVersion:fee.id,ceiling:band[0],amount:band[1] };
 }
 async function currentFee(client: PoolClient) {
   const { rows: [fee] } = await client.query<Fee>("select * from fee_versions where state='published' and effective<=$1 order by effective desc limit 1",[isoDate()]);
   if (fee) return fee;
-  const { rows: [initial] } = await client.query<Fee>(`insert into fee_versions(effective,bands,state) values('2023-02-15',$1,'published')
-    on conflict(effective) where state='published' do update set effective=excluded.effective returning *`,[JSON.stringify(defaultTariff)]);
+  const { rows: [initial] } = await client.query<Fee>(`insert into fee_versions(effective,bands,state) values($1,$2,'published')
+    on conflict(effective) where state='published' do update set effective=excluded.effective returning *`,
+    [defaultTariffEffective,JSON.stringify(defaultTariff)]);
   return initial;
 }
 export async function editFee(account: Account, body: Record<string, unknown>) {
-  check(hasRole(account,"admin","vendor") || account.office === "secretary","Fee access is restricted.",403);
+  check(canManageCashFees(account),"Fee access is restricted.",403);
+  const today = isoDate();
   if (body.action === "publish") {
     check(account.office === "secretary" && hasRole(account,"approver"),"A Secretary with Approver access publishes fees.",403);
     const id = idString(body.id);
     await transaction(async client => {
-      const update = await client.query("update fee_versions set state='published' where id=$1 and state='draft' and effective>=current_date returning id",[id]);
+      const update = await client.query("update fee_versions set state='published' where id=$1 and state='draft' and effective>=$2 returning id",[id,today]);
       check(update.rowCount,"Choose a draft with a current or future effective date.",409);
       await client.query("insert into audit(actor,role,action,detail) values($1,'approver','Fee version published',$2)",[account.id,JSON.stringify({ version:id })]);
     });
   } else {
+    const id = body.id ? idString(body.id) : undefined;
     const effective = String(body.effective || "").trim();
     const {bands,issues} = feeBandValidation(body.bands);
-    if (!validDate(effective) || effective<isoDate()) issues.unshift({name:"effective",message:"Choose a current or future effective date."});
+    if (!validDate(effective) || effective<today) issues.unshift({name:"effective",message:"Choose a current or future effective date."});
     checkFields(issues);
     await transaction(async client => {
-      const { rows: [fee] } = await client.query("insert into fee_versions(effective,bands,state,actor) values($1,$2,'draft',$3) returning id",
-        [effective,JSON.stringify(bands),account.id]);
-      await client.query("insert into audit(actor,role,action,detail) values($1,$2,'Fee draft created',$3)",
-        [account.id,account.office === "secretary" ? "secretary" : account.roles.includes("admin") ? "admin" : "vendor",JSON.stringify({ version:fee.id })]);
+      const {rows:[fee]} = id
+        ? await client.query("update fee_versions set effective=$1,bands=$2,actor=$3 where id=$4 and state='draft' returning id",
+          [effective,JSON.stringify(bands),account.id,id])
+        : await client.query("insert into fee_versions(effective,bands,state,actor) values($1,$2,'draft',$3) returning id",
+          [effective,JSON.stringify(bands),account.id]);
+      check(fee,"Choose a fee draft to edit.",409);
+      const role = hasRole(account,"superadmin") ? "superadmin" : account.office === "secretary" ? "secretary" :
+        hasRole(account,"admin") ? "admin" : "vendor";
+      await client.query("insert into audit(actor,role,action,detail) values($1,$2,$3,$4)",
+        [account.id,role,id ? "Fee draft updated" : "Fee draft created",JSON.stringify({version:fee.id})]);
     });
   }
   return { path:"/portal/fees" };
 }
 export async function feeVersions(account: Account) {
-  check(hasRole(account,"admin","vendor") || account.office === "secretary","Fee access is restricted.",403);
+  check(canManageCashFees(account),"Fee access is restricted.",403);
   return transaction(async client => {
     await currentFee(client);
-    return (await client.query<Fee>("select * from fee_versions order by effective desc,created_at desc")).rows;
+    return (await client.query<Fee>("select id,effective::text,bands,state from fee_versions order by effective desc,created_at desc")).rows;
   });
 }
 export async function creditRequest(client: PoolClient, paymentId: string, row: PortalRequest, actor?: Account, test = false) {

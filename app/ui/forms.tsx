@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { CircleAlert, Eye, EyeOff, ImageIcon, LoaderCircle, Plus, Trash2, UploadCloud } from "lucide-react";
 import {
-  annualMembershipDues, cashExporterDeclaration, goodsFields, membershipActivities, membershipActivityLabel, membershipAdmissionFee, membershipBankFields,
+  annualMembershipDues, cashExporterDeclaration, cashFeeBand, goodsFields, membershipActivities, membershipActivityLabel, membershipAdmissionFee, membershipBankFields,
   membershipCategory, membershipClosingFields, membershipExports, membershipFirmFields, membershipOtherSociety,
   membershipJoiningFee, membershipProductionFields, membershipProductionLabel, membershipProducts, membershipRegistrationFields,
   membershipSignatureLabel, membershipStatus, moneyLabel, nocAttachmentApplication, nocBondedApplication, requestDocuments, requestSections, type Field,
@@ -12,7 +12,7 @@ import {
 import type { PortalRequest } from "../../lib/db";
 import { hasMembershipAttachment } from "../../lib/membership-validation";
 import { actionFieldIssues } from "../../lib/action-validation";
-import { documentError, documentMime, type FieldIssue } from "../../lib/field-validation";
+import { decimalPattern, documentError, documentMime, type FieldIssue } from "../../lib/field-validation";
 import { requestFieldIssues } from "../../lib/request-validation";
 import type { CheckoutMethod } from "../../lib/payments";
 import { T } from "./common";
@@ -312,9 +312,9 @@ function MembershipFields({ initial, photo, signature }: {
   </>;
 }
 
-export function RequestForm({ kind, id, initial, assets = [], staff = false, correction = false, publicApplication = false, declarationThreshold = null }: {
+export function RequestForm({ kind, id, initial, assets = [], staff = false, correction = false, publicApplication = false, declarationThreshold = null, cashBands = [] }: {
   kind:string; id?:string; initial:PortalRequest["data"]; assets?:Attachment[]; staff?:boolean; correction?:boolean;
-  publicApplication?:boolean; declarationThreshold?:number|null;
+  publicApplication?:boolean; declarationThreshold?:number|null; cashBands?:number[][];
 }) {
   const router = useRouter();
   const [files,setFiles] = useState(assets);
@@ -344,6 +344,10 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
   const membership = kind === "membership";
   const joiningPayment = membership && !staff && !correction;
   const cashDeclaration = kind === "cash-incentive" && !staff;
+  const [netFob,setNetFob] = useState(String(initial.fob ?? ""));
+  const fobValue = netFob.trim();
+  const validFob = decimalPattern.test(fobValue) && Number(fobValue)>0;
+  const charge = cashDeclaration && validFob ? cashFeeBand(cashBands,Number(fobValue))?.[1] : undefined;
   const documentFields = requestDocuments(kind,nocMode);
   const photoDoc = membership ? documentFields.find(doc=>doc.key==="photo") : undefined;
   const signatureDoc = membership ? documentFields.find(doc=>doc.key==="signature") : undefined;
@@ -453,7 +457,7 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
     <Notice error={error}/>{saved && <div className="notice" role="status">{saved}</div>}
     {savedId.current && !id && error && <p><a className="text-link" href={`${requestPath}/${savedId.current}/edit`}>Reopen saved draft</a></p>}
     <div className="actions form-actions">
-      <button className="btn" disabled={!!pending || cashDeclaration && declarationThreshold===null} value="submit">
+      <button className="btn" disabled={!!pending} value="submit">
         {pending?.mode==="submit" ? <><LoaderCircle size={17} className="spin" aria-hidden="true"/>{pending.message}</> : submitLabel}
       </button>
       {!staff && kind!=="renewal" && <button className="btn btn-outline" value="draft" disabled={!!pending}>
@@ -462,7 +466,10 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
     </div>
     <span className="visually-hidden" role="status">{pending?.message}</span>
   </>;
-  return <FormValidation value={validation.context}><form ref={validation.form} className="request-form" onChange={validation.onChange} onSubmit={submit} noValidate>
+  return <FormValidation value={validation.context}><form ref={validation.form} className="request-form" onChange={event=>{
+    validation.onChange(event);
+    if (cashDeclaration && event.target instanceof HTMLInputElement && event.target.name==="fob") setNetFob(event.target.value);
+  }} onSubmit={submit} noValidate>
     {membership ? <MembershipFields initial={initial}
       photo={photoDoc && (!staff || savedPhoto) && <div className="membership-photo">
         <div className="membership-portrait">
@@ -494,8 +501,10 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
     {kind === "renewal" && <div className="panel"><h2>Annual membership dues</h2><p>৳{moneyLabel(annualMembershipDues)} for the current July–June membership year.</p></div>}
     {cashDeclaration && <section className="panel">
       <h2>Exporter declaration</h2>
-      {declarationThreshold===null ? <p>The Secretariat must set the Cash Incentive declaration before submission. You can save a draft.</p> :
-        <><p lang="bn">{cashExporterDeclaration(declarationThreshold)}</p><p>Submitting applies your authorized signature to this declaration.</p></>}
+      <p lang="bn">{cashExporterDeclaration(declarationThreshold)}</p>
+      <p>Submitting applies your authorized signature to this declaration.</p>
+      <p aria-live="polite">{charge !== undefined ? <strong>Service charge BDT {moneyLabel(charge)}</strong> :
+        validFob ? "No published service charge covers this net FOB." : "Enter your net FOB in USD to see the service charge."}</p>
     </section>}
     {joiningPayment ? <section className="panel stack">
       <h2>Joining payment</h2>

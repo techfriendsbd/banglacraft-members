@@ -1,5 +1,10 @@
 import type { PoolClient } from "pg";
-import { check, checkField, hasRole, query, transaction, type Account } from "./db";
+import { check, checkField, hasRole, isSuperAdmin, query, transaction, type Account } from "./db";
+
+export function canManageCashFees(account:Account) {
+  return isSuperAdmin(account) || hasRole(account,"admin","vendor") ||
+    (account.kind==="staff" && account.office==="secretary");
+}
 
 export async function cashDeclarationThreshold(client?:PoolClient) {
   const statement = "select percentage from cash_declaration_settings where id=1";
