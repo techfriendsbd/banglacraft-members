@@ -193,7 +193,7 @@ export async function issue(id: string) {
     if (!row || row.state !== "issuing") return;
     if (gatewayCertificateKinds.includes(row.kind)) {
       const paid = await client.query(`select 1 from payments where request_id=$1 and channel='online'
-        and stage='credited' and amount=$2 and gateway_test_amount is null and gateway_id is not null and settled_at is not null`,
+        and stage='credited' and amount=$2 and gateway_id is not null and settled_at is not null`,
         [id,row.amount]);
       check(row.amount > 0 && paid.rowCount,"Online payment must be verified before issuing the document.",409);
     }

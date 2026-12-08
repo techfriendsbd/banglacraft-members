@@ -7,7 +7,7 @@ import {
 } from "../../lib/catalog";
 import { hasRole, isoDate, reference, requestOpen, type Account, type PortalRequest } from "../../lib/db";
 import { displayFormDate } from "../../lib/field-validation";
-import { cardTestRequest, checkoutMethod, membershipSandboxAvailable, membershipSandboxVerification, useHostedMembershipTestCheckout, type sandboxPaymentOutcome } from "../../lib/payments";
+import { cardTestRequest, checkoutMethod, liveTestCheckout, membershipSandboxAvailable, membershipSandboxVerification, type sandboxPaymentOutcome } from "../../lib/payments";
 import { requestDetails } from "../../lib/read-model";
 import { needsTwoSigners, uploadedSigningActive } from "../../lib/staff-signing";
 import { stageFor } from "../../lib/workflow";
@@ -59,8 +59,9 @@ async function MembershipPayment({ details,publicApplication,sandboxOutcome }: {
   const checkout = payments.find(payment=>payment.active_online);
   const sandbox = publicApplication && membershipSandboxAvailable(row.id);
   const sandboxVerification = sandbox ? await membershipSandboxVerification(row.id) : undefined;
-  const testAmount = checkout?.gateway_test_amount ?? ((sandbox || (method && cardTestRequest(row.id,row.kind))) ? cardTestAmount(row.amount) : null);
-  const hostedTest = useHostedMembershipTestCheckout();
+  const testAmount = checkout ? checkout.gateway_test_amount :
+    (sandbox || (method === "sslcommerz" && cardTestRequest(row.id))) ? cardTestAmount(row.amount) : null;
+  const hostedTest = liveTestCheckout();
   const testLabel = hostedTest ? "Live SSLCommerz test" : "Pre-handover card test";
   const checkoutAmount = `৳${moneyLabel(testAmount ?? row.amount)}`;
   const checkoutLabel = checkout ? "Resume online payment" : `Pay ${checkoutAmount} ${testAmount && !hostedTest ? "by card" : "online"}`;
@@ -101,8 +102,9 @@ async function CertificateCheckout({ details }: { details:Awaited<ReturnType<typ
   if (!method || !await certificateSigningReady(row)) {
     return <p className="muted">Online payment is temporarily unavailable for this service. Contact the Secretariat for an update.</p>;
   }
-  return <CheckoutForm method={method} id={row.id} amount={row.amount}
-    label={checkout ? "Resume SSLCommerz payment" : "Pay with SSLCommerz"}/>;
+  const testAmount = checkout ? checkout.gateway_test_amount : liveTestCheckout() ? cardTestAmount(row.amount) : null;
+  return <CheckoutForm method={method} id={row.id} amount={row.amount} testAmount={testAmount}
+    label={checkout ? "Resume SSLCommerz payment" : undefined}/>;
 }
 
 function DetailFields({ fields, data }: {fields:Field[]; data:PortalRequest["data"]}) {
@@ -186,7 +188,10 @@ export function RecordView({ details, account, sandboxOutcome }: {
   const currentDecisions = lastSubmission<0 ? timeline : timeline.slice(0,lastSubmission);
   const committee = currentDecisions.find(entry=>entry.role==="reviewer" && entry.action==="Forwarded");
   const president = currentDecisions.find(entry=>entry.role==="approver" && ["Approved","Declined"].includes(entry.action));
-  const method = checkoutMethod(row.id);
+  const method = checkoutMethod(row.id,row.kind);
+  const renewalCheckout = row.kind === "renewal" ? payments.find(payment=>payment.active_online) : undefined;
+  const renewalTestAmount = renewalCheckout ? renewalCheckout.gateway_test_amount :
+    row.kind === "renewal" && method === "sslcommerz" && liveTestCheckout() ? cardTestAmount(row.amount) : null;
   const allowed = stageFor(account,row);
   const memberEdit = !staff && (!membership || publicApplication || account.kind==="applicant") &&
     requestOpen(row.kind) && ["draft","corrections"].includes(row.state);
@@ -217,7 +222,8 @@ export function RecordView({ details, account, sandboxOutcome }: {
       {gatewayCertificate && <p className="muted">The signed PDF will be available after SSLCommerz payment is verified.</p>}</div>
       {!staff && requestOpen(row.kind) && (gatewayCertificate ? <CertificateCheckout details={details}/> :
         cashIncentive ? <Link className="btn" href="/portal/cart">View Cash Incentive cart</Link> : method ?
-        <CheckoutForm method={method} id={row.id} amount={row.amount} publicApplication={publicApplication}/> : <p className="muted">Contact the Secretariat to pay at the Banglacraft office.</p>)}</div>}
+        <CheckoutForm method={method} id={row.id} amount={row.amount} publicApplication={publicApplication} testAmount={renewalTestAmount}
+          label={renewalCheckout?.stage === "started" ? "Resume SSLCommerz payment" : undefined}/> : <p className="muted">Contact the Secretariat to pay at the Banglacraft office.</p>)}</div>}
     {(row.summary.fob || limited) && <section className="panel"><h2>Approval summary</h2><dl className="fee-list">
       <div><dt>Request reference</dt><dd>{reference(row.id)}</dd></div>
       <div><dt>Verified net FOB</dt><dd>{row.summary.fob ? `USD ${moneyLabel(Number(row.summary.fob))}` : "—"}</dd></div>

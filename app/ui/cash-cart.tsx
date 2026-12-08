@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { cashPaymentState, moneyLabel } from "../../lib/catalog";
+import { cardTestAmount, cashPaymentState, moneyLabel } from "../../lib/catalog";
 import type { CheckoutMethod } from "../../lib/payments";
 import { CheckoutForm } from "./forms";
 import { FieldGroup } from "./form-validation";
@@ -12,7 +12,7 @@ type Application = {
   id:string; reference:string; state:string; amount:number; payment_id:string | null; payment_stage:string | null;
 };
 
-export function CashCart({ applications, method }: {applications:Application[];method:CheckoutMethod}) {
+export function CashCart({ applications, method, liveTest }: {applications:Application[];method:CheckoutMethod;liveTest:boolean}) {
   const [selection,setSelection] = useState<Set<string> | null>(null);
   const isPayable = (row:Application) => [cashPaymentState,"payment"].includes(row.state) && !row.payment_id;
   const selected = applications.filter(row => isPayable(row) && (selection?.has(row.id) ?? true));
@@ -42,9 +42,10 @@ export function CashCart({ applications, method }: {applications:Application[];m
       </tr>)}</tbody>
     </table></div>;
 
-  return method && hasPayable ? <CheckoutForm method={method} amount={total} disabled={!selected.length}>
+  return method && hasPayable ? <CheckoutForm method={method} amount={total} disabled={!selected.length}
+    testAmount={liveTest && selected.length ? cardTestAmount(total) : null}>
     <FieldGroup name="ids" legend="Applications to pay for" className="cart-checkout-options">{table}</FieldGroup>
-    <div aria-live="polite" className="cart-total"><strong>Checkout total</strong><p className="amount">৳{moneyLabel(total)}</p></div>
+    <div aria-live="polite" className="cart-total"><strong>{liveTest ? "Selected application fees" : "Checkout total"}</strong><p className="amount">৳{moneyLabel(total)}</p></div>
   </CheckoutForm> : <>
     {table}
     {!method && hasPayable && <p className="muted">Online checkout is currently unavailable. Contact the Secretariat for help.</p>}

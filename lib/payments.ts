@@ -44,24 +44,23 @@ function gateway():Gateway|undefined {
   if (store && secret) return {store,secret,base:"https://securepay.sslcommerz.com"};
 }
 export type CheckoutMethod = "sslcommerz" | "test" | null;
-const cardTesting = () => process.env.SSL_MODE === "live-test" ||
-  (process.env.SSL_MODE === "sandbox" && !!process.env.SSL_TEST_REQUESTS?.trim());
-export function useHostedMembershipTestCheckout() {
+const scopedCardTesting = () => process.env.SSL_MODE === "sandbox" && !!process.env.SSL_TEST_REQUESTS?.trim();
+export function liveTestCheckout() {
   return process.env.SSL_MODE === "live-test";
 }
-export function cardTestRequest(id: string | undefined, kind?: string): boolean {
-  if (kind === "membership" && useHostedMembershipTestCheckout()) return true;
-  return cardTesting() && !!id && !!process.env.SSL_TEST_REQUESTS?.split(",").some(value => value.trim().toLowerCase() === id);
+export function cardTestRequest(id?: string): boolean {
+  return liveTestCheckout() || (scopedCardTesting() && !!id &&
+    !!process.env.SSL_TEST_REQUESTS?.split(",").some(value => value.trim().toLowerCase() === id));
 }
 function certificateGatewayAllowed() {
   return process.env.SSL_MODE !== "sandbox" || process.env.PORTAL_TEST === "1";
 }
 export function checkoutMethod(id?: string, kind?: string): CheckoutMethod {
-  if (kind === "cash-incentive") return gateway() && certificateGatewayAllowed() ? "sslcommerz" : manualTesting() && !cardTesting() ? "test" : null;
-  // These services use the full amount on the live store during scoped card tests for other requests.
+  const allowManualTest = !liveTestCheckout() && !scopedCardTesting() && manualTesting();
+  if (kind === "cash-incentive") return gateway() && certificateGatewayAllowed() ? "sslcommerz" : allowManualTest ? "test" : null;
   if (kind && gatewayCertificateKinds.includes(kind)) return gateway() && certificateGatewayAllowed() ? "sslcommerz" : null;
-  if (gateway()) return !cardTesting() || cardTestRequest(id,kind) ? "sslcommerz" : null;
-  return !cardTesting() && manualTesting() ? "test" : null;
+  if (gateway()) return !scopedCardTesting() || cardTestRequest(id) ? "sslcommerz" : null;
+  return allowManualTest ? "test" : null;
 }
 
 function membershipSandboxConfig() {
@@ -190,7 +189,7 @@ async function selectCheckout(client: PoolClient, account: Account, body: Record
   const { rows: [previous] } = await client.query<Payment>(`select p.* from request_payments rp join payments p on p.id=rp.id
       where rp.request_id=any($1::uuid[]) and (rp.active_online
         or (rp.channel='cash' and rp.stage in ('recorded','reviewed') and $2))
-      order by rp.created_at desc limit 1`,[ids,cart || test || rows[0].kind === "membership"]);
+      order by rp.created_at desc limit 1`,[ids,cart || test || ["membership","renewal"].includes(rows[0].kind)]);
   const amount = rows.reduce((sum,row) => sum + row.amount,0);
   check(amount <= 2147483647,"Select fewer applications for this checkout.");
   return { cart,ids,rows,previous,amount };
@@ -222,12 +221,11 @@ export async function startPayment(account: Account, body: Record<string, unknow
         check(await certificateSigningReady(row,client),"Online payment is temporarily unavailable for this service. Contact the Secretariat for an update.",503);
       }
     }
-    const test = !cart && !gatewayCertificate && cardTesting();
-    check(!test || ids.every(id => cardTestRequest(id,kind)),"Online payment testing is unavailable for this selection.",403);
+    const scopedTest = !cart && !gatewayCertificate && scopedCardTesting();
+    check(!scopedTest || cardTestRequest(ids[0]),"Online payment testing is unavailable for this selection.",403);
     if (!cart && previous?.stage === "started" && previous.actors.url) return { url:previous.actors.url };
-    const hostedTest = kind === "membership" && useHostedMembershipTestCheckout();
-    const cardChannel = test && !hostedTest ? testCardChannel() : undefined;
-    const testAmount = test ? cardTestAmount(amount) : null;
+    const cardChannel = scopedTest ? testCardChannel() : undefined;
+    const testAmount = liveTestCheckout() || scopedTest ? cardTestAmount(amount) : null;
     const tran = "BC" + randomBytes(13).toString("hex");
     const payment = await createCheckout(client,account,selection,tran,testAmount);
     const product = cart ? `Cash Incentive ${reference(payment.id)}` :
@@ -269,10 +267,10 @@ async function payable(client: PoolClient, payment: Payment, rows: CoveredReques
   if (!rows.length || rows.some(row => !awaitingPayment(row) || row.amount !== row.allocated) ||
     rows.reduce((sum,row) => sum+row.allocated,0) !== payment.amount) return false;
   if (payment.checkout_company_id && rows.some(row => row.kind !== "cash-incentive" || row.company_id !== payment.checkout_company_id)) return false;
-  if (rows.some(row => row.state === cashPaymentState) && (!payment.checkout_company_id || payment.gateway_test_amount !== null)) return false;
+  if (rows.some(row => row.state === cashPaymentState) && !payment.checkout_company_id) return false;
   const gatewayCertificate = gatewayCertificateKinds.includes(rows[0].kind);
-  if (gatewayCertificate && (payment.channel !== "online" || payment.gateway_test_amount !== null)) return false;
-  const singlePayment = gatewayCertificate || ["cash-incentive","membership"].includes(rows[0].kind);
+  if (gatewayCertificate && payment.channel !== "online") return false;
+  const singlePayment = gatewayCertificate || ["cash-incentive","membership","renewal"].includes(rows[0].kind);
   const conflict = await client.query(`select 1 from request_payments where request_id=any($1::uuid[]) and id<>$2
     and (stage='credited' or ($3 and (stage='risk review' or ($4 and stage in ('recorded','reviewed'))))) limit 1`,
   [rows.map(row => row.id),payment.id,singlePayment,payment.channel === "online"]);
@@ -392,7 +390,7 @@ export async function cashAction(account: Account, body: Record<string, unknown>
       const date = String(body.date || "");
       checkFields(actionFieldIssues("cash",{action:"record",reference:ref,date,amount:body.amount,expectedAmount:row.amount},isoDate()));
       const { rows } = await client.query(`select id from request_payments where request_id=$1
-        and ((channel='cash' and stage in ('recorded','reviewed','credited')) or ($2 and active_online))`,[row.id,["cash-incentive","membership"].includes(row.kind)]);
+        and ((channel='cash' and stage in ('recorded','reviewed','credited')) or ($2 and active_online))`,[row.id,["cash-incentive","membership","renewal"].includes(row.kind)]);
       check(!rows.length,"A payment is already in progress.",409);
       const receipt = await client.query("insert into payments(request_id,channel,stage,amount,reference,receipt_date,actors) values($1,'cash','recorded',$2,$3,$4,$5) on conflict do nothing",
         [row.id,row.amount,ref,date,JSON.stringify({ operator:account.id })]);

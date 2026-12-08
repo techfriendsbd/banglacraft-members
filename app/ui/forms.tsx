@@ -123,15 +123,18 @@ export function TestVerificationCode({ code }: {code:string}) {
     <button type="button" className="text-link" onClick={()=>dialog.current?.showModal()}>Show test code</button>
   </>;
 }
-export function CheckoutForm({ method, id, amount, disabled, children, publicApplication = false, label = "Pay with SSLCommerz" }: {
+export function CheckoutForm({ method, id, amount, testAmount, disabled, children, publicApplication = false, label }: {
   method:Exclude<CheckoutMethod,null>; id?:string; amount:number; disabled?:boolean; children?:ReactNode; publicApplication?:boolean; label?:string;
+  testAmount?:number | null;
 }) {
   const test = method === "test";
+  const liveCharge = !test && testAmount ? `৳${moneyLabel(testAmount)}` : null;
   const operation = (publicApplication ? "application-" : "") + (test ? "test-checkout" : "checkout");
   return <ActionForm operation={operation} base={{ ...(id ? {id} : {}), ...(test ? {confirmed:true} : {}) }}
-    label={test ? "Pay with test confirmation" : label} disabled={disabled}
+    label={test ? "Pay with test confirmation" : label ?? (liveCharge ? `Pay ${liveCharge} online` : "Pay with SSLCommerz")} disabled={disabled}
     confirmation={test ? `Confirm a test payment of ৳${moneyLabel(amount)}? No money will be collected.` : undefined}>
     {children}
+    {liveCharge && <p className="muted" aria-live="polite">SSLCommerz test charge · {liveCharge}</p>}
   </ActionForm>;
 }
 export function NewPasswordInput({ label,minimum }: {label:string;minimum:number}) {

@@ -8,7 +8,7 @@ import { fiscalYear, forms, gatewayCertificateFees, moneyLabel, nocAttachmentApp
 import { hasRole, InputError, isSuperAdmin, isoDate, manualTesting, portalAccountAllowed, portalMode, query, reference, requestOpen, type Account, type PortalRequest } from "../../../lib/db";
 import { displayFormDate, parseFormDate } from "../../../lib/field-validation";
 import { cashIncentiveCart, cashIncentivePayment, certificates, notifications, officeQueue, openMembershipApplication, recent, report, requestDetails } from "../../../lib/read-model";
-import { checkoutMethod, membershipSandboxAvailable, sandboxPaymentOutcome } from "../../../lib/payments";
+import { checkoutMethod, liveTestCheckout, membershipSandboxAvailable, sandboxPaymentOutcome } from "../../../lib/payments";
 import { memberRecord, members } from "../../../lib/register";
 import { cashFeeBands, feeVersions, stageFor } from "../../../lib/workflow";
 import { officeAddress, ServiceCards, Status, T } from "../../ui/common";
@@ -209,16 +209,17 @@ function History() {
 async function Cart({ account }: {account:Account}) {
   const rows = await cashIncentiveCart(account);
   const applications = rows.map(row => ({ ...row,reference:reference(row.id) }));
-  return <><Heading title="Cash Incentive cart" sub="Pay the exact total for the selected applications. Banglacraft starts reviewing new applications after payment is verified.">
+  const method = checkoutMethod(undefined,"cash-incentive");
+  return <><Heading title="Cash Incentive cart" sub="Banglacraft starts reviewing selected applications after payment is verified.">
     <Link className="btn" href="/portal/new/cash-incentive">Start an application</Link>
   </Heading><section className="panel">{rows.length ?
-    <CashCart applications={applications} method={checkoutMethod(undefined,"cash-incentive")}/> :
+    <CashCart applications={applications} method={method} liveTest={method === "sslcommerz" && liveTestCheckout()}/> :
     <Empty text="Submitted Cash Incentive applications will appear here."/>}</section></>;
 }
 async function CartPayment({ account,id }: {account:Account;id:string}) {
   const { payment,applications } = await cashIncentivePayment(account,id);
   const messages:Record<string,string> = {
-    credited:payment.channel === "test" ? "Test payment confirmed" : payment.gateway_test_amount ? "Card test payment verified" : "Payment verified", "risk review":"Payment under review", duplicate:"Payment requires reconciliation",
+    credited:payment.channel === "test" ? "Test payment confirmed" : payment.gateway_test_amount ? "Live SSLCommerz test payment verified" : "Payment verified", "risk review":"Payment under review", duplicate:"Payment requires reconciliation",
     failed:"Payment did not complete", cancelled:"Payment cancelled",
   };
   const status = messages[payment.stage] || (payment.active ? "Awaiting payment confirmation" : "Checkout expired");

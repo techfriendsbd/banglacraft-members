@@ -9,6 +9,7 @@ import { cardTestAmount, fiscalYear, nocBondedApplication, titles } from "../lib
 import { issue } from "../lib/certificates";
 import { isoDate, reference as cashReference, transaction, type Account, type PortalRequest } from "../lib/db";
 import { cardTestRequest, cashAction, checkoutMethod, gatewayNotification, membershipSandboxReturn, membershipSandboxVerification, startMembershipSandbox, startPayment } from "../lib/payments";
+import { report } from "../lib/read-model";
 import { creditRequest, updateRequest } from "../lib/workflow";
 
 const base = process.env.PLAYWRIGHT_BASE_URL || "http://127.0.0.1:3215";
@@ -1032,8 +1033,10 @@ test("an older membership draft retains its documents and requires an image for 
   expect(stored.state).toBe("payment");
   expect(stored.data).toMatchObject({officialForm:true,business:"Cane products",licence:"TRADE-LEGACY",limited:false});
   await verifyMembershipSandbox(id);
-  await verifyLiveMembershipTestCheckout(id);
   await verifyMembershipCheckout(id);
+  const pilotId = await legacyGuest(page,stored.data);
+  await db.query("update requests set state='payment',amount=20000 where id=$1",[pilotId]);
+  await verifyLiveMembershipTestCheckout(pilotId);
 });
 
 async function verifyMembershipSandbox(id:string) {
@@ -1099,7 +1102,7 @@ async function verifyMembershipSandbox(id:string) {
 async function verifyLiveMembershipTestCheckout(id:string) {
   const {rows:[applicant]} = await db.query<Account>("select a.* from accounts a join requests r on r.account_id=a.id where r.id=$1",[id]);
   const config = {PORTAL_TEST:"0",SSL_MODE:"live-test",SSL_LIVE_STORE:"synthetic",SSL_LIVE_PASSWORD:"synthetic",
-    SSL_TEST_REQUESTS:"",SSL_TEST_CARD_CHANNEL:"visacard"};
+    SSL_TEST_REQUESTS:"",SSL_TEST_CARD_CHANNEL:"visacard",SMTP_URL:""};
   const previous = Object.keys(config).map(key=>[key,process.env[key]] as const);
   Object.assign(process.env,config);
   const hostedUrl = "https://pay.sslcommerz.com/checkout";
@@ -1109,6 +1112,9 @@ async function verifyLiveMembershipTestCheckout(id:string) {
     expect(url.origin).toBe("https://securepay.sslcommerz.com");
     if (url.pathname.endsWith("merchantTransIDvalidationAPI.php")) {
       return Promise.resolve(Response.json({APIConnect:"DONE",status:"CANCELLED",tran_id:transactionId,sessionkey:"live-test-session"}));
+    }
+    if (url.pathname.endsWith("validationserverAPI.php")) {
+      return Promise.resolve(Response.json({status:"VALID",tran_id:transactionId,amount:"20",currency:"BDT",risk_level:"0"}));
     }
     const payload = init?.body as URLSearchParams;
     expect(payload.get("total_amount")).toBe("20");
@@ -1120,8 +1126,8 @@ async function verifyLiveMembershipTestCheckout(id:string) {
   try {
     expect(checkoutMethod(undefined,"membership")).toBe("sslcommerz");
     expect(checkoutMethod(id,"membership")).toBe("sslcommerz");
-    expect(cardTestRequest(id,"membership")).toBe(true);
-    expect(checkoutMethod(id,"renewal")).toBeNull();
+    expect(cardTestRequest(id)).toBe(true);
+    expect(checkoutMethod(id,"renewal")).toBe("sslcommerz");
     expect(await startPayment(applicant,{id})).toEqual({path:hostedUrl});
     expect(await startPayment(applicant,{id})).toEqual({path:hostedUrl});
     expect(fetch.mock.callCount()).toBe(1);
@@ -1137,7 +1143,12 @@ async function verifyLiveMembershipTestCheckout(id:string) {
     expect((await db.query("select amount,gateway_test_amount from payments where gateway_id=$1",[transactionId])).rows)
       .toEqual([{amount:20000,gateway_test_amount:20}]);
     notification.set("tran_id",transactionId);
-    expect((await gatewayNotification("cancel",notification)).path).toBe(`/portal/application/${id}`);
+    notification.set("val_id","verified-payment");
+    expect((await gatewayNotification("ipn",notification)).path).toBe(`/portal/application/${id}`);
+    await gatewayNotification("success",notification);
+    expect((await db.query("select state from requests where id=$1",[id])).rows).toEqual([{state:"operator"}]);
+    expect((await db.query("select amount,gateway_test_amount from payments where request_id=$1 and stage='credited'",[id])).rows)
+      .toEqual([{amount:20000,gateway_test_amount:20}]);
   } finally {
     mock.restoreAll();
     for (const [key,value] of previous) {
@@ -1205,6 +1216,69 @@ async function verifyMembershipCheckout(id:string) {
     }
   }
 }
+
+test("live POC renewal stays settled when full-price SSLCommerz checkout resumes", async () => {
+  const year = fiscalYear();
+  const {rows:[company]} = await db.query(`insert into companies(name,profile)
+    values('Synthetic POC Member','{"phone":"01712345678"}') returning id`);
+  await db.query(`insert into memberships(serial,company_id,status,paid_through)
+    values('0997',$1,'active',$2)`,[company.id,year-1]);
+  const {rows:[account]} = await db.query<Account>(`insert into accounts(username,name,email,kind,company_id,enabled,email_verified)
+    values('0997','Synthetic POC Member','poc-renewal@example.test','member',$1,true,true) returning *`,[company.id]);
+  const config = {PORTAL_TEST:"0",PORTAL_OPEN:"1",SSL_MODE:"live-test",SSL_LIVE_STORE:"synthetic",SSL_LIVE_PASSWORD:"synthetic",SSL_TEST_REQUESTS:"",SMTP_URL:""};
+  const previous = Object.keys(config).map(key=>[key,process.env[key]] as const);
+  Object.assign(process.env,config);
+  let tran = "";
+  let expectedCharge = 50;
+  mock.method(globalThis,"fetch",(input:URL|string,init?:RequestInit)=>{
+    const url = new URL(input);
+    expect(url.origin).toBe("https://securepay.sslcommerz.com");
+    if (url.pathname.endsWith("/api.php")) {
+      const payload = init?.body as URLSearchParams;
+      expect(payload.get("total_amount")).toBe(String(expectedCharge));
+      expect(payload.has("multi_card_name")).toBe(false);
+      tran = payload.get("tran_id")!;
+      return Promise.resolve(Response.json({status:"SUCCESS",GatewayPageURL:"https://pay.sslcommerz.com/checkout",sessionkey:"synthetic"}));
+    }
+    expect(url.pathname).toContain("validationserverAPI.php");
+    return Promise.resolve(Response.json({status:"VALID",tran_id:tran,amount:String(expectedCharge),currency:"BDT",risk_level:"0"}));
+  });
+  try {
+    const date = isoDate();
+    const renewalGross = async () => (await report(date,date))[2].find(row=>row.kind==="renewal" && row.channel==="online")?.gross ?? 0;
+    const before = await renewalGross();
+    for (const {term,fee,testAmount} of [
+      {term:year,fee:5000,testAmount:50},
+      {term:year+1,fee:5000,testAmount:null},
+    ]) {
+      const {rows:[request]} = await db.query(`insert into requests(kind,account_id,company_id,state,amount,year)
+        values('renewal',$1,$2,'payment',$3,$4) returning id`,[account.id,company.id,fee,term]);
+      expectedCharge = testAmount ?? fee;
+      await startPayment(account,{id:request.id});
+      process.env.SSL_MODE = "live";
+      const form = new FormData();
+      form.set("tran_id",tran);
+      form.set("val_id","verified-payment");
+      expect((await gatewayNotification("ipn",form)).issuingIds).toEqual([request.id]);
+      process.env.PORTAL_TEST = "1";
+      await issue(request.id);
+      process.env.PORTAL_TEST = "0";
+      expect((await gatewayNotification("success",form)).issuingIds).toEqual([]);
+      const {rows} = await db.query(`select r.state,p.stage,p.amount,p.gateway_test_amount from requests r
+        join payments p on p.request_id=r.id where r.id=$1`,[request.id]);
+      expect(rows).toEqual([{state:"issued",stage:"credited",amount:fee,gateway_test_amount:testAmount}]);
+      expect(await renewalGross()).toBe(before+(testAmount===null ? fee : 0));
+    }
+    const {rows} = await db.query("select paid_through from memberships where company_id=$1",[company.id]);
+    expect(rows).toEqual([{paid_through:year+1}]);
+  } finally {
+    mock.restoreAll();
+    for (const [key,value] of previous) {
+      if (value===undefined) delete process.env[key];
+      else process.env[key]=value;
+    }
+  }
+});
 
 test("Cash Incentive charges each application before routing the exact paid cart to the Operator",async ({browser,page},testInfo) => {
   const threshold = 80;
@@ -1371,7 +1445,7 @@ async function verifyCashIncentiveCheckout(page:Page,selected:string[],pending:s
   const { rows:[other] } = await db.query<Account>("select * from accounts where username='0003'");
   await db.query("update companies set profile=profile||'{\"phone\":\"01712345678\"}'::jsonb where id=$1",[account.company_id]);
   const config = {
-    PORTAL_TEST:"0", PORTAL_OPEN:"1", SSL_MODE:"live-test", SSL_LIVE_STORE:"synthetic", SSL_LIVE_PASSWORD:"synthetic", SSL_TEST_REQUESTS:first,
+    PORTAL_TEST:"0", PORTAL_OPEN:"1", SSL_MODE:"live-test", SSL_LIVE_STORE:"synthetic", SSL_LIVE_PASSWORD:"synthetic", SSL_TEST_REQUESTS:"",
     SECRETARY_SIGNATURE:"fixtures/development/letter-secretary-sample.png", PRESIDENT_SIGNATURE:"fixtures/development/letter-president-sample.png",
     OFFICIAL_SEAL:"fixtures/development/letter-seal-sample.png",
   };
@@ -1383,7 +1457,7 @@ async function verifyCashIncentiveCheckout(page:Page,selected:string[],pending:s
     expect(url.hostname).toBe("securepay.sslcommerz.com");
     if (url.pathname.endsWith("/api.php")) {
       const payload = init?.body as URLSearchParams;
-      expect(payload.get("total_amount")).toBe("1620");
+      expect(payload.get("total_amount")).toBe("16");
       expect(payload.has("multi_card_name")).toBe(false);
       expect(payload.get("currency")).toBe("BDT");
       transactionId = payload.get("tran_id")!;
@@ -1393,10 +1467,13 @@ async function verifyCashIncentiveCheckout(page:Page,selected:string[],pending:s
       return Promise.resolve(Response.json({ APIConnect:"DONE", status:"CANCELLED",tran_id:transactionId,sessionkey:"synthetic-session" }));
     }
     const validation = url.searchParams.get("val_id");
-    const amount = validation === "underpaid" ? "1619.99" : validation === "overpaid" ? "1620.01" : "1620.00";
+    const amount = validation === "underpaid" ? "15.99" : validation === "overpaid" ? "16.01" : "16.00";
     return Promise.resolve(Response.json({ status:"VALID",tran_id:transactionId,amount,currency:validation === "wrong-currency" ? "USD" : "BDT",risk_level:"0",bank_tran_id:"Synthetic checkout" }));
   });
   try {
+    const date = isoDate();
+    const collections = async () => (await report(date,date))[2].filter(row=>row.kind==="cash-incentive");
+    const before = await collections();
     await expect(startPayment(other,{ids:selected})).rejects.toMatchObject({ status:403 });
     await expect(startPayment(account,{id:first})).rejects.toMatchObject({ status:403 });
     await startPayment(account,{ids:[...selected,first],amount:1});
@@ -1413,9 +1490,9 @@ async function verifyCashIncentiveCheckout(page:Page,selected:string[],pending:s
       join payments p on p.id=a.payment_id where p.gateway_id=$1`,[transactionId]);
     expect(allocations).toHaveLength(3);
     expect(allocations).toEqual(expect.arrayContaining([
-      {request_id:first,amount:450,stage:"started",gateway_test_amount:null},
-      {request_id:second,amount:720,stage:"started",gateway_test_amount:null},
-      {request_id:third,amount:450,stage:"started",gateway_test_amount:null},
+      {request_id:first,amount:450,stage:"started",gateway_test_amount:16},
+      {request_id:second,amount:720,stage:"started",gateway_test_amount:16},
+      {request_id:third,amount:450,stage:"started",gateway_test_amount:16},
     ]));
     returnForm.set("tran_id",transactionId);
     for (const invalid of ["underpaid","overpaid","wrong-currency"]) {
@@ -1436,9 +1513,11 @@ async function verifyCashIncentiveCheckout(page:Page,selected:string[],pending:s
     const {rows:[ledger]} = await db.query(`select count(*)::int as count,sum(amount)::int as total from request_payments
       where request_id=any($1::uuid[]) and stage='credited'`,[ids]);
     expect(ledger).toEqual({count:3,total:1620});
+    expect(await collections()).toEqual(before);
     await expect(startPayment(account,{ids:selected})).rejects.toMatchObject({status:409});
     await page.goto(verified.path);
-    await expect(page.getByRole("heading",{name:"Payment verified"})).toBeVisible();
+    await expect(page.getByRole("heading",{name:"Live SSLCommerz test payment verified"})).toBeVisible();
+    await expect(page.locator(".payment-panel .amount")).toHaveText("৳16");
     await expect(page.getByText("Submitted",{exact:true})).toHaveCount(3);
     await expect(page.getByRole("link",{name:"Download certificate"})).toHaveCount(0);
   } finally {
@@ -1667,7 +1746,7 @@ async function verifyCertificateCheckout(page:Page,office:Page,id:string,kind:"l
     expect(url.hostname).toBe("securepay.sslcommerz.com");
     if (url.pathname.endsWith("/api.php")) {
       const payload = init?.body as URLSearchParams;
-      expect(payload.get("total_amount")).toBe(String(amount));
+      expect(payload.get("total_amount")).toBe(String(cardTestAmount(amount)));
       expect(payload.get("currency")).toBe("BDT");
       expect(payload.has("multi_card_name")).toBe(false);
       expect(payload.get("product_name")).toContain(title);
@@ -1678,7 +1757,7 @@ async function verifyCertificateCheckout(page:Page,office:Page,id:string,kind:"l
       return Promise.resolve(Response.json({APIConnect:"DONE",status:"CANCELLED",tran_id:tran,sessionkey:"sample-session"}));
     }
     const validation = url.searchParams.get("val_id");
-    return Promise.resolve(Response.json({status:"VALID",tran_id:tran,amount:validation === "wrong-amount" ? "10" : String(amount),
+    return Promise.resolve(Response.json({status:"VALID",tran_id:tran,amount:String(validation === "wrong-amount" ? amount : cardTestAmount(amount)),
       currency:"BDT",risk_level:validation === "flagged-payment" ? "1" : "0",bank_tran_id:"sample-bank-reference"}));
   });
   try {
@@ -1695,6 +1774,7 @@ async function verifyCertificateCheckout(page:Page,office:Page,id:string,kind:"l
     expect(await gatewayNotification("cancel",form)).toEqual({path,issuingIds:[]});
     expect(await startPayment(account,{id})).toEqual({path:checkout});
     form.set("tran_id",tran);
+    process.env.SSL_MODE = "live";
     form.set("val_id","wrong-amount");
     expect(await gatewayNotification("success",form)).toEqual({path,issuingIds:[]});
     expect((await db.query("select state,amount from requests where id=$1",[id])).rows).toEqual([{state:"payment",amount}]);
@@ -1703,7 +1783,7 @@ async function verifyCertificateCheckout(page:Page,office:Page,id:string,kind:"l
       form.set("val_id","flagged-payment");
       expect(await gatewayNotification("ipn",form)).toEqual({path,issuingIds:[]});
       const {rows:[payment]} = await db.query("select id,stage,gateway_test_amount from payments where gateway_id=$1",[tran]);
-      expect(payment).toMatchObject({stage:"risk review",gateway_test_amount:null});
+      expect(payment).toMatchObject({stage:"risk review",gateway_test_amount:cardTestAmount(amount)});
       await page.reload();
       await expect(download).toHaveCount(0);
       await expect(page.getByText("Your payment is being reviewed.",{exact:false})).toBeVisible();
@@ -1716,8 +1796,8 @@ async function verifyCertificateCheckout(page:Page,office:Page,id:string,kind:"l
     }
     await issue(id);
     expect((await gatewayNotification("success",form)).issuingIds).toEqual([]);
-    expect((await db.query("select stage,amount from payments where request_id=$1 order by created_at",[id])).rows)
-      .toEqual([{stage:"cancelled",amount},{stage:"credited",amount}]);
+    expect((await db.query("select stage,amount,gateway_test_amount from payments where request_id=$1 order by created_at",[id])).rows)
+      .toEqual(["cancelled","credited"].map(stage=>({stage,amount,gateway_test_amount:cardTestAmount(amount)})));
   } finally {
     mock.restoreAll();
     for (const [key,value] of previousConfig) {
