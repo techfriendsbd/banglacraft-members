@@ -795,9 +795,15 @@ test("applicant submits membership, three cash stages, staff approvals, credenti
   await expect(returning).toHaveURL(base+`/portal/request/${id}/edit`);
   await expect(returning.getByLabel("1. Name of the firm (block letters)")).toHaveValue("Synthetic Basket Exporters");
   for (const category of ["nid","trade","tin","bank-certificate","bank"]) await upload(page.request,id,category);
-  for (const category of ["photo","signature"]) await upload(page.request,id,category,png);
+  await upload(page.request,id,"photo",png);
   const request = "/portal/request/"+id;
   await page.reload();
+  await page.getByLabel("18. Signature of applicant").setInputFiles({name:"applicant-signature.png",mimeType:"image/png",buffer:png});
+  await page.getByRole("button",{name:"Save draft"}).click();
+  const savedSignatures = () => db.query("select id,content from assets where request_id=$1 and category='signature'",[id]);
+  await expect.poll(async () => (await savedSignatures()).rows[0]?.content).toEqual(png);
+  const {rows:[savedSignature]} = await savedSignatures();
+  await expect(page.getByRole("button",{name:"applicant-signature.png"})).toBeVisible();
   const confirmedEmail = page.getByLabel("E-mail",{exact:true});
   await confirmedEmail.fill("wrong-verified-email@example.test");
   await page.getByRole("button",{name:"Continue to payment",exact:true}).click();
@@ -863,8 +869,10 @@ test("applicant submits membership, three cash stages, staff approvals, credenti
   await expect(page.getByText("Synthetic Basket Exporters")).toBeVisible();
   await expect(page.getByText("Valid",{exact:true})).toBeVisible();
   await expect.poll(async () => (await db.query("select body from dev_mail where recipient=$1 and subject='Your Banglacraft member ID'",[email])).rows[0]?.body).toContain("Your member ID is");
-  const { rows:[activated] } = await db.query("select username,kind,email,email_verified,password,must_change,name from accounts where id=$1",[initial.id]);
-  expect(activated).toMatchObject({kind:"member",email,email_verified:true,password:initial.password,must_change:false,name:"Synthetic Applicant"});
+  const { rows:[activated] } = await db.query(`select a.username,a.kind,a.email,a.email_verified,a.password,a.must_change,a.name,c.signature
+    from accounts a join companies c on c.id=a.company_id where a.id=$1`,[initial.id]);
+  expect(activated).toMatchObject({kind:"member",email,email_verified:true,password:initial.password,must_change:false,name:"Synthetic Applicant",
+    signature:savedSignature.id});
   expect(activated.username).toMatch(/^\d{4}$/);
   const { rows:[activationMail] } = await db.query("select body from dev_mail where recipient=$1 and subject='Your Banglacraft member ID'",[email]);
   expect(activationMail.body).toContain(`Your member ID is ${activated.username}.`);
@@ -883,6 +891,9 @@ test("applicant submits membership, three cash stages, staff approvals, credenti
   await expect(returning.getByRole("link",{name:"Create an applicant account"})).toHaveCount(0);
   await returning.goto("/portal/certificates");
   expect((await returning.request.get(base+certLink)).status()).toBe(200);
+  const signatureResponse = await returning.request.get(`/api/files/${savedSignature.id}`);
+  expect(signatureResponse.status()).toBe(200);
+  expect(await signatureResponse.body()).toEqual(png);
   await returning.close();
   const {rows:[credited]} = await db.query("select stage,channel,amount from payments where request_id=$1",[id]);
   expect(credited).toEqual({stage:"credited",channel:"cash",amount:20000});

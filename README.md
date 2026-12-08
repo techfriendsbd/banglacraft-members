@@ -82,6 +82,8 @@ Register `/api/payments/ipn` on the configured callback origin with SSLCommerz. 
 
 Submitting a Cash Incentive application calculates a charge from its declared net FOB and the published fee schedule, then adds it to `/portal/cart`. Members can pay the exact total for selected applications in one SSLCommerz checkout. One verified payment records each allocation and sends all selected new applications to the Operator for review. Each approved application receives its own certificate. Applications already awaiting payment after approval continue through their original workflow.
 
+When a membership certificate is issued, the applicant’s uploaded signature becomes the company’s authorized signature for the same representative. The representative can replace it through **Update Profile**.
+
 The published February 15, 2023 tariff contains 39 bands. In **Fee schedule**, Super Admin, Admin, Vendor, and the Secretary can create or edit drafts. A Secretary with Approver access publishes fee versions. An Admin can set a domestic-material percentage under **Cash Incentive settings** when an approved percentage is available. Members otherwise use the standard exporter declaration. The portal records the declaration text with the submission.
 
 For a Cash Incentive release, configure `SSL_MODE=live`, the live store credentials, the production mail sender, and the Secretary and President signatures and official seal. Confirm SSLCommerz approves the portal and its configured callback origin, then register the matching IPN URL. Enable verified member accounts with confirmed membership status and dues, and provision staff for intake, review, and approval. Set `PORTAL_CASH_INCENTIVE=1` and recreate the app container when those inputs are ready.

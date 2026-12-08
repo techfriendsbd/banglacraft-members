@@ -7,7 +7,7 @@ import {
 import { hasMembershipAttachment, membershipRowHasData, type MembershipAttachment } from "./membership-validation";
 import { publishMembershipHandoff } from "./membership-realtime";
 import { canManageCashFees, cashDeclarationThreshold } from "./cash-settings";
-import { decimalPattern, documentError, documentLimit, documentMime, validDate } from "./field-validation";
+import { decimalPattern, documentError, documentLimit, documentMime, signatureLimit, validDate } from "./field-validation";
 import { feeBandValidation } from "./action-validation";
 import { generateNocDraft } from "./noc-draft";
 import { requestFieldIssues } from "./request-validation";
@@ -505,8 +505,12 @@ export async function createMember(client: PoolClient, row: PortalRequest) {
   const { rows: [{ number }] } = await client.query("select coalesce(max(serial::int),0)+1 as number from memberships");
   check(number <= 9999,"No membership IDs are available.",409);
   const serial = String(number).padStart(4,"0");
-  const { rows: [company] } = await client.query("insert into companies(name,profile) values($1,$2) returning id",
-    [get(row.data,"company"),row.data]);
+  const { rows: [signature] } = await client.query<{id:string}>(`select id from assets
+    where request_id=$1 and category='signature' and company_id is null
+      and mime in ('image/jpeg','image/png') and octet_length(content) between 1 and $2
+    order by created_at desc,id desc limit 1`,[row.id,signatureLimit-1]);
+  const { rows: [company] } = await client.query("insert into companies(name,profile,signature) values($1,$2,$3) returning id",
+    [get(row.data,"company"),row.data,signature?.id ?? null]);
   await client.query("insert into memberships(serial,company_id,category,status,paid_through,enrolled_on) values($1,$2,$3,'active',$4,$5)",
     [serial,company.id,get(row.data,"category").toLowerCase(),row.year,isoDate()]);
   const password = account.kind === "guest" ? temporaryPassword() : undefined;
@@ -516,6 +520,8 @@ export async function createMember(client: PoolClient, row: PortalRequest) {
   await client.query("update requests set company_id=$2 where account_id=$1 and company_id is null",[row.account_id,company.id]);
   await client.query("delete from sessions where account_id=$1",[row.account_id]);
   await client.query("delete from challenges where account_id=$1",[row.account_id]);
+  if (signature) await audit(client,{...row,company_id:company.id},undefined,"system","Authorized signature adopted from membership",
+    {signature:signature.id});
   return { companyId:company.id, credentials:{ email:account.email,serial,password } };
 }
 

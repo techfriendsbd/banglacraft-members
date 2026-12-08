@@ -1,6 +1,7 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import { sql } from "drizzle-orm";
 import { Pool, type PoolClient, type QueryResultRow } from "pg";
+import { signatureLimit } from "./field-validation";
 import { cashPaymentState, defaultTariff, defaultTariffEffective, fiscalYear, gatewayCertificateFees } from "./catalog";
 
 const globalDb = globalThis as typeof globalThis & { banglacraftPool?: Pool };
@@ -182,6 +183,40 @@ export function migrate() {
         subject text not null, body text not null, created_at timestamptz not null default now()
       );
       alter table dev_mail add column if not exists reply_to text;
+    `);
+    // Carry over the approved applicant's uploaded signature for the same representative.
+    await tx.execute(sql`
+      with eligible as (
+        select distinct on (c.id) c.id,r.id as request_id,asset.id as signature
+        from memberships m join companies c on c.id=m.company_id
+        join accounts a on a.company_id=c.id and a.username=m.serial
+        join requests r on r.company_id=c.id and r.account_id=a.id and r.kind='membership' and r.state='issued'
+        join certificates cert on cert.request_id=r.id and cert.company_id=c.id and cert.kind='membership'
+        join lateral (
+          select id from assets where request_id=r.id and category='signature'
+            and (company_id is null or company_id=c.id)
+            and mime in ('image/jpeg','image/png') and octet_length(content) between 1 and ${signatureLimit-1}
+            and created_at<=r.updated_at order by created_at desc,id desc limit 1
+        ) asset on true
+        where c.signature is null and a.kind='member' and a.enabled and a.email_verified
+          and a.name=r.data->>'representative' and lower(a.email)=lower(r.data->>'email')
+          and not exists (
+            select 1 from audit h where h.company_id=c.id and h.created_at>=r.updated_at and (
+              h.action='Authorized signature adopted from membership'
+              or (h.action='Profile approved' and h.detail->>'representativeChanged'='true')
+              or (h.action='Member record updated' and h.detail#>>'{before,representative}' is distinct from
+                h.detail#>>'{after,representative}')
+            )
+          )
+        order by c.id,cert.issued_on desc,r.created_at desc,r.id
+      ), linked as (
+        update companies c set signature=eligible.signature from eligible
+        where c.id=eligible.id and c.signature is null
+        returning c.id,c.signature,eligible.request_id
+      )
+      insert into audit(request_id,company_id,role,action,detail)
+      select request_id,id,'system','Authorized signature adopted from membership',jsonb_build_object('signature',signature)
+      from linked
     `);
     // Complete the original published tariff only when its first 27 bands match the circular.
     await tx.execute(sql`
