@@ -77,6 +77,25 @@ export function migrate() {
       create index if not exists request_company on requests(company_id,created_at);
       alter table requests add column if not exists submitted_at timestamptz;
       alter table requests add column if not exists submitted_data jsonb;
+      create table if not exists staff_signature_versions (
+        id bigint generated always as identity primary key,
+        staff_id uuid not null references accounts(id), uploaded_by uuid not null references accounts(id),
+        mime text not null check (mime in ('image/jpeg','image/png')),
+        content bytea not null check (octet_length(content) between 1 and 5242879),
+        created_at timestamptz not null default now()
+      );
+      create index if not exists staff_signature_owner on staff_signature_versions(staff_id,id desc);
+      create table if not exists request_signers (
+        request_id uuid not null references requests(id) on delete cascade,
+        office text not null check (office in ('secretary','president')),
+        step text not null check (step in ('reviewer','approver','renewal')),
+        signature_version bigint not null references staff_signature_versions(id),
+        primary key (request_id,office)
+      );
+      create table if not exists staff_signing_settings (
+        id integer primary key check (id=1),
+        activated_by uuid not null references accounts(id), activated_at timestamptz not null default now()
+      );
       create table if not exists assets (
         id uuid primary key default gen_random_uuid(), request_id uuid references requests(id),
         company_id uuid references companies(id), category text not null, name text not null,

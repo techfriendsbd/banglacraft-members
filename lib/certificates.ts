@@ -4,10 +4,11 @@ import type { PoolClient } from "pg";
 import QRCode from "qrcode";
 import { chromium } from "playwright-core";
 import { mail } from "./auth";
-import { gatewayCertificateKinds, nocAttachmentApplication, titles } from "./catalog";
+import { cashPaymentState, gatewayCertificateKinds, nocAttachmentApplication, titles } from "./catalog";
 import { type PortalRequest, InputError, appOrigin, check, isoDate, query, reference, transaction } from "./db";
 import { escapeCertificateText as escape, fitMembershipCertificate, membershipCertificateHtml } from "./membership-certificate-layout";
 import { audit, createMember, emailUpdate } from "./workflow";
+import { certificateSignatureVersions, needsTwoSigners, uploadedSigningActive } from "./staff-signing";
 
 const img = (value: string | undefined, label: string) => value ? `<img src="${value}" alt="${label}">` : "";
 const dataUrl = (mime: string, buffer: Buffer) => `data:${mime};base64,${buffer.toString("base64")}`;
@@ -20,28 +21,46 @@ async function artwork(name: string) {
   if (bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) return dataUrl("image/png",bytes);
   throw new Error("Signing assets must be JPEG or PNG.");
 }
-async function signers(kind: string, preview: boolean) {
-  if (preview || testing()) return {};
+async function signers(row: PortalRequest, {preview = false,client,includeBytes = false}: {
+  preview?:boolean; client?:PoolClient; includeBytes?:boolean;
+} = {}) {
+  if (preview) return {};
+  const versions = await certificateSignatureVersions(row.id,client,includeBytes);
+  const seal = testing() ? undefined : await artwork("OFFICIAL_SEAL");
+  check(testing() || seal,"The official Banglacraft seal is required before issuance.",503);
+  if (versions.length) {
+    const steps = row.kind==="renewal" ? ["renewal"] : needsTwoSigners(row.kind) ? ["reviewer","approver"] : ["approver"];
+    check(versions.length === (needsTwoSigners(row.kind) ? 2 : 1) &&
+      steps.every(step=>versions.some(version=>version.step===step)) &&
+      new Set(versions.map(version=>version.staff_id)).size===versions.length,
+      "The recorded certificate signatures are incomplete. Contact the Secretariat.",503);
+    const images = Object.fromEntries(versions.map(version=>[version.office,
+      version.content ? dataUrl(version.mime,version.content) : undefined]));
+    return { secretary:images.secretary,president:images.president,seal };
+  }
+  const kind = row.kind;
+  // Officers record their signatures after payment for these services.
+  if (row.state===cashPaymentState && await uploadedSigningActive(client)) return {seal};
+  // Approvals and renewals already pending at activation keep their configured signers.
+  if (testing()) return {};
   const names = kind === "noc" ? process.env.NOC_SIGNERS || "secretary" : kind === "membership" || kind === "renewal" || kind === "cash-incentive" ? "both" :
     kind === "letter" ? process.env.LETTER_SIGNERS : process.env.ORIGIN_SIGNERS;
   const designations = gatewayCertificateKinds.includes(kind) ? ["secretary","president"] : ["secretary","president","both"];
   check(names && designations.includes(names), "The signing designation has not been configured.",503);
   const secretary = names !== "president" ? await artwork("SECRETARY_SIGNATURE") : undefined;
   const president = names !== "secretary" ? await artwork("PRESIDENT_SIGNATURE") : undefined;
-  const seal = await artwork("OFFICIAL_SEAL");
-  check(seal,"The official Banglacraft seal is required before issuance.",503);
   check((secretary || names === "president") && (president || names === "secretary"),"The required signature images must be configured before issuance.",503);
   return { secretary,president,seal };
 }
-export async function certificateSigningProblem(kind: string) {
+export async function certificateSigningProblem(row: PortalRequest, client?: PoolClient) {
   try {
-    await signers(kind,false);
+    await signers(row,{client});
   } catch (error) {
     return error instanceof InputError ? error.message : "A signing image could not be read. Check the configured files.";
   }
 }
-export async function certificateSigningReady(kind: string) {
-  return !(await certificateSigningProblem(kind));
+export async function certificateSigningReady(row: PortalRequest, client?: PoolClient) {
+  return !(await certificateSigningProblem(row,client));
 }
 const styles = `*{box-sizing:border-box}body{margin:0;color:#19231c;font:11pt/1.35 'Noto Sans Bengali',sans-serif}
 header{display:flex;justify-content:space-between;align-items:center;gap:16px;padding-bottom:9px;border-bottom:2px solid #254838;margin-bottom:12px}
@@ -69,8 +88,9 @@ async function markup(row: PortalRequest, company: { name:string; serial:string;
   const pick = (...keys: string[]) => keys.map(key => String(item[key] ?? "")).filter(Boolean).join(" · ");
   const pair = (key: string, value: unknown) => `<tr><th>${escape(key)}</th><td>${escape(value)}</td></tr>`;
   const table = (rows: string[]) => "<table>"+rows.join("")+"</table>";
-  const { secretary,president,seal } = await signers(row.kind,preview);
-  const signing = `<div class="sign">${secretary || testing() ? `<span>${img(secretary,"Secretary’s signature")}Secretary</span>` : ""}${img(seal,"Banglacraft seal")}${president || (testing() && row.kind!=="noc") ? `<span>${img(president,"President’s signature")}President</span>` : ""}</div>`;
+  const { secretary,president,seal } = await signers(row,{preview,client,includeBytes:true});
+  const testPlaceholders = testing() && !secretary && !president;
+  const signing = `<div class="sign">${secretary || testPlaceholders ? `<span>${img(secretary,"Secretary’s signature")}Secretary</span>` : ""}${img(seal,"Banglacraft seal")}${president || (testPlaceholders && row.kind!=="noc") ? `<span>${img(president,"President’s signature")}President</span>` : ""}</div>`;
   const logo = dataUrl("image/png",await readFile("public/brand/logo.png"));
   const header = `<header><div><strong>BANGLACRAFT</strong><small>Bangladesh Handicrafts Manufacturers and Exporters Association<br>${office}</small></div>${img(logo,"Banglacraft")}</header>`;
   const date = `<div class="meta"><span>${escape(row.summary.reference || reference(row.id))}</span><span>${issue}</span></div>`;

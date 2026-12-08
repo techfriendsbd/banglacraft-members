@@ -1,6 +1,6 @@
 import { documentMime } from "../../lib/field-validation";
 
-export const uploadCompressionThreshold = 1024*1024;
+const uploadCompressionThreshold = 1024*1024;
 const jpegQuality = 0.95;
 const maxImagePixels = 24_000_000;
 const pdfTimeout = 8000;
@@ -72,7 +72,8 @@ async function compressJpeg(file: File) {
   }
 }
 
-export async function compressUpload(file: File, onStart: () => void) {
+export async function compressUpload(file: File, category: string, onStart: () => void) {
+  if (category==="signature" || file.size<uploadCompressionThreshold) return file;
   try {
     const mime = documentMime(new Uint8Array(await file.slice(0,8).arrayBuffer()));
     if (mime!=="application/pdf" && mime!=="image/jpeg") return file;

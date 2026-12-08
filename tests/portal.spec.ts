@@ -1,14 +1,15 @@
 import { expect, test, type APIRequestContext, type Page, type TestInfo, type WebSocket as BrowserSocket } from "@playwright/test";
 import { createHash, randomBytes } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { mock } from "node:test";
 import pg from "pg";
 import WebSocket from "ws";
 import { POST as paymentReturn } from "../app/api/payments/[event]/route";
 import { cardTestAmount, fiscalYear, nocBondedApplication, titles } from "../lib/catalog";
 import { issue } from "../lib/certificates";
-import { isoDate, reference as cashReference, type Account } from "../lib/db";
+import { isoDate, reference as cashReference, transaction, type Account, type PortalRequest } from "../lib/db";
 import { cashAction, gatewayNotification, membershipSandboxReturn, membershipSandboxVerification, startMembershipSandbox, startPayment } from "../lib/payments";
-import { updateRequest } from "../lib/workflow";
+import { creditRequest, updateRequest } from "../lib/workflow";
 
 const base = process.env.PLAYWRIGHT_BASE_URL || "http://127.0.0.1:3215";
 const db = new pg.Pool({ connectionString:process.env.DATABASE_URL });
@@ -635,6 +636,11 @@ test("Super Admin manages staff accounts and is blocked from workflows and docum
   const operator = await browser.newPage({baseURL:base});
   await staff(operator,"STAFF001");
   await api(operator.request,"staff-accounts",{name:"Unauthorized Staff"},403);
+  const upload = await operator.request.post("/api/portal/staff-accounts",{
+    headers:{origin:base},multipart:{signature:{name:"unauthorized.png",mimeType:"image/png",buffer:png}},
+  });
+  expect(upload.status()).toBe(403);
+  await api(operator.request,"activate-staff-signatures",{},403);
   await operator.close();
   await page.goto("/backoffice");
   await page.getByLabel("Email address or username").fill("superadmin@example.test");
@@ -665,6 +671,10 @@ test("Super Admin manages staff accounts and is blocked from workflows and docum
   await page.getByRole("checkbox",{name:"Operator",exact:true}).check();
   await expect(roles).not.toHaveAttribute("aria-invalid","true");
   await page.getByRole("checkbox",{name:"Reviewer",exact:true}).check();
+  const signature = page.getByLabel(/^Signature/);
+  await page.getByRole("button",{name:"Create staff account"}).click();
+  await expect(signature).toHaveAccessibleDescription(/Upload a signature/);
+  await signature.setInputFiles({name:"staff-signature.png",mimeType:"image/png",buffer:png});
   await page.getByRole("button",{name:"Create staff account"}).click();
   const row = page.getByRole("row",{name:/Synthetic Staff Account/});
   await expect(row).toContainText("Operator, Reviewer");
@@ -2011,4 +2021,135 @@ test("applicants see approval while their membership certificate is pending", as
   await expect(page.getByText("Approved · Certificate pending",{exact:true})).toBeVisible();
   await page.goto("/portal/notifications");
   await expect(page.getByText("Your membership application was approved.",{exact:true})).toBeVisible();
+});
+
+test("certificate signatures survive replacement and officer handover", async ({browser,page}) => {
+  const admin = page;
+  await api(admin.request,"backoffice-sign-in",{username:"superadmin@example.test",password:"TestStaff!12345"});
+  await db.query("update accounts set office=null where staff_username in ('STAFF002','STAFF003')");
+  await expect((await api(admin.request,"activate-staff-signatures",{},409)).error).toContain("Assign one active Secretary");
+  const officeAccount = async (username:string) =>
+    (await db.query<Account>("select * from accounts where staff_username=$1",[username])).rows[0];
+  const secretary = await officeAccount("STAFF002");
+  const president = await officeAccount("STAFF003");
+  const signatureFile = async (width:number) => ({
+    name:`synthetic-signature-${width}.png`,
+    mimeType:"image/png",
+    buffer:Buffer.from(await admin.evaluate(width=>{
+      const canvas = document.createElement("canvas");
+      canvas.width=width;
+      canvas.height=37;
+      const pen=canvas.getContext("2d")!;
+      pen.fillRect(10,5,width-20,4);
+      pen.fillRect(width-20,9,4,19);
+      return canvas.toDataURL().split(",")[1];
+    },width),"base64"),
+  });
+  const secretaryImage = await signatureFile(119);
+  const presidentImage = await signatureFile(131);
+  const successorImage = await signatureFile(157);
+  for (const [person,office,signature] of [[secretary,"secretary",secretaryImage],[president,"president",presidentImage]] as const) {
+    await admin.goto(`/portal/staff/${person.id}`);
+    const designation = admin.getByLabel("Designation",{exact:true});
+    await expect(designation).toHaveValue("");
+    await designation.selectOption(office);
+    await admin.getByLabel(/^Signature/).setInputFiles(signature);
+    await admin.getByRole("button",{name:"Save staff account"}).click();
+    await expect(admin).toHaveURL(base+"/portal/staff");
+    await expect(admin.getByRole("row").filter({hasText:person.name})).toContainText("Uploaded");
+  }
+  admin.once("dialog",dialog=>dialog.accept());
+  await admin.getByRole("button",{name:"Activate uploaded signatures"}).click();
+  await expect(admin.getByRole("button",{name:"Activate uploaded signatures"})).toHaveCount(0);
+
+  const applicant = await browser.newPage({baseURL:base});
+  await applicant.setExtraHTTPHeaders({"x-forwarded-for":"192.0.2.138"});
+  const email = `signing-${Date.now()}@example.test`;
+  await registerApplicant(applicant,email);
+  const {rows:[request]} = await db.query(`insert into requests(kind,state,account_id,year,amount,data)
+    select 'membership','approver',id,$2,20000,$3 from accounts where email=$1 returning id`,
+    [email,fiscalYear(),{company:"Synthetic Signing Crafts",category:"Ordinary",representative:"Synthetic Signer"}]);
+  const id = request.id as string;
+  await db.query("insert into payments(request_id,channel,stage,amount,settled_at) values($1,'cash','credited',20000,now())",[id]);
+  const secretaryPage = await browser.newPage({baseURL:base});
+  const presidentPage = await browser.newPage({baseURL:base});
+  await staff(secretaryPage,"STAFF002");
+  await staff(presidentPage,"STAFF003");
+  expect((await api(presidentPage.request,"decision",{id,action:"advance"},409)).error).toContain("Return this application to review");
+  await api(presidentPage.request,"decision",{id,action:"return-to-signing-review"});
+  await api(secretaryPage.request,"decision",{id,action:"advance"});
+  expect((await api(secretaryPage.request,"decision",{id,action:"advance"},409)).error).toContain("a different person");
+  expect((await updateRequest(president,{id,action:"advance"})).issuing).toBe(true);
+
+  await admin.goto(`/portal/staff/${secretary.id}`);
+  await admin.getByLabel(/^Signature/).setInputFiles(await signatureFile(145));
+  await admin.getByRole("button",{name:"Save staff account"}).click();
+  await expect(admin).toHaveURL(base+"/portal/staff");
+  await admin.getByRole("link",{name:"Add staff account"}).click();
+  await admin.getByLabel("Full name").fill("Synthetic Successor");
+  await admin.getByLabel("Work email address").fill("successor@example.test");
+  await admin.getByLabel(/^Username/).fill("STAFFNEW");
+  await admin.getByLabel("Temporary password").fill("NewStaff!12345");
+  await admin.getByRole("checkbox",{name:"Approver",exact:true}).check();
+  await admin.getByLabel("Designation",{exact:true}).selectOption("president");
+  await admin.getByLabel(/^Signature/).setInputFiles(successorImage);
+  await admin.getByRole("checkbox",{name:/Transfer the selected designation/}).check();
+  await admin.getByRole("button",{name:"Create staff account"}).click();
+  await expect(admin).toHaveURL(base+"/portal/staff");
+  await api(presidentPage.request,"decision",{id,action:"retry"},401);
+
+  const {rows: recorded} = await db.query(`select r.office,r.step,s.staff_id,s.content
+    from request_signers r join staff_signature_versions s on s.id=r.signature_version
+    where r.request_id=$1 order by r.step`,[id]);
+  expect(recorded).toEqual([
+    {office:"president",step:"approver",staff_id:president.id,content:presidentImage.buffer},
+    {office:"secretary",step:"reviewer",staff_id:secretary.id,content:secretaryImage.buffer},
+  ]);
+  await issue(id);
+  const {rows:[membership]} = await db.query("select r.account_id,r.company_id,c.document from requests r join certificates c on c.request_id=r.id where r.id=$1",[id]);
+  const pdfImages = (document:Buffer) => execFileSync("pdfimages",["-list","-"],{input:document,encoding:"utf8"});
+  expect(pdfImages(membership.document)).toMatch(/\b119\s+37\b/);
+  expect(pdfImages(membership.document)).toMatch(/\b131\s+37\b/);
+  expect(pdfImages(membership.document)).not.toMatch(/\b(?:145|157)\s+37\b/);
+
+  const {rows:[origin]} = await db.query<PortalRequest>(`insert into requests(kind,state,account_id,company_id,year,amount)
+    values('origin','approver',$1,$2,$3,1000) returning *`,[membership.account_id,membership.company_id,fiscalYear()]);
+  const successor = await officeAccount("STAFFNEW");
+  // Complete the first-login password change before recording a signing decision.
+  const successorPage = await browser.newPage({baseURL:base});
+  await api(successorPage.request,"backoffice-sign-in",{username:"STAFFNEW",password:"NewStaff!12345"});
+  await api(successorPage.request,"password",{current:"NewStaff!12345",password:"UpdatedSuccessor!12345"});
+  expect(await api(successorPage.request,"decision",{id:origin.id,action:"advance"})).toMatchObject({issuing:false});
+  await transaction(async client=>{
+    const {rows:[row]} = await client.query<PortalRequest>("select * from requests where id=$1 for update",[origin.id]);
+    expect(row.state).toBe("payment");
+    const {rows:[payment]} = await client.query(`insert into payments(request_id,channel,stage,amount,gateway_id,settled_at)
+      values($1,'online','credited',$2,$3,now()) returning id`,[row.id,row.amount,"synthetic-"+row.id]);
+    expect(await creditRequest(client,payment.id,row)).toBe(true);
+  });
+  await issue(origin.id);
+  const {rows:[exportCertificate]} = await db.query("select document from certificates where request_id=$1",[origin.id]);
+  expect(pdfImages(exportCertificate.document)).toMatch(/\b157\s+37\b/);
+  expect(pdfImages(exportCertificate.document)).not.toMatch(/\b(?:119|131|145)\s+37\b/);
+  expect((await db.query(`select office,staff_id from request_signers r join staff_signature_versions s on s.id=r.signature_version
+    where request_id=$1`,[origin.id])).rows).toEqual([{office:"president",staff_id:successor.id}]);
+
+  const renewal = await transaction(async client=>{
+    const {rows:[company]} = await client.query("insert into companies(name) values('Synthetic Renewal Crafts') returning id");
+    await client.query(`insert into memberships(serial,company_id,category,status,paid_through)
+      values('9908',$1,'ordinary','active',$2-1)`,[company.id,fiscalYear()]);
+    const {rows:[member]} = await client.query(`insert into accounts(username,name,kind,company_id)
+      values('9908','Synthetic Renewal Member','member',$1) returning id`,[company.id]);
+    const {rows:[row]} = await client.query<PortalRequest>(`insert into requests(kind,state,account_id,company_id,year,amount)
+      values('renewal','payment',$1,$2,$3,5000) returning *`,[member.id,company.id,fiscalYear()]);
+    const {rows:[payment]} = await client.query(`insert into payments(request_id,channel,stage,amount,settled_at)
+      values($1,'cash','credited',5000,now()) returning id`,[row.id]);
+    expect(await creditRequest(client,payment.id,row)).toBe(true);
+    return row;
+  });
+  await issue(renewal.id);
+  const {rows:[renewalCertificate]} = await db.query("select document from certificates where request_id=$1",[renewal.id]);
+  expect(pdfImages(renewalCertificate.document)).toMatch(/\b145\s+37\b/);
+  expect(pdfImages(renewalCertificate.document)).toMatch(/\b157\s+37\b/);
+  await Promise.all([applicant.close(),secretaryPage.close(),presidentPage.close(),successorPage.close()]);
 });

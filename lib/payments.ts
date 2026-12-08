@@ -216,7 +216,10 @@ export async function startPayment(account: Account, body: Record<string, unknow
     const kind = rows[0].kind;
     const gatewayCertificate = gatewayCertificateKinds.includes(kind);
     if (gatewayCertificate || cart) {
-      check(certificateGatewayAllowed() && await certificateSigningReady(kind),"Online payment is temporarily unavailable for this service. Contact the Secretariat for an update.",503);
+      check(certificateGatewayAllowed(),"Online payment is temporarily unavailable for this service. Contact the Secretariat for an update.",503);
+      for (const row of rows) {
+        check(await certificateSigningReady(row,client),"Online payment is temporarily unavailable for this service. Contact the Secretariat for an update.",503);
+      }
     }
     const test = !cart && !gatewayCertificate && scopedCardTesting();
     check(!test || ids.every(cardTestRequest),"Online payment testing is unavailable for this selection.",403);

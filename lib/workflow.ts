@@ -12,6 +12,7 @@ import { feeBandValidation } from "./action-validation";
 import { generateNocDraft } from "./noc-draft";
 import { requestFieldIssues } from "./request-validation";
 import { openMembershipApplication } from "./read-model";
+import { needsTwoSigners, recordDecisionSigner, recordRenewalSigners, uploadedSigningActive } from "./staff-signing";
 import {
   type Account, type PortalRequest, InputError, appOrigin, check, checkField, checkFields, hasRole, idString, isoDate, mayRead,
   query, reference, requestOpen, restricted, transaction,
@@ -285,6 +286,14 @@ export async function updateRequest(account: Account, body: Record<string, unkno
     }
     check(authorized,"You cannot take action on this request at its current stage.",403);
     const role = row.state === "operator" && !hasRole(account,"operator") ? account.roles.find(value => ["admin","vendor"].includes(value))! : row.state;
+    if (action === "return-to-signing-review") {
+      check(row.state==="approver" && needsTwoSigners(row.kind) && await uploadedSigningActive(client),
+        "This request is unavailable for a new signing review.",409);
+      await client.query("delete from request_signers where request_id=$1",[row.id]);
+      await client.query("update requests set summary=summary-'review' where id=$1",[row.id]);
+      await transition(client,row,"reviewer",account,role,"Returned for signing review");
+      return {row,state:"reviewer"};
+    }
     if (action === "correct" || action === "decline") {
       checkField(note,"note","Enter a reason for your decision.");
       check(action !== "decline" || row.state === "approver","Only an Approver can decline a request.",403);
@@ -292,6 +301,7 @@ export async function updateRequest(account: Account, body: Record<string, unkno
       if (state === "declined" && row.kind === "membership") {
         await client.query("update payments set stage='refund due' where request_id=$1 and stage='credited'", [row.id]);
       }
+      if (state === "corrections") await client.query("delete from request_signers where request_id=$1",[row.id]);
       await transition(client,row,state,account,role,action === "correct" ? "Corrections requested" : "Declined",
         restricted(account,row.kind) ? { note: "Decision recorded by Approver." } : { note });
       await notice(client,row,action === "correct" ? "Your request needs corrections." : "Your request was declined.");
@@ -392,9 +402,11 @@ export async function updateRequest(account: Account, body: Record<string, unkno
         await audit(client,row,account,role,"Applicant email confirmed");
       }
     }
+    const signer = await recordDecisionSigner(client,row,account.id);
     await client.query("update requests set amount=$2,summary=$3 where id=$1",[row.id,amount,summary]);
     await transition(client,row,state,account,role,state === "payment" ? "Approved, payment requested" : row.state === "approver" ? "Approved" : "Forwarded",
-      restricted(account,row.kind) ? {} : { note, ...summary, ...(state==="payment" ? { amount } : {}) });
+      { ...(restricted(account,row.kind) ? {} : {note,...summary,...(state==="payment" ? {amount} : {})}),
+        ...(signer ? {signer} : {}) });
     if (state === "payment") await notice(client,row,"Your request was approved. Payment is due.");
     if (row.kind === "membership" && state === "issuing") await notice(client,row,"Your membership application was approved.");
     return { row,state };
@@ -459,7 +471,9 @@ export async function feeVersions(account: Account) {
 export async function creditRequest(client: PoolClient, paymentId: string, row: PortalRequest, actor?: Account, test = false) {
   const cashIntake = row.kind === "cash-incentive" && row.state === cashPaymentState;
   const state = row.kind === "membership" || cashIntake ? "operator" : "issuing";
-  await transition(client,row,state,actor,test ? "test" : actor ? "approver" : "gateway",test ? "Test payment confirmed" : "Payment verified",{ payment:paymentId, amount:row.amount });
+  const signers = row.kind==="renewal" && state==="issuing" ? await recordRenewalSigners(client,row) : undefined;
+  await transition(client,row,state,actor,test ? "test" : actor ? "approver" : "gateway",test ? "Test payment confirmed" : "Payment verified",
+    {payment:paymentId,amount:row.amount,...(signers ? {signers} : {})});
   if (row.kind === "membership") await notice(client,row,"A paid membership application is ready for intake.",true);
   if (cashIntake) await notice(client,row,"A paid Cash Incentive application is ready for intake.",true);
   await notice(client,row,"Payment has been verified.");

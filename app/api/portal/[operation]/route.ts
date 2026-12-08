@@ -1,4 +1,5 @@
-import { saveStaffAccount } from "../../../../lib/staff";
+import { activateStaffSignatures, saveStaffAccount } from "../../../../lib/staff";
+import { signatureLimit } from "../../../../lib/field-validation";
 import { after } from "next/server";
 import { changePassword, recovery, register, requireAccount, requireGuestAccount, signIn, signOut, verifyCode } from "../../../../lib/auth";
 import { appOrigin, check, checkField, InputError } from "../../../../lib/db";
@@ -14,7 +15,9 @@ export async function POST(request: Request, context: { params: Promise<{ operat
     check(request.headers.get("origin") === appOrigin(), "This form must be submitted from the portal.",403);
     const ip = request.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() || "local";
     const uploading = operation === "upload" || operation === "application-upload";
-    const maxBytes = uploading || ["historical","member-signature"].includes(operation) ? uploadLimit+256*1024 : 160000;
+    const staffUpload = operation === "staff-accounts" && request.headers.get("content-type")?.startsWith("multipart/form-data");
+    const maxBytes = uploading || ["historical","member-signature"].includes(operation) ? uploadLimit+256*1024 :
+      staffUpload ? signatureLimit+256*1024 : 160000;
     const length = Number(request.headers.get("content-length"));
     check(length > 0 && length <= maxBytes,"This submission exceeds the allowed size.",413);
     if (uploading) {
@@ -30,6 +33,13 @@ export async function POST(request: Request, context: { params: Promise<{ operat
       const form = await request.formData();
       return Response.json(await (operation === "historical" ? historical : memberSignature)(account,form));
     }
+    if (staffUpload) {
+      const actor = await requireAccount("staff-accounts");
+      const form = await request.formData();
+      return Response.json(await saveStaffAccount(actor,{
+        ...Object.fromEntries(form),roles:form.getAll("roles"),enabled:form.has("enabled"),transfer:form.has("transfer"),
+      }));
+    }
     const body = await request.json();
     check(body && typeof body === "object" && !Array.isArray(body),"Enter valid form details.");
     if (operation === "sign-in" || operation === "backoffice-sign-in") {
@@ -41,6 +51,7 @@ export async function POST(request: Request, context: { params: Promise<{ operat
     if (operation === "password") return Response.json(await changePassword(body));
     if (operation === "sign-out") return Response.json(await signOut(body.backOffice===true));
     if (operation === "staff-accounts") return Response.json(await saveStaffAccount(await requireAccount("staff-accounts"),body));
+    if (operation === "activate-staff-signatures") return Response.json(await activateStaffSignatures(await requireAccount("staff-accounts")));
     if (operation === "application-save") {
       return Response.json(await save(await requireGuestAccount(),{ ...body,kind:"membership" }));
     }

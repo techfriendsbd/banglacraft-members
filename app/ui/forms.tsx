@@ -19,7 +19,7 @@ import { T } from "./common";
 import { SupportingDocuments, type SupportingFile } from "./attachment-viewer";
 import { CheckField, dateFieldIssues, FieldGroup, FormField, FormValidation, nativeFieldIssues, portalFormData, uploadFieldIssue,
   useFieldFeedback, useFormValidation, useRecheckForm } from "./form-validation";
-import { compressUpload, uploadCompressionThreshold } from "./upload-compression";
+import { compressUpload } from "./upload-compression";
 
 class SubmissionError extends Error {
   constructor(message:string,public fields:FieldIssue[] = []) { super(message); }
@@ -56,6 +56,7 @@ export function ActionForm({ operation, base, children, label, labelBn, secondar
 }) {
   const router = useRouter();
   const [pending,setPending] = useState(false);
+  const [uploadName,setUploadName] = useState("");
   const [error,setError] = useState("");
   const validation = useFormValidation(async form=>{
     const data = portalFormData(form);
@@ -64,6 +65,13 @@ export function ActionForm({ operation, base, children, label, labelBn, secondar
     if (file instanceof File && file.name && (operation==="member-signature" || operation==="historical")) {
       const issue = await uploadFieldIssue("file",[file],operation==="member-signature" ? "signature" : "pdf");
       if (issue) issues.push(issue);
+    }
+    if (operation==="staff-accounts") {
+      const signature = data.get("signature");
+      if (signature instanceof File && signature.name) {
+        const issue = await uploadFieldIssue("signature",[signature],"signature");
+        if (issue) issues.push(issue);
+      }
     }
     return issues;
   });
@@ -77,6 +85,11 @@ export function ActionForm({ operation, base, children, label, labelBn, secondar
     if (multipart) Object.entries(base || {}).forEach(([key,value]) => data.set(key,String(value)));
     setPending(true);
     try {
+      const signature = operation==="staff-accounts" && data.get("signature");
+      if (signature instanceof File && signature.name) {
+        setUploadName(signature.name);
+        data.set("signature",await compressUpload(signature,"signature",()=>{}));
+      }
       const result = await send(operation,multipart ? data : actionValues(operation,data,base));
       if (typeof result.path === "string" && result.path.startsWith("https://")) return window.location.assign(result.path);
       if (result.path) router.push(result.path);
@@ -88,10 +101,10 @@ export function ActionForm({ operation, base, children, label, labelBn, secondar
         setError(failure instanceof Error ? failure.message : "Something went wrong.");
       }
     }
-    finally { setPending(false); }
+    finally { setPending(false); setUploadName(""); }
   }
   return <FormValidation value={validation.context}><form ref={validation.form} onChange={validation.onChange} onSubmit={submit} noValidate className={className || "action-form"} aria-busy={pending}>
-    {children}<Notice error={error}/><button className={secondary ? "btn btn-outline" : "btn"} type="submit" disabled={pending || disabled}>{pending && <LoaderCircle size={16} className="spin"/>}{labelBn ? <T en={label} bn={labelBn}/> : label}</button>
+    {children}<Notice error={error}/><button className={secondary ? "btn btn-outline" : "btn"} type="submit" disabled={pending || disabled}>{pending && <LoaderCircle size={16} className="spin" aria-hidden="true"/>}{uploadName ? `Uploading ${uploadName}…` : labelBn ? <T en={label} bn={labelBn}/> : label}</button>
   </form></FormValidation>;
 }
 export function TestVerificationCode({ code }: {code:string}) {
@@ -402,8 +415,8 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
         const input = form.elements.namedItem("file-"+doc.key) as HTMLInputElement;
         const selected = Array.from(input.files || []);
         for (const [index,file] of selected.entries()) {
-          const prepared = (membership || kind==="noc" || cashDeclaration) && doc.key!=="signature" && file.size>=uploadCompressionThreshold
-            ? await compressUpload(file,()=>showProgress(`Optimizing ${file.name}…`))
+          const prepared = membership || kind==="noc" || cashDeclaration
+            ? await compressUpload(file,doc.key,()=>showProgress(`Optimizing ${file.name}…`))
             : file;
           showProgress(`Uploading ${file.name}…`);
           const upload = new FormData();

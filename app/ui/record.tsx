@@ -9,6 +9,7 @@ import { hasRole, isoDate, reference, requestOpen, type Account, type PortalRequ
 import { displayFormDate } from "../../lib/field-validation";
 import { cardTestRequest, checkoutMethod, membershipSandboxAvailable, membershipSandboxVerification, useHostedMembershipTestCheckout, type sandboxPaymentOutcome } from "../../lib/payments";
 import { requestDetails } from "../../lib/read-model";
+import { needsTwoSigners, uploadedSigningActive } from "../../lib/staff-signing";
 import { stageFor } from "../../lib/workflow";
 import { Status } from "./common";
 import { ActionForm, AwaitIssuance, CheckoutForm } from "./forms";
@@ -97,7 +98,7 @@ async function CertificateCheckout({ details }: { details:Awaited<ReturnType<typ
     return <p className="muted"><AwaitIssuance/>An online payment is in progress.</p>;
   }
   const method = checkoutMethod(row.id,row.kind);
-  if (!method || !await certificateSigningReady(row.kind)) {
+  if (!method || !await certificateSigningReady(row)) {
     return <p className="muted">Online payment is temporarily unavailable for this service. Contact the Secretariat for an update.</p>;
   }
   return <CheckoutForm method={method} id={row.id} amount={row.amount}
@@ -134,7 +135,7 @@ function MembershipTable({ table, data }: {table:typeof membershipProducts; data
 
 async function MembershipIssuance({ row, account }: {row:PortalRequest;account:Account}) {
   const staff = account.kind === "staff";
-  const signingProblem = await certificateSigningProblem(row.kind);
+  const signingProblem = await certificateSigningProblem(row);
   const canRetry = staff ? hasRole(account,"operator","approver") : account.kind !== "guest";
   return <div className="notice">
     {(!staff || !signingProblem) && <AwaitIssuance/>}
@@ -145,6 +146,12 @@ async function MembershipIssuance({ row, account }: {row:PortalRequest;account:A
     {canRetry && !signingProblem &&
       <ActionForm operation="decision" base={{id:row.id,action:"retry"}} label="Retry issuance" secondary/>}
   </div>;
+}
+
+async function SigningReviewAction({ row }: {row:PortalRequest}) {
+  if (!await uploadedSigningActive()) return null;
+  return <ActionForm operation="decision" base={{id:row.id,action:"return-to-signing-review"}} label="Return for signing review"
+    confirmation="Return this application to the Reviewer to record a new signing decision?" secondary/>;
 }
 
 export function RecordView({ details, account, sandboxOutcome }: {
@@ -219,6 +226,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
     {memberEdit && <div className="notice"><Link className="btn" href={`${requestPath}/${row.id}/edit`}>{row.state==="draft" ? "Continue draft" : "Make corrections"}</Link></div>}
     {allowed && <section className="panel decision-panel"><div className="section-heading"><div><h2>Review and decide</h2><p>Current stage · {row.state}</p></div>
       {!limited && row.state!=="approver" && <Link className="btn btn-outline" href={`/portal/request/${row.id}/edit`}>Edit request details</Link>}</div>
+      {row.state==="approver" && needsTwoSigners(row.kind) && <SigningReviewAction row={row}/>}
       <ActionForm operation="decision" base={{id:row.id,action:"advance"}} label={row.state==="approver" ? "Approve" : row.state==="operator" ? "Send to Reviewer" : "Send to Approver"}>
         {row.kind==="cash-incentive" && row.state==="operator" && <FormField label="Verified net FOB (USD)" required name="fob" inputMode="decimal" defaultValue={String(row.summary.fob || row.data.fob || "")}/>}
         {row.guest_application && row.state==="approver" && <CheckField name="confirmEmail" required>
