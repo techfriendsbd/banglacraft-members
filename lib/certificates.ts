@@ -39,7 +39,7 @@ async function signers(row: PortalRequest, {preview = false,client,includeBytes 
     const images = Object.fromEntries(versions.map(version=>[version.office,
       version.content ? dataUrl(version.mime,version.content) : undefined]));
     return { secretary:images.secretary,president:images.president,seal,
-      signerName: row.kind === "letter" ? versions[0].name : undefined };
+      signerName: versions.length === 1 ? versions[0].name : undefined };
   }
   const kind = row.kind;
   // Officers record their signatures after payment for these services.
@@ -80,8 +80,7 @@ table{border-collapse:collapse;width:100%;table-layout:fixed}td,th{padding:5px 7
 .origin .origin-row:last-of-type{border-bottom:1px solid #bdcbbf}
 .origin .origin-cell{min-height:68px;border-right:1px solid #bdcbbf;padding:9px 11px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:10pt}
 .origin .origin-cell b{display:block;margin-bottom:5px;color:#214438}.origin footer{margin-top:10px;font-size:8pt}
-.noc{font-size:10pt}.noc h2{font-size:11pt;margin:14px 0 6px}.noc th,.noc td{padding:4px 7px}
-.noc .goods th{width:auto}.noc tr,.noc .sign{break-inside:avoid}.noc .document-date{white-space:nowrap}`;
+`;
 const office = "Fare Diya Complex (3rd Floor), 11/8/E, Free School Street, Panthapath, Dhaka-1205";
 async function markup(row: PortalRequest, company: { name:string; serial:string; profile:Record<string,string>; category:string }, certId:string, issue:string, preview = false, client?: PoolClient) {
   const { secretary,president,seal,signerName } = await signers(row,{preview,client,includeBytes:true});
@@ -104,7 +103,6 @@ async function markup(row: PortalRequest, company: { name:string; serial:string;
   const signing = `<div class="sign">${secretary || testPlaceholders ? `<span>${img(secretary,"Secretary’s signature")}Secretary</span>` : ""}${img(seal,"Banglacraft seal")}${president || (testPlaceholders && row.kind!=="noc") ? `<span>${img(president,"President’s signature")}President</span>` : ""}</div>`;
   const logo = dataUrl("image/png",await readFile("public/brand/logo.png"));
   const header = `<header><div><strong>BANGLACRAFT</strong><small>Bangladesh Handicrafts Manufacturers and Exporters Association<br>${office}</small></div>${img(logo,"Banglacraft")}</header>`;
-  const date = `<div class="meta"><span>${escape(row.summary.reference || reference(row.id))}</span><span>${issue}</span></div>`;
   const watermark = testing() || preview ? `<div class="watermark">${preview ? "REVIEW COPY" : "SYNTHETIC TEST DOCUMENT"}</div>` : "";
   let body: string;
   if (row.kind === "membership" || row.kind === "renewal") {
@@ -133,18 +131,18 @@ async function markup(row: PortalRequest, company: { name:string; serial:string;
               cell("8. Invoice number and date",pick("invoice","invoiceDate")))}
       <div class="origin-row">${cell("9. Certification",`Banglacraft certifies, on the basis of the checks carried out, that the exporter’s declaration is correct. ${company.name}${company.profile.address || item.exporterAddress ? ` (${company.profile.address || item.exporterAddress})` : ""} is an active member of Banglacraft. Membership ID ${company.serial}.`)}
         <div class="origin-cell"><b>Authorized signature and seal</b>${signing}</div></div><footer>${office}</footer></main>`;
-  } else if (row.kind === "letter") {
-    const letterLogo = dataUrl("image/webp",await readFile("public/brand/cash-certificate-logo.webp"));
-    return letterCertificateHtml({
+  } else {
+    const documentLogo = dataUrl("image/webp",await readFile("public/brand/cash-certificate-logo.webp"));
+    const letter = {
       reference:String(row.summary.reference || reference(row.id)),date:issue,recipient:String(item.recipient || ""),
-      company:company.name,serial:company.serial,prose:String(row.summary.prose || ""),office,logo:letterLogo,
+      company:company.name,serial:company.serial,prose:String(row.summary.prose || ""),office,logo:documentLogo,
       signature:president || secretary,signerName,signerRole:president ? "President" : "Secretary",seal,
       notice:preview ? "REVIEW COPY" : testing() ? "SYNTHETIC TEST DOCUMENT" : undefined,
-    });
-  } else if (item.nocMode === nocAttachmentApplication) {
-    body = `<main class="noc">${header}${watermark}${date}<h1>No Objection Certificate</h1>
-      <h2>${escape(row.summary.nocPurpose)}</h2><p>${escape(item.exporter)}</p><p class="prose">${escape(row.summary.prose)}</p>${signing}</main>`;
-  } else {
+    };
+    if (row.kind === "letter") return letterCertificateHtml(letter);
+    const purpose = String(row.summary.nocPurpose || "");
+    if (item.nocMode === nocAttachmentApplication) return letterCertificateHtml({...letter,nocDetails:{purpose}});
+
     const applicant = pick("exporter","exporterAddress");
     const dated = (key:string,dateKey:string) => `${escape(item[key])}${item[dateKey] ? ` · <span class="document-date">${escape(item[dateKey])}</span>` : ""}`;
     const shipments = table([
@@ -153,18 +151,16 @@ async function markup(row: PortalRequest, company: { name:string; serial:string;
       pair("Net weight",item.weight),pair("Boxes",pick("boxes","boxMarks")),
     ]);
     const goods = Array.isArray(item.lines) ? item.lines : [];
-    body = `<main class="noc">${header}${watermark}${date}<h1>No Objection Certificate</h1>
-      <p>This is to certify that <b>${escape(applicant)}</b> holds bond licence ${dated("bond","bondDate")}.</p>
+    const shipmentHtml = `<p>This is to certify that <b>${escape(applicant)}</b> holds bond licence ${dated("bond","bondDate")}.</p>
       <p>${escape(item.beneficiary)} supplied raw materials on a free-of-cost, returnable basis under processing contract ${dated("contract","contractDate")}.</p>
-      ${shipments}<h2>Description of goods</h2>
-      <table class="goods"><thead><tr><th>Description</th><th>HS code</th><th>Quantity</th><th>Import value per unit (${escape(item.currency)})</th></tr></thead>
+      <div class="shipment">${shipments}</div><h2>Description of goods</h2>
+      <table class="goods"><thead><tr><th>Description</th><th>HS code</th><th>Quantity</th><th>Unit value (${escape(item.currency)})</th></tr></thead>
         <tbody>${goods.map(line=>`<tr><td>${escape(line.description)}</td><td>${escape(line.hs)}</td><td>${escape(line.quantity)} ${escape(line.unit)}</td><td>${escape(line.unitValue)}</td></tr>`).join("")}</tbody>
         <tfoot><tr><th colspan="3">Declared invoice total (${escape(item.currency)})</th><td>${escape(item.invoiceValue)}</td></tr></tfoot>
       </table>
-      ${item.charges ? `<p>Processing and transport charges · ${escape(item.charges)}</p>` : ""}
-      ${row.summary.prose ? `<h2>${escape(row.summary.nocPurpose)}</h2><p class="prose">${escape(row.summary.prose)}</p>` :
-        `<p>The applicant will process the raw materials and return the finished or processed goods to the beneficiary. No letter of credit is involved and no payment is due for the materials.</p>
-        <p>Banglacraft has no objection to releasing these raw materials under bond on a free-of-cost, returnable basis.</p>`}${signing}</main>`;
+      ${item.charges ? `<p>Processing and transport charges · ${escape(item.charges)}</p>` : ""}`;
+    const prose = letter.prose || "The applicant will process the raw materials and return the finished or processed goods to the beneficiary. No letter of credit is involved and no payment is due for the materials.\n\nBanglacraft has no objection to releasing these raw materials under bond on a free-of-cost, returnable basis.";
+    return letterCertificateHtml({...letter,prose,nocDetails:{purpose,shipmentHtml}});
   }
   return `<!doctype html><html lang="en"><meta charset="utf-8"><style>${styles}</style><body>${body}</body></html>`;
 }

@@ -25,17 +25,30 @@ const styles = `
   .signature img{display:block;object-fit:contain}
   .officer img{width:36mm;height:13mm;object-position:left bottom}
   .seal{width:16mm;height:16mm}
+  .noc{font-size:11pt;line-height:1.4}
+  .noc .meta{margin-top:6mm}
+  .noc h1{margin-top:9mm;margin-bottom:5mm}
+  .noc p:not(.contact):not(.notice){margin-top:2.5mm;margin-bottom:2.5mm}
+  .noc footer{margin-top:6mm}
+  .noc .signature{margin-top:5mm}
+  .noc h2{font-size:12pt;margin:4mm 0 2mm;break-after:avoid}
+  .noc table{border-collapse:collapse;width:100%;font-size:10pt;line-height:1.35;margin:2mm 0}
+  .noc th,.noc td{border:1px solid #555;padding:1mm 2mm;text-align:left;overflow-wrap:anywhere}
+  .noc tr{break-inside:avoid}
+  .noc .shipment th{width:34%}
+  .noc .document-date{white-space:nowrap}
 `;
 
 export function letterCertificateHtml({
-  reference,date,recipient,company,serial,prose,office,logo,signature,signerName,signerRole,seal,notice,
+  reference,date,recipient,company,serial,prose,office,logo,signature,signerName,signerRole,seal,notice,nocDetails,
 }: {
   reference:string; date:string; recipient:string; company:string; serial:string; prose:string;
-  office:string; logo:string; signature?:string; signerName?:string; signerRole:string; seal?:string; notice?:string;
+  office:string; logo:string; signature?:string; signerName?:string; signerRole:string; seal?:string; notice?:string; nocDetails?:{purpose:string;shipmentHtml?:string};
 }) {
   const printDate = date.split("-").reverse().join("/");
-  return `<!doctype html><html lang="en"><meta charset="utf-8"><title>Letter of Certification</title>
-  <style>${styles}</style><body><main>
+  const title = nocDetails ? "No Objection Certificate" : "Letter of Certification";
+  return `<!doctype html><html lang="en"><meta charset="utf-8"><title>${title}</title>
+  <style>${styles}</style><body><main${nocDetails ? ' class="noc"' : ""}>
     <header><img src="${logo}" alt="Banglacraft"><div>
       <div class="names">
         <div lang="bn"><strong>বাংলাক্রাফট</strong><small>বাংলাদেশ হস্তশিল্প প্রস্তুতকারক ও রপ্তানিকারক সমিতি</small></div>
@@ -45,8 +58,10 @@ export function letterCertificateHtml({
     </div></header>
     <div class="meta"><span>${escape(reference)}</span><time datetime="${escape(date)}">Date: ${escape(printDate)}</time></div>
     ${notice ? `<p class="notice">${escape(notice)}</p>` : ""}
-    <h1>${escape(recipient || "To Whom It May Concern:")}</h1>
+    <h1>${nocDetails ? title : escape(recipient || "To Whom It May Concern:")}</h1>
     <p class="member"><strong>${escape(company)}</strong> · Membership ID ${escape(serial)}</p>
+    ${nocDetails?.purpose ? `<h2>${escape(nocDetails.purpose)}</h2>` : ""}
+    ${nocDetails?.shipmentHtml || ""}
     <p class="prose">${escape(prose)}</p>
     <footer>
       <div class="closing"><p>Thanks &amp; Regards</p><p>Sincerely Yours</p></div>
