@@ -5,7 +5,7 @@ import QRCode from "qrcode";
 import { chromium } from "playwright-core";
 import { mail } from "./auth";
 import { cashIncentiveCertificateHtml, fitCashIncentiveCertificate } from "./cash-incentive-certificate-layout";
-import { cashPaymentState, gatewayCertificateKinds, nocAttachmentApplication, titles } from "./catalog";
+import { cashPaymentState, certificatePaymentState, gatewayCertificateKinds, nocAttachmentApplication, titles } from "./catalog";
 import { type PortalRequest, InputError, appOrigin, check, isoDate, query, reference, transaction } from "./db";
 import { escapeCertificateText as escape, fitMembershipCertificate, membershipCertificateHtml } from "./membership-certificate-layout";
 import { audit, createMember, emailUpdate } from "./workflow";
@@ -41,7 +41,7 @@ async function signers(row: PortalRequest, {preview = false,client,includeBytes 
   }
   const kind = row.kind;
   // Officers record their signatures after payment for these services.
-  if (row.state===cashPaymentState && await uploadedSigningActive(client)) return {seal};
+  if ([cashPaymentState,certificatePaymentState].includes(row.state) && await uploadedSigningActive(client)) return {seal};
   // Approvals and renewals already pending at activation keep their configured signers.
   if (testing()) return {};
   const names = kind === "noc" ? process.env.NOC_SIGNERS || "secretary" : kind === "membership" || kind === "renewal" || kind === "cash-incentive" ? "both" :

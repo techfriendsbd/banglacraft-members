@@ -2,7 +2,7 @@ import Link from "next/link";
 import { Download, ShieldCheck } from "lucide-react";
 import { certificateName, certificateSigningProblem, certificateSigningReady } from "../../lib/certificates";
 import {
-  cardTestAmount, cashPaymentState, documents, gatewayCertificateKinds, legacyMembershipFields, legacyOriginFields, membershipActivities, membershipActivityLabel, membershipExports,
+  cardTestAmount, cashPaymentState, certificatePaymentState, documents, gatewayCertificateKinds, legacyMembershipFields, legacyOriginFields, membershipActivities, membershipActivityLabel, membershipExports,
   membershipProductionFields, membershipProducts, membershipSignatureLabel, moneyLabel, requestSections, titles, type Field,
 } from "../../lib/catalog";
 import { hasRole, isoDate, reference, requestOpen, type Account, type PortalRequest } from "../../lib/db";
@@ -12,8 +12,8 @@ import { requestDetails } from "../../lib/read-model";
 import { needsTwoSigners, uploadedSigningActive } from "../../lib/staff-signing";
 import { stageFor } from "../../lib/workflow";
 import { Status } from "./common";
-import { ActionForm, AwaitIssuance, CheckoutForm } from "./forms";
-import { MembershipStatusUpdates } from "./membership-status-updates";
+import { ActionForm, CheckoutForm } from "./forms";
+import { LiveRequestStatus } from "./live-request-status";
 import { OfficePaymentDialog } from "./office-payment-dialog";
 import { CheckField, FormField } from "./form-validation";
 import { SupportingDocuments, type SupportingGroup } from "./attachment-viewer";
@@ -96,7 +96,7 @@ async function CertificateCheckout({ details }: { details:Awaited<ReturnType<typ
     return <p className="muted">Your payment is being reviewed. Check this request for updates.</p>;
   }
   if (checkout?.stage === "created") {
-    return <p className="muted"><AwaitIssuance/>An online payment is in progress.</p>;
+    return <p className="muted">An online payment is in progress.</p>;
   }
   const method = checkoutMethod(row.id,row.kind);
   if (!method || !await certificateSigningReady(row)) {
@@ -140,7 +140,6 @@ async function MembershipIssuance({ row, account }: {row:PortalRequest;account:A
   const signingProblem = await certificateSigningProblem(row);
   const canRetry = staff ? hasRole(account,"operator","approver") : account.kind !== "guest";
   return <div className="notice">
-    {(!staff || !signingProblem) && <AwaitIssuance/>}
     <div role="status"><strong>Membership approved.</strong>{" "}
       {staff ? signingProblem || "The membership certificate is pending issuance."
         : "Your certificate is pending issuance. We’ll email your member ID and download instructions when it’s ready."}
@@ -164,7 +163,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
   const publicApplication = account.kind==="guest";
   const requestPath = publicApplication ? "/portal/application" : "/portal/request";
   const cashIncentive = row.kind==="cash-incentive";
-  const paymentDue = row.state==="payment" || row.state===cashPaymentState;
+  const paymentDue = ["payment",cashPaymentState,certificatePaymentState].includes(row.state);
   const letter = row.kind==="letter";
   const noc = row.kind==="noc";
   const gatewayCertificate = gatewayCertificateKinds.includes(row.kind);
@@ -208,10 +207,9 @@ export function RecordView({ details, account, sandboxOutcome }: {
         <Link className="btn btn-outline" href="/portal/cart">View Cash Incentive cart</Link>}</div></div>
     {enquirySent && <p className="notice" role="status">Your enquiry was sent to the Secretariat.</p>}
     {applicantMembership && <span className="visually-hidden" role="status">{paidMembership && row.state==="reviewer" ? "Operator verification complete. Reviewer is the current step." : ""}</span>}
-    {applicantMembership && process.env.REDIS_URL && ["payment","operator","reviewer","approver"].includes(row.state) &&
-      <MembershipStatusUpdates id={row.id} guest={publicApplication}/>}
+    <LiveRequestStatus id={row.id} state={row.state} guest={publicApplication}/>
     {certificate && <article className="notice success"><ShieldCheck size={22}/><div><strong>Certificate ready to download</strong><p><a className="text-link" href={`/api/files/${certificate.id}?type=certificate`}><Download size={17}/>Download {certificateName(certificate.kind)}</a></p></div></article>}
-    {row.state==="issuing" && (membership ? <MembershipIssuance row={row} account={account}/> : <div className="notice"><AwaitIssuance/>Approval is recorded. The certificate will appear here when it is ready.
+    {row.state==="issuing" && (membership ? <MembershipIssuance row={row} account={account}/> : <div className="notice">Approval is recorded. The certificate will appear here when it is ready.
       {!publicApplication && (!staff || hasRole(account,"operator","approver")) && <ActionForm operation="decision" base={{id:row.id,action:"retry"}} label="Retry issuance" secondary/>}</div>)}
     {publicApplication && row.state!=="draft" && <p className="notice">{membershipPayment ? "Application details saved. Use this browser to return to payment and check your status." :
       "Application received. Keep your reference and use this browser to check its status."}</p>}
@@ -219,7 +217,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
     {paidMembership && membershipReview>=0 && <section className="panel"><MembershipProgress step={membershipReview}/></section>}
     {paymentDue && !membershipPayment && <div className="panel payment-panel"><div><h2>Payment due</h2><p className="amount">৳{moneyLabel(row.amount)}</p>
       {row.kind==="renewal" && <p className="muted">Membership year ending June {row.year}</p>}
-      {gatewayCertificate && <p className="muted">The signed PDF will be available after SSLCommerz payment is verified.</p>}</div>
+      {gatewayCertificate && <p className="muted">{letter ? "Once SSLCommerz verifies your payment, the Back Office can review your request." : "The signed PDF will be available after SSLCommerz payment is verified."}</p>}</div>
       {!staff && requestOpen(row.kind) && (gatewayCertificate ? <CertificateCheckout details={details}/> :
         cashIncentive ? <Link className="btn" href="/portal/cart">View Cash Incentive cart</Link> : method ?
         <CheckoutForm method={method} id={row.id} amount={row.amount} publicApplication={publicApplication} testAmount={renewalTestAmount}

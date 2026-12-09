@@ -1,4 +1,4 @@
-import { cashPaymentState, fiscalYear, gatewayCertificateKinds } from "./catalog";
+import { cashPaymentState, certificatePaymentState, fiscalYear, gatewayCertificateKinds } from "./catalog";
 import { type Account, type PortalRequest, check, hasRole, idString, manualTesting, mayRead, query, restricted } from "./db";
 
 export const recent = (account: Account) => query<PortalRequest>(`select id,kind,state,created_at,updated_at,amount,year from requests
@@ -42,21 +42,21 @@ export async function officeQueue(account: Account, mode: string, page: number) 
   const roles = account.roles.filter(role => ["operator","reviewer","approver"].includes(role));
   if (hasRole(account,"admin","vendor") && !roles.includes("operator")) roles.push("operator");
   return query(`select r.id,r.state,r.kind,r.created_at,r.updated_at,r.amount,r.year,
-      case when r.state='cash-payment' or ($1 and r.kind='cash-incentive') then null else coalesce(c.name,r.data->>'company') end as company,
+      case when r.state in ('cash-payment',$6) or ($1 and r.kind='cash-incentive') then null else coalesce(c.name,r.data->>'company') end as company,
       coalesce((select p.stage from request_payments p where p.request_id=r.id and p.stage in ('recorded','reviewed','risk review','refund due','duplicate') order by p.created_at desc limit 1),'') as payment_state
     from requests r left join companies c on c.id=r.company_id
     where r.state<>'draft' and (
-      ($3='all' and r.state<>'cash-payment' and (not $1 or r.kind<>'cash-incentive' or r.state in ('approver','payment','issuing','issued','declined')))
+      ($3='all' and r.state not in ('cash-payment',$6) and (not $1 or r.kind<>'cash-incentive' or r.state in ('approver','payment','issuing','issued','declined')))
       or (r.state=any($2) and (not $1 or r.kind<>'cash-incentive' or r.state='approver'))
       or (r.state='issuing' and 'operator'=any($2) and (not $1 or r.kind<>'cash-incentive'))
       or exists (select 1 from request_payments p where p.request_id=r.id and (
-        (p.stage='recorded' and (not $1 or r.kind<>'cash-incentive')
+        (p.stage='recorded' and r.state<>$6 and (not $1 or r.kind<>'cash-incentive')
           and ('reviewer'=any($2) or ('operator'=any($2) and $3='all')))
-        or ('approver'=any($2) and p.stage in ('reviewed','risk review','refund due','duplicate'))))
+        or ('approver'=any($2) and (p.stage='risk review' or (r.state<>$6 and p.stage in ('reviewed','refund due','duplicate'))))))
       or (r.state='payment' and r.kind<>all($5::text[]) and 'operator'=any($2) and (not $1 or r.kind<>'cash-incentive') and not exists
         (select 1 from request_payments p where p.request_id=r.id and (p.stage in ('recorded','reviewed','risk review')
           or (r.kind in ('cash-incentive','membership') and p.active_online))))
-    ) order by r.updated_at desc limit 30 offset $4`,[restricted(account,"cash-incentive"),roles,mode,(page-1)*30,gatewayCertificateKinds]);
+    ) order by r.updated_at desc limit 30 offset $4`,[restricted(account,"cash-incentive"),roles,mode,(page-1)*30,gatewayCertificateKinds,certificatePaymentState]);
 }
 export type RequestAuditEntry = {
   id: string; action: string; role: string; actor: string | null; created_at: Date;
@@ -66,23 +66,34 @@ export type RequestAuditEntry = {
   };
 };
 
-export async function requestDetails(account: Account, value: string) {
+export async function requestAccess(account: Account, value: string) {
   const id = idString(value);
   const [row] = await query<PortalRequest>(`select r.*, exists(select 1 from accounts a where a.id=r.account_id and a.kind='guest') as guest_application
     from requests r where r.id=$1`,[id]);
   check(row,"Request not found.",404);
-  const paymentOnly = row.state === cashPaymentState && hasRole(account,"approver");
+  const certificatePayment = row.state === certificatePaymentState;
+  const paymentOnly = (row.state === cashPaymentState || certificatePayment) && hasRole(account,"approver");
   check(paymentOnly || mayRead(account,row),"Request not found.",404);
-  if (paymentOnly || restricted(account,row.kind)) {
-    check(hasRole(account,"approver") && ["approver","payment",cashPaymentState,"issuing","issued","declined"].includes(row.state),"Request not found.",404);
-    const safe: PortalRequest = { id:row.id,account_id:"",company_id:null,kind:row.kind,state:row.state,amount:row.amount,year:row.year,created_at:row.created_at,updated_at:row.updated_at,
-      data:{}, summary:{ fob:row.summary.fob,ceiling:row.summary.ceiling,review:row.summary.review }, signature:null };
+  const limited = paymentOnly || restricted(account,row.kind);
+  if (limited) {
+    check(hasRole(account,"approver") && ["approver","payment",cashPaymentState,certificatePaymentState,"issuing","issued","declined"].includes(row.state),"Request not found.",404);
     const payments = await query(`select rp.id,rp.stage,rp.channel,rp.amount,p.gateway_test_amount
       from request_payments rp join payments p on p.id=rp.id
-      where rp.request_id=$1 and rp.stage in ('reviewed','risk review','duplicate')`,[row.id]);
+      where rp.request_id=$1 and rp.stage=any($2::text[])`,[row.id,certificatePayment ? ["risk review"] : ["reviewed","risk review","duplicate"]]);
     if (paymentOnly) check(payments.length,"Request not found.",404);
-    return { row:safe,assets:[],timeline:[],payments,certificate:null,limited:true };
+    return { row,limited,payments };
   }
+  return { row,limited,payments:[] };
+}
+
+export async function requestDetails(account: Account, value: string) {
+  const {row,limited,payments:limitedPayments} = await requestAccess(account,value);
+  if (limited) {
+    const safe: PortalRequest = { id:row.id,account_id:"",company_id:null,kind:row.kind,state:row.state,amount:row.amount,year:row.year,created_at:row.created_at,updated_at:row.updated_at,
+      data:{}, summary:{ fob:row.summary.fob,ceiling:row.summary.ceiling,review:row.summary.review }, signature:null };
+    return { row:safe,assets:[],timeline:[],payments:limitedPayments,certificate:null,limited };
+  }
+  const id = row.id;
   const [assets,timeline,payments,cert] = await Promise.all([
     query<{id:string;category:string;name:string;mime:string}>("select id,category,name,mime from assets where request_id=$1 order by created_at,id",[id]),
     query<RequestAuditEntry>(`select a.id,a.action,a.role,a.created_at,

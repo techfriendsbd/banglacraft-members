@@ -3,9 +3,10 @@
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 
-export function MembershipStatusUpdates({ id, guest }: { id: string; guest: boolean }) {
+export function RequestStatusUpdates({ id, guest = false, realtime }: { id: string; guest?: boolean; realtime: boolean }) {
   const router = useRouter();
   useEffect(() => {
+    // Share the deployed membership socket route with the other request types.
     const url = new URL(`/ws/membership-status/${id}`, window.location.origin);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     url.searchParams.set("view", guest ? "guest" : "account");
@@ -36,7 +37,11 @@ export function MembershipStatusUpdates({ id, guest }: { id: string; guest: bool
       };
       socket.onclose = ({ code }) => {
         ready = false;
-        if (stopped || code === 1008) return;
+        if (stopped) return;
+        if (code === 1008) {
+          refresh();
+          return;
+        }
         retry = window.setTimeout(connect, retryDelay);
         retryDelay = Math.min(retryDelay * 2, 15000);
       };
@@ -46,12 +51,12 @@ export function MembershipStatusUpdates({ id, guest }: { id: string; guest: bool
       if (document.visibilityState === "visible") refresh();
     }
 
-    retry = window.setTimeout(connect, 0);
+    if (realtime) retry = window.setTimeout(connect, 0);
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("focus", onVisibility);
     const fallback = window.setInterval(() => {
       if (!ready || Date.now() - lastRefresh >= 60000) onVisibility();
-    }, 15000);
+    }, 5000);
     return () => {
       stopped = true;
       socket?.close();
@@ -60,6 +65,6 @@ export function MembershipStatusUpdates({ id, guest }: { id: string; guest: bool
       window.removeEventListener("focus", onVisibility);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [guest,id,router]);
+  }, [guest,id,realtime,router]);
   return null;
 }

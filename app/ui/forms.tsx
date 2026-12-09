@@ -455,7 +455,7 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
     finally { submitting.current = false; setPending(undefined); }
   }
   const submitLabel = staff ? "Save staff changes" : kind==="enquiry" ? "Send enquiry" : correction ? "Resubmit request" :
-    cashDeclaration ? "Add to Cash Incentive cart" : joiningPayment || kind==="renewal" ? "Continue to payment" : "Submit request";
+    cashDeclaration ? "Add to Cash Incentive cart" : joiningPayment || kind==="renewal" || kind==="letter" ? "Continue to payment" : "Submit request";
   const formActions = <>
     <Notice error={error}/>{saved && <div className="notice" role="status">{saved}</div>}
     {savedId.current && !id && error && <p><a className="text-link" href={`${requestPath}/${savedId.current}/edit`}>Reopen saved draft</a></p>}

@@ -1,11 +1,11 @@
 import type { PoolClient } from "pg";
 import { hashPassword, mail, mailConfigured, temporaryPassword, validEmail } from "./auth";
 import {
-  cashExporterDeclaration, cashFeeBand, cashPaymentState, defaultTariff, defaultTariffEffective, documents, fiscalYear, forms, gatewayCertificateFees, goodsFields, legacyMembershipFields, legacyOriginFields,
+  cashExporterDeclaration, cashFeeBand, cashPaymentState, certificatePaymentState, defaultTariff, defaultTariffEffective, documents, fiscalYear, forms, gatewayCertificateFees, goodsFields, legacyMembershipFields, legacyOriginFields,
   annualMembershipDues, membershipExports, membershipJoiningFee, membershipProducts, nocAttachmentApplication, requestSections, secretariatEmail, titles, type Field,
 } from "./catalog";
 import { hasMembershipAttachment, membershipRowHasData, type MembershipAttachment } from "./membership-validation";
-import { publishMembershipHandoff } from "./membership-realtime";
+import { queueRequestUpdate } from "./request-realtime";
 import { canManageCashFees, cashDeclarationThreshold } from "./cash-settings";
 import { decimalPattern, documentError, documentLimit, documentMime, signatureLimit, validDate } from "./field-validation";
 import { feeBandValidation } from "./action-validation";
@@ -14,7 +14,7 @@ import { requestFieldIssues } from "./request-validation";
 import { openMembershipApplication } from "./read-model";
 import { needsTwoSigners, recordDecisionSigner, recordRenewalSigners, uploadedSigningActive } from "./staff-signing";
 import {
-  type Account, type PortalRequest, InputError, appOrigin, check, checkField, checkFields, hasRole, idString, isoDate, mayRead,
+  type Account, type PortalRequest, InputError, verifiedCertificatePayment, appOrigin, check, checkField, checkFields, hasRole, idString, isoDate, mayRead,
   query, reference, requestOpen, restricted, transaction,
 } from "./db";
 
@@ -38,6 +38,7 @@ async function lookup(client: PoolClient, id: unknown) {
 export async function audit(client: PoolClient, row: PortalRequest, actor: Account | undefined, role: string, action: string, detail: object = {}) {
   await client.query("insert into audit(request_id,company_id,actor,role,action,detail) values($1,$2,$3,$4,$5,$6)",
     [row.id,row.company_id,actor?.id,role,action,JSON.stringify(detail)]);
+  queueRequestUpdate(client,row.id);
 }
 async function notice(client: PoolClient, row: PortalRequest, message: string, staff = false) {
   if (staff) {
@@ -197,7 +198,8 @@ export async function submit(account: Account, body: Record<string, unknown>) {
     const attachments = documents[row.kind]?.length ? await requestAttachments(client,row.id) : [];
     const data = clean(row.kind,row.data,true,{attachments});
     Object.assign(data,requestHistory(row.kind,row.data));
-    let amount = row.kind === "membership" ? membershipJoiningFee : row.kind === "renewal" ? annualMembershipDues : 0;
+    const letterFee = row.kind === "letter" ? gatewayCertificateFees.get("letter") : undefined;
+    let amount = row.kind === "membership" ? membershipJoiningFee : row.kind === "renewal" ? annualMembershipDues : letterFee ?? 0;
     let signature = row.signature;
     let summary = row.kind === "noc" ? {} : row.summary;
     const cash = row.kind === "cash-incentive";
@@ -237,7 +239,11 @@ export async function submit(account: Account, body: Record<string, unknown>) {
     const year = row.kind === "membership" || row.kind === "renewal" ? fiscalYear() : row.year;
     const previouslyPaid = row.state === "corrections" && row.kind === "membership" &&
       (await client.query("select 1 from payments where request_id=$1 and stage='credited'", [row.id])).rowCount;
-    const state = cash ? cashAlreadyPaid ? "operator" : cashPaymentState : amount && !previouslyPaid ? "payment" : "operator";
+    let state = cash ? cashAlreadyPaid ? "operator" : cashPaymentState : amount && !previouslyPaid ? "payment" : "operator";
+    if (letterFee) {
+      const paid = row.state === "corrections" && await verifiedCertificatePayment(client,row.id,letterFee);
+      state = paid ? "operator" : certificatePaymentState;
+    }
     await client.query(`update requests set data=$2,amount=$3,year=$4,signature=$5,
       submitted_at=case when kind='cash-incentive' then now() end,
       submitted_data=case when kind='cash-incentive' then $2::jsonb end,
@@ -245,7 +251,7 @@ export async function submit(account: Account, body: Record<string, unknown>) {
       [row.id,data,amount,previouslyPaid ? row.year : year,signature,summary]);
     const enquiry = row.kind === "enquiry";
     await transition(client,row,state,account,account.kind,"Submitted",{
-      ...(signature ? { signature } : {}), ...(["payment",cashPaymentState].includes(state) ? { amount } : {}),
+      ...(signature ? { signature } : {}), ...(["payment",cashPaymentState,certificatePaymentState].includes(state) ? { amount } : {}),
       ...(enquiry ? { enquirySent:true } : {}),
     });
     if (state === "operator") await notice(client,row,enquiry ? "A new general enquiry is ready for intake." : "A new request is ready for intake.",true);
@@ -358,7 +364,10 @@ export async function updateRequest(account: Account, body: Record<string, unkno
       summary = {...summary,nocPurpose,prose};
     }
     const certificateFee = gatewayCertificateFees.get(row.kind);
-    if (row.state === "approver" && certificateFee) {
+    if (row.kind === "letter" && certificateFee) {
+      check(row.amount === certificateFee && await verifiedCertificatePayment(client,row.id,certificateFee),
+        "Verified online payment is required before review can proceed.",409);
+    } else if (row.state === "approver" && certificateFee) {
       amount = certificateFee;
       state = "payment";
     }
@@ -410,9 +419,6 @@ export async function updateRequest(account: Account, body: Record<string, unkno
     if (row.kind === "membership" && state === "issuing") await notice(client,row,"Your membership application was approved.");
     return { row,state };
   });
-  if (result.row.kind === "membership" && result.row.state !== result.state) {
-    await publishMembershipHandoff(result.row.id);
-  }
   if (result.state === "payment") await emailUpdate(result.row,"Payment requested",
     result.row.kind === "cash-incentive" ? "/portal/cart" : undefined);
   if (result.state === "corrections") await emailUpdate(result.row,"Corrections requested");
@@ -484,12 +490,14 @@ export async function feeVersions(account: Account) {
 }
 export async function creditRequest(client: PoolClient, paymentId: string, row: PortalRequest, actor?: Account, test = false) {
   const cashIntake = row.kind === "cash-incentive" && row.state === cashPaymentState;
-  const state = row.kind === "membership" || cashIntake ? "operator" : "issuing";
+  const letterIntake = row.kind === "letter" && row.state === certificatePaymentState;
+  const state = row.kind === "membership" || cashIntake || letterIntake ? "operator" : "issuing";
   const signers = row.kind==="renewal" && state==="issuing" ? await recordRenewalSigners(client,row) : undefined;
   await transition(client,row,state,actor,test ? "test" : actor ? "approver" : "gateway",test ? "Test payment confirmed" : "Payment verified",
     {payment:paymentId,amount:row.amount,...(signers ? {signers} : {})});
   if (row.kind === "membership") await notice(client,row,"A paid membership application is ready for intake.",true);
   if (cashIntake) await notice(client,row,"A paid Cash Incentive application is ready for intake.",true);
+  if (letterIntake) await notice(client,row,"A paid Letter of Certification request is ready for intake.",true);
   await notice(client,row,"Payment has been verified.");
   return state === "issuing";
 }

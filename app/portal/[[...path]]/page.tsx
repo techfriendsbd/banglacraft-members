@@ -1,3 +1,4 @@
+import { LiveRequestStatus } from "../../ui/live-request-status";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { Bell, Building2, ClipboardList, Download, FileCheck2, HandCoins, Layers3, LockKeyhole, Search, ShieldCheck, UsersRound } from "lucide-react";
@@ -364,7 +365,7 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
     if (!id || id==="status") return <Heading title="Payment status unavailable" sub="Open your request to see the latest verified payment status."/>;
     const { row } = await requestDetails(account,id);
     return <><Heading title="Payment status" sub="Check the request for the latest verified result."/><div className="panel">
-      <Status value={row.state}/><p>Request {reference(row.id)} · ৳{moneyLabel(row.amount)}</p><Link className="btn" href={`/portal/request/${row.id}`}>View request</Link></div></>;
+      <LiveRequestStatus id={row.id} state={row.state}/><Status value={row.state}/><p>Request {reference(row.id)} · ৳{moneyLabel(row.amount)}</p><Link className="btn" href={`/portal/request/${row.id}`}>View request</Link></div></>;
   }
   notFound();
 }

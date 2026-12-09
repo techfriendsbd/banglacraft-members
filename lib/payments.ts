@@ -3,9 +3,10 @@ import type { PoolClient } from "pg";
 import { appOrigin, check, checkField, checkFields, hasRole, idString, InputError, isoDate, manualTesting, mayRead, reference, requestOpen, restricted, transaction, query, type Account, type PortalRequest } from "./db";
 import { actionFieldIssues } from "./action-validation";
 import { mail, mailConfigured, rateLimit, validEmail } from "./auth";
-import { cardTestAmount, cashPaymentState, gatewayCertificateKinds, secretariatEmail, titles } from "./catalog";
+import { cardTestAmount, cashPaymentState, certificatePaymentState, gatewayCertificateKinds, secretariatEmail, titles } from "./catalog";
 import { certificateSigningReady } from "./certificates";
 import { audit, creditRequest } from "./workflow";
+import { queueRequestUpdate } from "./request-realtime";
 
 type Payment = {
   id: string; request_id: string | null; checkout_company_id: string | null;
@@ -206,6 +207,17 @@ async function createCheckout(client: PoolClient, account: Account, selection: A
   }
   return payment;
 }
+async function updateOnlineAttempt(tran: string, previousStage: "created" | "started", stage: string,
+  checkout?: Awaited<ReturnType<typeof hostedCheckout>>) {
+  await transaction(async client => {
+    const {rows} = await client.query<{request_id:string}>(`with updated as (
+      update payments set stage=$3,actors=coalesce($4::jsonb,actors)
+      where gateway_id=$1 and stage=$2 returning id
+    ) select rp.request_id from updated join request_payments rp on rp.id=updated.id`,
+    [tran,previousStage,stage,checkout ? JSON.stringify(checkout) : null]);
+    for (const row of rows) queueRequestUpdate(client,row.request_id);
+  });
+}
 export async function startPayment(account: Account, body: Record<string, unknown>) {
   const config = gateway();
   check(config,"Online payment is currently unavailable. Try again later.",503);
@@ -237,7 +249,7 @@ export async function startPayment(account: Account, body: Record<string, unknow
   const details = company?.profile || attempt.row.data;
   const phone = String(details.phone || "").replace(/[^0-9+]/g,"");
   if (!phone) {
-    await query("update payments set stage='failed' where gateway_id=$1 and stage='created'",[attempt.tran]);
+    await updateOnlineAttempt(attempt.tran,"created","failed");
     check(false,"Ask the office to add a telephone number to your profile before paying online.",409);
   }
   const payload = new URLSearchParams({
@@ -249,11 +261,10 @@ export async function startPayment(account: Account, body: Record<string, unknow
   });
   try {
     const checkout = await hostedCheckout(config,payload,attempt.cardChannel);
-    await query("update payments set stage='started',actors=$2 where gateway_id=$1 and stage='created'",
-      [attempt.tran,JSON.stringify(checkout)]);
+    await updateOnlineAttempt(attempt.tran,"created","started",checkout);
     return { path:checkout.url };
   } catch {
-    await query("update payments set stage='failed' where gateway_id=$1 and stage='created'",[attempt.tran]);
+    await updateOnlineAttempt(attempt.tran,"created","failed");
     check(false,"The gateway could not start payment. Try again later.",502);
   }
 }
@@ -262,7 +273,8 @@ async function lockCoveredRequests(client: PoolClient, paymentId: string) {
   return (await client.query<CoveredRequest>(`select r.*,p.amount as allocated from request_payments p
     join requests r on r.id=p.request_id where p.id=$1 order by r.id for update of r`,[paymentId])).rows;
 }
-const awaitingPayment = (row: PortalRequest) => row.state === "payment" || row.kind === "cash-incentive" && row.state === cashPaymentState;
+const awaitingPayment = (row: PortalRequest) => row.kind === "letter" ? row.state === certificatePaymentState :
+  row.state === "payment" || row.kind === "cash-incentive" && row.state === cashPaymentState;
 async function payable(client: PoolClient, payment: Payment, rows: CoveredRequest[]) {
   if (!rows.length || rows.some(row => !awaitingPayment(row) || row.amount !== row.allocated) ||
     rows.reduce((sum,row) => sum+row.allocated,0) !== payment.amount) return false;
@@ -305,7 +317,7 @@ async function checkFailedCheckout(config: NonNullable<ReturnType<typeof gateway
     .then(response => response.ok ? response.json() : null).catch(() => null);
   if (result?.APIConnect !== "DONE" || result.tran_id !== tran || result.sessionkey !== attempt.actors.session) return;
   if (result.status === "FAILED" || result.status === "CANCELLED") {
-    await query("update payments set stage=$2 where id=$1 and stage='started'",[attempt.id,result.status.toLowerCase()]);
+    await updateOnlineAttempt(tran,"started",result.status.toLowerCase());
   }
 }
 

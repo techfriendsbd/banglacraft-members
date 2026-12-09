@@ -20,7 +20,7 @@ export default async function ServicePage({ params }: {params:Promise<{kind:stri
       {documents[kind]?.length ? <><h3>Supporting documents</h3><ul className="checklist">{documents[kind].map(doc=><li key={doc.key}>{doc.label}</li>)}</ul></> : null}</>}</section>
     <aside className="panel"><h2>Before you start</h2><p>Sign in with an active Banglacraft membership and keep your annual dues current.</p>
       {kind === "cash-incentive" && <p>The portal uses your authorized signature on file. You can add or replace it through Update Profile. Add each application to the Cash Incentive cart. The portal calculates a charge for each application from its declared net FOB. Pay the cart total to send the selected applications to Banglacraft for review.</p>}
-      {fee && <p>The service fee is ৳{moneyLabel(fee)}. Pay through SSLCommerz after approval to download the signed PDF.</p>}
+      {fee && <p>The service fee is ৳{moneyLabel(fee)}. {kind==="letter" ? "After submitting the form, pay through SSLCommerz to send your request to the Back Office for review. Download the signed PDF once your request is approved." : "Pay through SSLCommerz after approval to download the signed PDF."}</p>}
       {requestOpen(kind) ? <Link className="btn" href={`/portal/new/${kind}`}>Sign in to request</Link> :
         <p className="notice">Online requests for this service are currently unavailable.</p>}</aside></div>
   </div></PublicFrame>;

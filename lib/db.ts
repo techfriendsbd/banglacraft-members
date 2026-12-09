@@ -1,8 +1,9 @@
+import { publishRequestUpdates, takeRequestUpdates } from "./request-realtime";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { sql } from "drizzle-orm";
 import { Pool, type PoolClient, type QueryResultRow } from "pg";
 import { signatureLimit } from "./field-validation";
-import { cashPaymentState, defaultTariff, defaultTariffEffective, fiscalYear, gatewayCertificateFees } from "./catalog";
+import { cashPaymentState, certificatePaymentState, defaultTariff, defaultTariffEffective, fiscalYear, gatewayCertificateFees } from "./catalog";
 
 const globalDb = globalThis as typeof globalThis & { banglacraftPool?: Pool };
 const pool = globalDb.banglacraftPool ??= new Pool({ max: 12, connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 5000 });
@@ -231,12 +232,39 @@ export function migrate() {
         jsonb_build_object('version',id,'previousBandCount',27,'bandCount',${defaultTariff.length}::int)
       from restored
     `);
+    await tx.execute(sql`update requests set state=${certificatePaymentState} where state='letter-payment'`);
+    // Move unpaid certificates from the former review-first workflow back to member payment.
+    await tx.execute(sql`
+      with fee(kind,amount) as (
+        values ${sql.join([["letter",gatewayCertificateFees.get("letter")!]].map(([kind,amount])=>sql`(${kind}::text,${amount}::int)`),sql`, `)}
+      ), unpaid as (
+        select r.id,r.state,fee.amount from requests r join fee on fee.kind=r.kind
+        where r.state in ('operator','reviewer','approver','payment','issuing')
+          and not exists (select 1 from certificates where request_id=r.id)
+          and not exists (select 1 from payments where request_id=r.id and amount=fee.amount
+            and channel='online' and stage='credited' and gateway_id is not null and settled_at is not null)
+        for update of r
+      ), awaiting_payment as (
+        update requests r set state=${certificatePaymentState},amount=unpaid.amount,summary=r.summary-'review',updated_at=now()
+        from unpaid where r.id=unpaid.id
+        returning r.id,r.company_id,r.account_id,r.amount,unpaid.state as previous_state
+      ), reset_signing as (
+        delete from request_signers where request_id in (select id from awaiting_payment)
+      ), history as (
+        insert into audit(request_id,company_id,role,action,detail)
+        select id,company_id,'system','Payment required before review',
+          jsonb_build_object('fromState',previous_state,'toState',${certificatePaymentState}::text,'amount',amount)
+        from awaiting_payment
+      )
+      insert into notifications(account_id,request_id,message)
+      select account_id,id,'Pay the Letter of Certification fee to send your request to the Back Office for review.' from awaiting_payment
+    `);
     // A document approved under the former free workflow may still be waiting for issuance.
     await tx.execute(sql`
       with awaiting_payment as (
         update requests r set state='payment',amount=fee.amount,updated_at=now()
         from (values ${sql.join([...gatewayCertificateFees].map(([kind,amount])=>sql`(${kind}::text,${amount}::int)`),sql`, `)}) as fee(kind,amount)
-        where r.kind=fee.kind and r.state='issuing' and r.amount=0
+        where r.kind=fee.kind and r.kind<>'letter' and r.state='issuing' and r.amount=0
         returning r.id,r.company_id,r.account_id,r.amount
       ), history as (
         insert into audit(request_id,company_id,role,action,detail)
@@ -255,17 +283,21 @@ export async function query<T extends QueryResultRow = QueryResultRow>(statement
 export async function transaction<T>(work: (client: PoolClient) => Promise<T>) {
   await migrate();
   const client = await pool.connect();
+  let result: T;
+  let updates: Set<string> | undefined;
   try {
     await client.query("begin");
-    const result = await work(client);
+    result = await work(client);
     await client.query("commit");
-    return result;
   } catch (error) {
     await client.query("rollback");
     throw error;
   } finally {
+    updates = takeRequestUpdates(client);
     client.release();
   }
+  await publishRequestUpdates(updates);
+  return result;
 }
 
 export const staffingRoles = ["vendor","admin","operator","reviewer","approver"] as const;
@@ -288,8 +320,14 @@ export const restricted = (account: Account, kind: string) => kind === "cash-inc
   (account.office === "president" || (account.office !== "secretary" && hasRole(account,"approver") &&
     !hasRole(account,"operator","reviewer","admin","vendor")));
 export function mayRead(account: Account, request: PortalRequest) {
-  return account.kind === "staff" ? !isSuperAdmin(account) && !["draft",cashPaymentState].includes(request.state) :
+  return account.kind === "staff" ? !isSuperAdmin(account) && !["draft",cashPaymentState,certificatePaymentState].includes(request.state) :
     request.account_id === account.id || (account.company_id !== null && account.company_id === request.company_id);
+}
+export async function verifiedCertificatePayment(client: PoolClient, id: string, amount: number) {
+  if (amount <= 0) return false;
+  const paid = await client.query(`select 1 from payments where request_id=$1 and channel='online'
+    and stage='credited' and amount=$2 and gateway_id is not null and settled_at is not null`,[id,amount]);
+  return paid.rows.length > 0;
 }
 export function reference(id: string) { return `BC-${id.slice(0, 8).toUpperCase()}`; }
 export function isoDate(date = new Date()) {

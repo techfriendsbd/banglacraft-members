@@ -1,5 +1,7 @@
 import { currentAccount, currentGuestAccount } from "../../../../../lib/auth";
-import { idString, InputError, portalAccountAllowed, query } from "../../../../../lib/db";
+import { InputError, portalAccountAllowed } from "../../../../../lib/db";
+
+import { requestAccess } from "../../../../../lib/read-model";
 
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const headers = { "Cache-Control": "private, no-store" };
@@ -7,18 +9,16 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   const view = new URL(request.url).searchParams.get("view");
   if (view !== "guest" && view !== "account") return denied();
 
-  let id: string;
+  const account = await (view === "guest" ? currentGuestAccount() : currentAccount());
+  if (!account || (view === "account" && (account.must_change || !portalAccountAllowed(account)))) return denied();
+
   try {
-    id = idString((await params).id);
+    const {row} = await requestAccess(account,(await params).id);
+    if (view === "guest" && (row.kind !== "membership" || row.account_id !== account.id)) return denied();
   } catch (error) {
-    if (error instanceof InputError) return denied();
+    if (error instanceof InputError && error.status === 404) return denied();
     throw error;
   }
 
-  const account = await (view === "guest" ? currentGuestAccount() : currentAccount());
-  if (!account || (view === "account" &&
-      (account.kind !== "applicant" || account.must_change || !portalAccountAllowed(account)))) return denied();
-
-  const [membership] = await query("select id from requests where id=$1 and account_id=$2 and kind='membership'", [id,account.id]);
-  return membership ? new Response(null, { status: 204, headers }) : denied();
+  return new Response(null, { status: 204, headers });
 }

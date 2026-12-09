@@ -1,6 +1,8 @@
 export const gatewayCertificateFees = new Map([["letter",1000],["origin",1000],["noc",500]]);
 export const gatewayCertificateKinds = [...gatewayCertificateFees.keys()];
 
+export const certificatePaymentState = "certificate-payment";
+
 export const services = [
   { key: "cash-incentive", name: "Cash Incentive Certificate", bn: "নগদ সহায়তা সনদ", description: "Apply for certification of export proceeds and locally sourced inputs.", icon: "coins" },
   { key: "origin", name: "Certificate of Origin", bn: "উৎপত্তি সনদ", description: "Request a GSP Form A certificate for an export shipment.", icon: "globe" },
@@ -162,7 +164,7 @@ export const titles: Record<string, string> = {
 export const cashPaymentState = "cash-payment";
 export const statuses: Record<string, string> = {
   draft: "Draft", operator: "Submitted", reviewer: "Under Review", approver: "Under Review",
-  corrections: "Needs Corrections", payment: "Awaiting Payment", [cashPaymentState]: "Awaiting Payment", issuing: "Under Review",
+  corrections: "Needs Corrections", payment: "Awaiting Payment", [cashPaymentState]: "Awaiting Payment", [certificatePaymentState]: "Awaiting Payment", issuing: "Under Review",
   issued: "Issued", completed: "Completed", declined: "Declined", refund: "Refund pending",
 };
 export const maximumFeeBands = 120;
