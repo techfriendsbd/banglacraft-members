@@ -1304,12 +1304,14 @@ test("Cash Incentive charges each application before routing the exact paid cart
     serial:"0001",file:{name:"synthetic.png",mimeType:"image/png",buffer:png},
   }});
   expect(profileImage.status(),await profileImage.text()).toBe(200);
+  const longAddress = Array.from({length:10},(_,index)=>
+    `Building ${index+1}, Sample Handicraft Export Business Park, Dhaka, Bangladesh.`).join("\n");
   const data = {
-    exporter:"Sample Loom Studio",exporterAddress:"Dhaka",buyer:"CONFIDENTIAL BUYER",buyerAddress:"Private buyer address",
+    exporter:"Sample Loom Studio",exporterAddress:longAddress,buyer:"CONFIDENTIAL BUYER",buyerAddress:"Private buyer address",
     bank:"CONFIDENTIAL BANK",bankAddress:"Private bank address",contract:"PO-1",contractDate:"2026-07-05",contractValue:"263.49",
     invoice:"INV1",invoiceDate:"2026-07-06",invoiceValue:"263.49",invoiceQuantity:"5 pcs",shipmentDate:"2026-07-07",destination:"Port",
     goods:"Woven mats",goodsQuantity:"5 pcs",goodsValue:"263.49",inputs:"Jute",inputQuantity:"10 kg",inputValue:"1200",
-    suppliers:"Private supplier",exp:"EXP-1",expDate:"2026-07-07",expValue:"263.49",proceeds:"263.49",proceedsDate:"2026-07-08",
+    suppliers:`Private supplier\n${longAddress}`,exp:"EXP-1",expDate:"2026-07-07",expValue:"263.49",proceeds:"263.49",proceedsDate:"2026-07-08",
     prc:"PRC-1",prcDate:"2026-07-09",fob:"263.49",
   };
   const forwarding = twoPageAttachment(1100000);
@@ -1390,7 +1392,11 @@ test("Cash Incentive charges each application before routing the exact paid cart
   await forwardingPreview.getByRole("button",{name:"Close preview"}).click();
   const preview = await operator.request.get(base+`/api/files/${id}?type=preview`);
   expect(preview.status(),await preview.text().then(s=>s.slice(0,100))).toBe(200);
-  await testInfo.attach("Cash Incentive review copy",{body:await preview.body(),contentType:"application/pdf"});
+  expect(preview.headers()["content-disposition"]).toBe("attachment; filename*=UTF-8''"+
+    encodeURIComponent(`Cash Incentive Review Copy - ${cashReference(id)}.pdf`));
+  const previewPdf = await preview.body();
+  expect(execFileSync("pdfinfo",["-"],{input:previewPdf,encoding:"utf8"})).toMatch(/^Pages:\s+1$/m);
+  await testInfo.attach("Cash Incentive review copy",{body:previewPdf,contentType:"application/pdf"});
   await operator.getByRole("button",{name:"Cash Incentive review PDF"}).click();
   const reviewCopy = operator.getByRole("dialog");
   await expect(reviewCopy.getByRole("img",{name:"PDF page 1"})).toBeVisible();
@@ -1420,6 +1426,12 @@ test("Cash Incentive charges each application before routing the exact paid cart
   const { rows:[requestRow] } = await db.query("select state,signature from requests where id=$1",[id]);
   expect(requestRow.state).toBe("issued");
   expect(requestRow.signature).toBe(submitted.signature);
+  const {rows:[issued]} = await db.query("select document from certificates where request_id=$1",[id]);
+  expect(execFileSync("pdfinfo",["-"],{input:issued.document,encoding:"utf8"})).toMatch(/^Pages:\s+1$/m);
+  await page.goto(request);
+  const download = page.waitForEvent("download");
+  await page.getByRole("link",{name:"Download Cash Incentive Certificate"}).click();
+  expect((await download).suggestedFilename()).toBe(`Cash Incentive Certificate - ${cashReference(id)}.pdf`);
   await api(operator.request,"decision",{id:second,action:"advance",fob:"1000.01"});
   await api(reviewer.request,"decision",{id:second,action:"advance"});
   await api(president.request,"decision",{id:second,action:"advance"});

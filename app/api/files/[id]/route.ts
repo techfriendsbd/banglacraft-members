@@ -1,6 +1,6 @@
 import { requireAccount, requireGuestAccount } from "../../../../lib/auth";
 import { cashPreview, certificateName } from "../../../../lib/certificates";
-import { check, idString, InputError, mayRead, query, restricted, type PortalRequest } from "../../../../lib/db";
+import { check, idString, InputError, mayRead, query, reference, restricted, type PortalRequest } from "../../../../lib/db";
 
 function file(bytes: Buffer, type: string, name: string, inline = false, options?: { headers: Record<string,string>; status?: number }) {
   return new Response(new Uint8Array(bytes),{ status:options?.status, headers:{
@@ -33,13 +33,13 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     if (kind === "preview") {
       const [row] = await query<PortalRequest>("select * from requests where id=$1",[id]);
       check(row && row.kind === "cash-incentive" && row.signature && mayRead(account,row) && !restricted(account,row.kind),"Document not found.",404);
-      return file(await cashPreview(row),"application/pdf","Cash Incentive Review Copy.pdf",preview);
+      return file(await cashPreview(row),"application/pdf",`Cash Incentive Review Copy - ${reference(row.id)}.pdf`,preview);
     }
     if (kind === "certificate") {
-      const [record] = await query(`select c.company_id,c.kind,r.account_id from certificates c left join requests r on r.id=c.request_id where c.id=$1`,[id]);
+      const [record] = await query(`select c.company_id,c.kind,c.request_id,r.account_id from certificates c left join requests r on r.id=c.request_id where c.id=$1`,[id]);
       check(record && !restricted(account,record.kind) && (account.kind === "staff" || account.company_id === record.company_id || account.id === record.account_id),"Certificate not found.",404);
       const [asset] = await query("select document from certificates where id=$1",[id]);
-      return file(asset.document,"application/pdf",certificateName(record.kind)+".pdf");
+      return file(asset.document,"application/pdf",`${certificateName(record.kind)} - ${reference(record.request_id ?? id)}.pdf`);
     }
     const [asset] = await query(`select a.company_id,a.name,a.mime,r.id,r.kind,r.state,r.account_id,octet_length(a.content) as size
       from assets a left join requests r on r.id=a.request_id where a.id=$1`,[id]);

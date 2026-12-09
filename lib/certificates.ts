@@ -4,6 +4,7 @@ import type { PoolClient } from "pg";
 import QRCode from "qrcode";
 import { chromium } from "playwright-core";
 import { mail } from "./auth";
+import { cashIncentiveCertificateHtml, fitCashIncentiveCertificate } from "./cash-incentive-certificate-layout";
 import { cashPaymentState, gatewayCertificateKinds, nocAttachmentApplication, titles } from "./catalog";
 import { type PortalRequest, InputError, appOrigin, check, isoDate, query, reference, transaction } from "./db";
 import { escapeCertificateText as escape, fitMembershipCertificate, membershipCertificateHtml } from "./membership-certificate-layout";
@@ -67,11 +68,8 @@ header{display:flex;justify-content:space-between;align-items:center;gap:16px;pa
 header img{width:66px;height:66px;object-fit:contain}header strong{display:block;font:700 26pt Georgia,serif;color:#17392e}
 h1{text-align:center;font:700 20pt Georgia,serif;margin:12px 0}.meta{display:flex;justify-content:space-between;gap:12px}
 table{border-collapse:collapse;width:100%;table-layout:fixed}td,th{padding:5px 7px;border:1px solid #bac7bd;text-align:left;vertical-align:top;overflow-wrap:anywhere}th{background:#f1f4ed;width:36%}
-.sign{display:flex;justify-content:space-between;margin-top:16px;align-items:end;gap:12px}.sign img,.exporter img{display:block;max-width:110px;height:43px;object-fit:contain}
-.exporter{text-align:right;margin:4px 0 7px;break-inside:avoid}.exporter img{margin-left:auto}.prose{white-space:pre-wrap;overflow-wrap:anywhere}.cash{font-size:9pt}
-.cash h1{font:700 14pt 'Noto Sans Bengali',sans-serif}.cash td,.cash th{padding:3px 6px}.cash p{margin:4px 0}.cash .exporter img{height:30px}
-.cash .declaration,.cash .sign,.cash .template-notice{break-inside:avoid}
-.cash .template-notice{border:1px solid #bac7bd;padding:5px 7px;margin-top:10px;text-align:center}
+.sign{display:flex;justify-content:space-between;margin-top:16px;align-items:end;gap:12px}.sign img{display:block;max-width:110px;height:43px;object-fit:contain}
+.prose{white-space:pre-wrap;overflow-wrap:anywhere}
 .watermark{border:1px solid #a24a30;background:#fff3e7;text-align:center;color:#813319;font-weight:bold;padding:5px;margin:5px 0}
 .origin .origin-top{display:flex;align-items:end;justify-content:space-between;margin:10px 0;padding-bottom:8px;border-bottom:2px solid #254838}
 .origin .origin-top h1{text-align:left;margin:0;font-size:24pt}.origin .form-type{background:#e9f0e9;padding:6px 12px;font-weight:bold}
@@ -84,11 +82,22 @@ table{border-collapse:collapse;width:100%;table-layout:fixed}td,th{padding:5px 7
 .noc .goods th{width:auto}.noc tr,.noc .sign{break-inside:avoid}.noc .document-date{white-space:nowrap}`;
 const office = "Fare Diya Complex (3rd Floor), 11/8/E, Free School Street, Panthapath, Dhaka-1205";
 async function markup(row: PortalRequest, company: { name:string; serial:string; profile:Record<string,string>; category:string }, certId:string, issue:string, preview = false, client?: PoolClient) {
+  const { secretary,president,seal } = await signers(row,{preview,client,includeBytes:true});
+  if (row.kind === "cash-incentive") {
+    const statement = "select mime,content from assets where id=$1";
+    const [asset] = client ? (await client.query<{ mime:string; content:Buffer }>(statement,[row.signature])).rows : await query<{ mime:string; content:Buffer }>(statement,[row.signature]);
+    check(asset,"The submitted signature is unavailable.",409);
+    const logo = dataUrl("image/webp",await readFile("public/brand/cash-certificate-logo.webp"));
+    return cashIncentiveCertificateHtml({
+      row,reference:String(row.summary.reference || reference(row.id)),date:issue,office,logo,
+      signatureDate:isoDate(row.submitted_at || row.created_at),exporterSignature:dataUrl(asset.mime,asset.content),
+      secretary,president,seal,notice:preview ? "REVIEW COPY" : testing() ? "SYNTHETIC TEST DOCUMENT" : undefined,preview,
+    });
+  }
   const item = row.data;
   const pick = (...keys: string[]) => keys.map(key => String(item[key] ?? "")).filter(Boolean).join(" · ");
   const pair = (key: string, value: unknown) => `<tr><th>${escape(key)}</th><td>${escape(value)}</td></tr>`;
   const table = (rows: string[]) => "<table>"+rows.join("")+"</table>";
-  const { secretary,president,seal } = await signers(row,{preview,client,includeBytes:true});
   const testPlaceholders = testing() && !secretary && !president;
   const signing = `<div class="sign">${secretary || testPlaceholders ? `<span>${img(secretary,"Secretary’s signature")}Secretary</span>` : ""}${img(seal,"Banglacraft seal")}${president || (testPlaceholders && row.kind!=="noc") ? `<span>${img(president,"President’s signature")}President</span>` : ""}</div>`;
   const logo = dataUrl("image/png",await readFile("public/brand/logo.png"));
@@ -103,30 +112,6 @@ async function markup(row: PortalRequest, company: { name:string; serial:string;
       category:company.category,serial:company.serial,issuedOn:issue,expiresOn:`${row.year}-06-30`,
       logo,qr,secretary,president,seal,watermark:testing() ? "SYNTHETIC TEST DOCUMENT" : undefined,
     });
-  } else if (row.kind === "cash-incentive") {
-    const statement = "select mime,content from assets where id=$1";
-    const [asset] = client ? (await client.query<{ mime:string; content:Buffer }>(statement,[row.signature])).rows : await query<{ mime:string; content:Buffer }>(statement,[row.signature]);
-    check(asset,"The submitted signature is unavailable.",409);
-    const signature = dataUrl(asset.mime,asset.content);
-    const signatureDate = isoDate(row.submitted_at || row.created_at);
-    const sig = `<div class="exporter">${img(signature,"Exporter’s authorized signature")}রপ্তানিকারকের স্বাক্ষর ও তারিখ · ${signatureDate}</div>`;
-    const declaration = row.submitted_data?.cashExporterDeclaration || "রপ্তানিকারকের ঘোষণা। উপরে প্রদত্ত তথ্য এবং স্থানীয় উপকরণ ও সরবরাহকারীর বিবরণ সঠিক।";
-    body = `<main class="cash">${header}${watermark}${date}<h1>নগদ সহায়তার সনদপত্র</h1>${table([
-      pair("১। রপ্তানিকারক প্রতিষ্ঠানের নাম ও ঠিকানা",pick("exporter","exporterAddress")),
-      pair("২। রপ্তানি চুক্তি বা ঋণপত্র",pick("contract","contractDate","contractValue")),
-      pair("৩। বিদেশি ক্রেতার নাম ও ঠিকানা",pick("buyer","buyerAddress")),
-      pair("৪। বিদেশি ক্রেতার ব্যাংক",pick("bank","bankAddress")),
-      pair("৫। ইনভয়েস নম্বর, তারিখ, পরিমাণ ও মূল্য",pick("invoice","invoiceDate","invoiceQuantity","invoiceValue")),
-      pair("৬। স্থানীয় উপকরণ ও সরবরাহকারী",pick("inputs","inputQuantity","inputValue","suppliers")),
-      pair("৭। রপ্তানি পণ্যের বিবরণ",pick("goods","goodsQuantity","goodsValue")),
-      pair("৮। জাহাজীকরণের তারিখ ও গন্তব্য",pick("shipmentDate","destination")),
-      pair("৯। ইএক্সপি নম্বর, তারিখ ও মূল্য",pick("exp","expDate","expValue")),
-      pair("১০। প্রত্যাবাসিত রপ্তানিমূল্য",pick("proceeds","proceedsDate")),
-      pair("১১। প্রত্যাবাসিত রপ্তানিমূল্যের সনদ",pick("prc","prcDate")),
-      pair("১২। নিট এফওবি মূল্য (USD)",row.summary.fob || pick("fob")),
-    ])}<div class="declaration">${sig}<p>${escape(declaration)}</p>${sig}
-    <p>রপ্তানীকারকের উপরোক্ত ঘোষণাদির যথার্থতা যাচাইয়ান্তে সঠিক পাওয়া গিয়াছে, ঘোষণা মোতাবেক সঠিক মূল্যে সংগৃহীত উৎপাদন উপকরণাদি সঠিক পরিমাণ ব্যবহারের মাধ্যমে উৎপাদিত হাতে তৈরী পণ্য রপ্তানী করা হইয়াছে। ঘোষিত রপ্তানীমূল্য যুক্তিযুক্ত ও বিদ্যমান আন্তর্জাতিক বাজার মূল্যের সঙ্গে সংগতিপূর্ণ পাওয়া গিয়াছে এবং বিদেশী ক্রেতার যথার্থতা/বিশ্বাসযোগ্যতা সম্পর্কেও নিশ্চিত হওয়া গিয়াছে। প্রত্যাবাসিত মূল্যের অনুকূলে উপরোক্ত রপ্তানীকারককে নগদ সহায়তা প্রদানের জন্য সুপারিশ করা হইল।</p></div>${preview ? "" : signing}
-    <p class="template-notice">কোন প্রকার ঘষামাজা, কাটাছেঁড়া, বা সংশোধন করা হইলে এই প্রত্যয়নপত্র বাতিল বলিয়া গণ্য হইবে।</p></main>`;
   } else if (row.kind === "origin") {
     const cell = (label:string, value:string) => `<div class="origin-cell"><b>${escape(label)}</b>${escape(value)}</div>`;
     const grid = (...cells:string[]) => `<div class="origin-row">${cells.join("")}</div>`;
@@ -174,15 +159,17 @@ async function markup(row: PortalRequest, company: { name:string; serial:string;
         `<p>The applicant will process the raw materials and return the finished or processed goods to the beneficiary. No letter of credit is involved and no payment is due for the materials.</p>
         <p>Banglacraft has no objection to releasing these raw materials under bond on a free-of-cost, returnable basis.</p>`}${signing}</main>`;
   }
-  return `<!doctype html><html lang="${row.kind === "cash-incentive" ? "bn" : "en"}"><meta charset="utf-8"><style>${styles}</style><body>${body}</body></html>`;
+  return `<!doctype html><html lang="en"><meta charset="utf-8"><style>${styles}</style><body>${body}</body></html>`;
 }
-async function render(html: string, landscape: boolean) {
+async function render(html: string, kind: string) {
+  const landscape = kind === "membership" || kind === "renewal";
   const browser = await chromium.launch({ executablePath:process.env.CHROMIUM_PATH || undefined, args:["--disable-dev-shm-usage"] });
   try {
     const page = await browser.newPage();
     await page.route("**/*",route => route.abort());
     await page.setContent(html,{ timeout:10000 });
     if (landscape) await fitMembershipCertificate(page);
+    if (kind === "cash-incentive") await fitCashIncentiveCertificate(page);
     const margin = landscape ? undefined : {top:"10mm",bottom:"10mm",left:"12mm",right:"12mm"};
     return await page.pdf({format:"A4",landscape,printBackground:true,margin});
   } finally { await browser.close(); }
@@ -204,7 +191,7 @@ export async function issue(id: string) {
     check(company,"Membership record unavailable.",409);
     const key = randomUUID();
     const issued = isoDate();
-    const pdf = await render(await markup(row,company,key,issued,false,client),isMember);
+    const pdf = await render(await markup(row,company,key,issued,false,client),row.kind);
     await client.query("insert into certificates(id,request_id,company_id,kind,company_name,serial,issued_on,expires_on,document) values($1,$2,$3,$4,$5,$6,$7,$8,$9)",
       [key,row.id,company.id,row.kind,company.name,company.serial,issued,isMember ? `${row.year}-06-30` : null,pdf]);
     if (row.kind === "renewal") await client.query("update memberships set paid_through=greatest(paid_through,$2) where company_id=$1",[company.id,row.year]);
@@ -226,7 +213,7 @@ export async function issue(id: string) {
 }
 export async function cashPreview(row: PortalRequest) {
   const submitted = row.submitted_data ? { ...row,data:row.submitted_data,summary:{} } : row;
-  return render(await markup(submitted,{ name:"",serial:"",profile:{},category:"" },"",isoDate(row.submitted_at || row.created_at),true),false);
+  return render(await markup(submitted,{ name:"",serial:"",profile:{},category:"" },"",isoDate(row.submitted_at || row.created_at),true),row.kind);
 }
 export async function issueRequests(ids: string[]) {
   for (const id of ids) {
