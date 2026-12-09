@@ -1707,7 +1707,11 @@ test("Letter of Certification requires verified payment before Back Office revie
   await expect(page.getByText("After submitting the form, pay through SSLCommerz",{exact:false})).toBeVisible();
   await page.goto("/portal/new/letter");
   await expect(page.getByText("Service Charge BDT 1000",{exact:true})).toBeVisible();
-  await page.getByLabel("Purpose").selectOption("Other");
+  await page.getByLabel("Purpose").selectOption("Event");
+  await page.getByLabel("Representative name").fill("Rafiq Example");
+  await page.getByLabel("Representative title").fill("Export Director");
+  await page.getByLabel("Passport details").fill("Bangladeshi Passport No. ZX0098765");
+  await page.getByLabel("Event and destination").fill("Regional Textile Expo, Kuala Lumpur");
   await page.getByLabel("Reason in your own words").fill("Synthetic request to confirm association membership.");
   await page.getByRole("button",{name:"Continue to payment"}).click();
   await expect(page).toHaveURL(/\/portal\/request\/[a-f0-9-]+$/);
@@ -1725,7 +1729,31 @@ test("Letter of Certification requires verified payment before Back Office revie
   await expect(page).toHaveURL(base+path);
   await expect(page.getByText("Submitted",{exact:true})).toBeVisible();
   await expect(page.getByRole("heading",{name:"Payment due"})).toHaveCount(0);
-  const draft = "This letter certifies the membership of the synthetic craft business.";
+  await db.query("update companies set profile=profile||jsonb_build_object('address',$2::text) where id=(select company_id from requests where id=$1)",
+    [id,"5 Sample Craft Lane, Dhaka"]);
+  const {rows:[operator]} = await db.query<Account>("select * from accounts where staff_username='STAFF002'");
+  const previousOllama = process.env.OLLAMA_URL;
+  process.env.OLLAMA_URL = "http://ollama.test";
+  const closing = "Banglacraft would appreciate any assistance extended in connection with this visit.";
+  mock.method(globalThis,"fetch",(input:URL, init:RequestInit)=>{
+    expect(input.href).toBe("http://ollama.test/api/generate");
+    expect(init.body).not.toContain("ZX0098765");
+    return Promise.resolve(Response.json({response:closing}));
+  });
+  try {
+    await updateRequest(operator,{id,action:"draft-letter"});
+  } finally {
+    mock.restoreAll();
+    if (previousOllama === undefined) delete process.env.OLLAMA_URL;
+    else process.env.OLLAMA_URL = previousOllama;
+  }
+  await office.reload();
+  const draftField = office.getByLabel("English letter draft");
+  const draft = await draftField.inputValue();
+  expect(draft).toContain("Rafiq Example, Export Director (passport details: Bangladeshi Passport No. ZX0098765)");
+  expect(draft).toContain("Regional Textile Expo, Kuala Lumpur");
+  expect(draft).toContain("5 Sample Craft Lane, Dhaka");
+  expect(draft).toContain(closing);
   await api(office.request,"decision",{id,action:"advance",reference:"TEST-LETTER",prose:draft});
   await api(office.request,"decision",{id,action:"advance"});
   await page.reload();
