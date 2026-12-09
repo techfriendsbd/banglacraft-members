@@ -11,6 +11,7 @@ import {
 } from "../../lib/catalog";
 import type { PortalRequest } from "../../lib/db";
 import { hasMembershipAttachment } from "../../lib/membership-validation";
+import { nocGoodsColumns } from "../../lib/noc-goods";
 import { actionFieldIssues } from "../../lib/action-validation";
 import { decimalPattern, documentError, documentMime, type FieldIssue } from "../../lib/field-validation";
 import { requestFieldIssues } from "../../lib/request-validation";
@@ -46,6 +47,12 @@ function actionValues(operation:string, data:FormData, base?:Record<string,strin
   if (operation==="fees" && data.has("ceiling")) {
     const charges = data.getAll("charge");
     values.bands = data.getAll("ceiling").map((ceiling,index)=>[ceiling,charges[index]]);
+  }
+  if (operation==="decision" && data.has("nocGoodsEdited")) {
+    const columns = nocGoodsColumns.map(({key})=>({key,cells:data.getAll(`nocGoods-${key}`)}));
+    values.nocGoods = columns[0].cells.map((_,index)=>Object.fromEntries(columns.map(({key,cells})=>[key,cells[index]])));
+    for (const {key} of columns) delete values[`nocGoods-${key}`];
+    delete values.nocGoodsEdited;
   }
   return values;
 }

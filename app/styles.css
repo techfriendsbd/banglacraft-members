@@ -259,6 +259,8 @@ body:has(.attachment-dialog[open]){overflow:hidden}
 .notifications li a{margin-left:auto}
 .goods-group{margin:0 0 14px;padding:12px;border:1px solid var(--line);border-radius:8px;min-width:0}
 .goods-group legend{font-weight:700;padding:0 5px}
+.noc-goods-table input{min-width:7rem}
+.noc-goods-table td:first-child input{min-width:13rem}
 .upload-field{min-width:0}
 .request-form>.panel .section-heading h2 svg{margin-right:6px}
 .membership-application{max-width:1080px}

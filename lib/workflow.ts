@@ -9,6 +9,7 @@ import { queueRequestUpdate } from "./request-realtime";
 import { canManageCashFees, cashDeclarationThreshold } from "./cash-settings";
 import { decimalPattern, documentError, documentLimit, documentMime, signatureLimit, validDate } from "./field-validation";
 import { feeBandValidation } from "./action-validation";
+import { cleanNocGoods, nocGoodsLimit } from "./noc-goods";
 import { generateNocDraft } from "./noc-draft";
 import { requestFieldIssues } from "./request-validation";
 import { openMembershipApplication } from "./read-model";
@@ -319,7 +320,7 @@ export async function updateRequest(account: Account, body: Record<string, unkno
         const data = clean(row.kind,body.data,true,{previous:row.data,attachments});
         const changes = Object.keys({ ...row.data,...data }).filter(key => JSON.stringify(row.data[key]) !== JSON.stringify(data[key]));
         await client.query(`update requests set data=$2,updated_at=now(),
-          summary=case when $3 then summary-'nocPurpose'-'prose' else summary end where id=$1`,[row.id,data,row.kind==="noc" && changes.length>0]);
+          summary=case when $3 then summary-'nocPurpose'-'prose'-'nocGoods' else summary end where id=$1`,[row.id,data,row.kind==="noc" && changes.length>0]);
         await audit(client,row,account,role,"Request details edited",{ fields: changes, before: Object.fromEntries(changes.map(key => [key,row.data[key]])), after: Object.fromEntries(changes.map(key => [key,data[key]])) });
       } else {
         check(row.kind === "letter" && process.env.OLLAMA_URL,"The drafting service is unavailable.",503);
@@ -385,6 +386,11 @@ export async function updateRequest(account: Account, body: Record<string, unkno
         ...(nocPurpose && nocPurpose.length<=160 ? [] : [{name:"nocPurpose",message:"Enter the reviewed NOC purpose in up to 160 characters."}]),
         ...(prose && prose.length<=4000 ? [] : [{name:"prose",message:"Enter the reviewed NOC text in up to 4,000 characters."}]),
       ]);
+      if (editable && body.nocGoods !== undefined) {
+        check(row.data.nocMode === nocAttachmentApplication && Array.isArray(body.nocGoods) &&
+          body.nocGoods.length <= nocGoodsLimit,"Check the goods table before continuing.",400);
+        summary = {...summary,nocGoods:JSON.stringify(cleanNocGoods(body.nocGoods))};
+      }
       summary = {...summary,nocPurpose,prose};
     }
     const certificateFee = gatewayCertificateFees.get(row.kind);

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import QRCode from "qrcode";
 import { chromium } from "playwright-core";
+import { nocGoodsColumns, readNocGoods } from "./noc-goods";
 import { mail } from "./auth";
 import { letterCertificateHtml } from "./letter-certificate-layout";
 import { cashIncentiveCertificateHtml, fitCashIncentiveCertificate } from "./cash-incentive-certificate-layout";
@@ -141,7 +142,13 @@ async function markup(row: PortalRequest, company: { name:string; serial:string;
     };
     if (row.kind === "letter") return letterCertificateHtml(letter);
     const purpose = String(row.summary.nocPurpose || "");
-    if (item.nocMode === nocAttachmentApplication) return letterCertificateHtml({...letter,nocDetails:{purpose}});
+    if (item.nocMode === nocAttachmentApplication) {
+      const rows = readNocGoods(row.summary.nocGoods);
+      const shipmentHtml = rows.length ? `<h2>Description of goods</h2><table><thead><tr>
+        ${nocGoodsColumns.map(({label})=>`<th>${escape(label)}</th>`).join("")}</tr></thead>
+        <tbody>${rows.map(goods=>`<tr>${nocGoodsColumns.map(({key})=>`<td>${escape(goods[key])}</td>`).join("")}</tr>`).join("")}</tbody></table>` : undefined;
+      return letterCertificateHtml({...letter,nocDetails:{purpose,shipmentHtml}});
+    }
 
     const applicant = pick("exporter","exporterAddress");
     const dated = (key:string,dateKey:string) => `${escape(item[key])}${item[dateKey] ? ` · <span class="document-date">${escape(item[dateKey])}</span>` : ""}`;

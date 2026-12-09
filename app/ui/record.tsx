@@ -1,9 +1,11 @@
+import { nocGoodsColumns, readNocGoods } from "../../lib/noc-goods";
+import { NocGoodsFields } from "./noc-goods-fields";
 import Link from "next/link";
 import { Download, ShieldCheck } from "lucide-react";
 import { certificateName, certificateSigningProblem, certificateSigningReady } from "../../lib/certificates";
 import {
   cardTestAmount, cashPaymentState, certificatePaymentState, documents, gatewayCertificateKinds, legacyMembershipFields, legacyOriginFields, membershipActivities, membershipActivityLabel, membershipExports,
-  membershipProductionFields, membershipProducts, membershipSignatureLabel, moneyLabel, requestSections, titles, type Field,
+  membershipProductionFields, membershipProducts, membershipSignatureLabel, moneyLabel, nocAttachmentApplication, requestSections, titles, type Field,
 } from "../../lib/catalog";
 import { hasRole, isoDate, reference, requestOpen, type Account, type PortalRequest } from "../../lib/db";
 import { displayFormDate } from "../../lib/field-validation";
@@ -166,6 +168,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
   const paymentDue = ["payment",cashPaymentState,certificatePaymentState].includes(row.state);
   const letter = row.kind==="letter";
   const noc = row.kind==="noc";
+  const nocGoods = noc ? readNocGoods(row.summary.nocGoods) : [];
   const gatewayCertificate = gatewayCertificateKinds.includes(row.kind);
   const membership = row.kind==="membership";
   const supportingGroups: SupportingGroup[] = cashIncentive ? [
@@ -231,6 +234,8 @@ export function RecordView({ details, account, sandboxOutcome }: {
     {allowed && <section className="panel decision-panel"><div className="section-heading"><div><h2>Review and decide</h2><p>Current stage · {row.state}</p></div>
       {!limited && row.state!=="approver" && <Link className="btn btn-outline" href={`/portal/request/${row.id}/edit`}>Edit request details</Link>}</div>
       {row.state==="approver" && needsTwoSigners(row.kind) && <SigningReviewAction row={row}/>}
+      {row.state==="approver" && nocGoods.length>0 && <div className="table-scroll"><table><caption>Reviewed goods table</caption><thead><tr>{nocGoodsColumns.map(({key,label})=><th key={key} scope="col">{label}</th>)}</tr></thead>
+            <tbody>{nocGoods.map((row,index)=><tr key={index}>{nocGoodsColumns.map(({key})=><td key={key}>{row[key]}</td>)}</tr>)}</tbody></table></div>}
       <ActionForm operation="decision" base={{id:row.id,action:"advance"}} label={row.state==="approver" ? "Approve" : row.state==="operator" ? "Send to Reviewer" : "Send to Approver"}>
         {row.kind==="cash-incentive" && row.state==="operator" && <FormField label="Verified net FOB (USD)" required name="fob" inputMode="decimal" defaultValue={String(row.summary.fob || row.data.fob || "")}/>}
         {row.guest_application && row.state==="approver" && <CheckField name="confirmEmail" required>
@@ -243,6 +248,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
         {noc && row.state!=="approver" && <>
           <FormField label="NOC purpose" name="nocPurpose" maxLength={160} required defaultValue={String(row.summary.nocPurpose || "")} key={String(row.summary.nocPurpose || "")}/>
           <FormField label="English NOC draft" as="textarea" rows={7} name="prose" maxLength={4000} required defaultValue={String(row.summary.prose || "")} key={String(row.summary.prose || "")}/>
+          {row.data.nocMode === nocAttachmentApplication && <NocGoodsFields key={String(row.summary.nocGoods || "")} initial={nocGoods}/>}
         </>}
       </ActionForm>
       {row.kind==="letter" && row.state!=="approver" && process.env.OLLAMA_URL && <ActionForm operation="decision" base={{id:row.id,action:"draft-letter"}} label="Generate draft with Ollama" secondary/>}
@@ -284,7 +290,8 @@ export function RecordView({ details, account, sandboxOutcome }: {
           <div className="record-section"><h3>Earlier application details</h3><DetailFields fields={earlierFields} data={row.data}/></div>}
         {Array.isArray(row.data.lines) && <><h3>Goods lines</h3><ul>{row.data.lines.map((line,index)=><li key={index}>{[line.description,line.hs,line.quantity,line.unit,line.unitValue].join(" · ")}</li>)}</ul>{row.data.rounding && <div className="notice">Goods line total {String(row.data.rounding)} differs from the invoice total.</div>}</>}
         {staff && letter && row.summary.prose && <><h3>Letter draft · {row.summary.reference}</h3><p className="pre-line">{row.summary.prose}</p></>}
-        {staff && noc && row.summary.prose && <><h3>{row.summary.nocPurpose}</h3><p className="pre-line">{row.summary.prose}</p></>}
+        {staff && noc && row.summary.prose && <><h3>{row.summary.nocPurpose}</h3><p className="pre-line">{row.summary.prose}</p>
+</>}
         {row.kind==="renewal" && <p>Annual membership dues for the year ending June {row.year}.</p>}
         {supportingGroups.length>0 && <><h3>Supporting documents</h3><SupportingDocuments groups={supportingGroups}/></>}
       </section>

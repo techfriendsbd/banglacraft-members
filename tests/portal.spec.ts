@@ -1667,6 +1667,7 @@ test("NOC drafting reads a signed application and scans after verified online pa
   const endpoint = process.env.NOC_OLLAMA_URL;
   process.env.NOC_OLLAMA_URL = "http://localhost:11434";
   const draft = {nocPurpose:"Craft exhibition display",prose:"Banglacraft has no objection to the proposed display in synthetic application 419358."};
+  const goods = [{description:"Synthetic craft samples",hsCode:"0001.20",quantity:"12 kg",unitValue:"EUR 2.00/kg",totalValue:"EUR 24.00"}];
   const generate = mock.method(globalThis,"fetch",(input:URL, init:RequestInit) => {
     expect(input.href).toBe("http://localhost:11434/api/generate");
     const body = JSON.parse(String(init.body));
@@ -1675,7 +1676,7 @@ test("NOC drafting reads a signed application and scans after verified online pa
     expect(attachments[0].text.match(/Synthetic statement 419358/g)).toHaveLength(2);
     expect(attachments[1].text).toContain("Synthetic statement 419358");
     expect(attachments[2].text).toContain("Synthetic statement 419358");
-    return Promise.resolve(Response.json({response:JSON.stringify(draft)}));
+    return Promise.resolve(Response.json({response:JSON.stringify({...draft,goods})}));
   });
   try {
     await expect(updateRequest(operator,{id,action:"draft-noc"})).resolves.toMatchObject({issuing:false});
@@ -1690,14 +1691,24 @@ test("NOC drafting reads a signed application and scans after verified online pa
   await expect(office.getByLabel("NOC purpose")).toHaveValue(draft.nocPurpose);
   await expect(office.getByLabel("English NOC draft")).toHaveValue(draft.prose);
   await expect(page.getByText(draft.prose,{exact:true})).toHaveCount(0);
+  await expect(office.getByRole("textbox",{name:"HS code, row 1"})).toHaveValue("0001.20");
+  await office.getByRole("textbox",{name:"Total import value, row 1"}).fill("EUR 24.10");
+  await office.getByRole("button",{name:"Add goods row"}).click();
+  await office.getByRole("textbox",{name:"Description of goods, row 2"}).fill("Total net weight and value");
+  await office.getByRole("textbox",{name:"Quantity / net weight, row 2"}).fill("12 kg");
+  await office.getByRole("textbox",{name:"Total import value, row 2"}).fill("EUR 24.10");
   const reviewedText = "Banglacraft has no objection to the exhibition display described in application 419358.";
   await office.getByLabel("English NOC draft").fill(reviewedText);
   await office.getByRole("button",{name:"Send to Reviewer"}).click();
   await expect(office.getByRole("button",{name:"Send to Approver"})).toBeVisible();
+  await expect(office.getByRole("textbox",{name:"Total import value, row 2"})).toHaveValue("EUR 24.10");
   await api(office.request,"decision",{id,action:"advance"});
+  await office.reload();
+  await expect(office.getByRole("table",{name:"Reviewed goods table"})).toContainText("0001.20");
   await approveAndDownloadPrepaidCertificate(page,office,id,"noc",testInfo);
   const {rows:[approved]} = await db.query("select summary from requests where id=$1",[id]);
   expect(approved.summary).toMatchObject({nocPurpose:draft.nocPurpose,prose:reviewedText});
+  expect(JSON.parse(approved.summary.nocGoods)).toMatchObject([{...goods[0],totalValue:"EUR 24.10"},{description:"Total net weight and value",quantity:"12 kg",totalValue:"EUR 24.10"}]);
   await office.close();
 });
 
