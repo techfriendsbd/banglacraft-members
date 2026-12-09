@@ -57,13 +57,13 @@ Members enter their four-digit ID or verified email address and password, then e
 | `ORIGIN_SIGNERS` | Set to `secretary`, or `president` when the Secretary is absent. Certificate of Origin checkout requires that single signature and the official seal. |
 | `NOC_SIGNERS` | Defaults to `secretary`. Set to `president` when the Secretary is absent. NOC checkout requires that single signature and the official seal. |
 | `OLLAMA_URL`, `OLLAMA_MODEL` | Optional internal Ollama endpoint for assisted letter drafting. The default model name is `qwen2.5:3b`. |
-| `NOC_OLLAMA_URL`, `NOC_OLLAMA_MODEL` | Private Ollama endpoint and vision model for drafting NOCs from application attachments. The default model is `qwen2.5vl:3b`. |
+| `NOC_OLLAMA_URL`, `NOC_OLLAMA_TEXT_MODEL` | Private Ollama endpoint and text model for drafting NOCs from local PDF extraction and English/Bangla OCR. The default model is `qwen3:4b-instruct`. |
 
 Give the private signing directory and files read access for the container’s `node` group (GID 1000). Keep the configuration file readable only by the deployment administrator.
 
 A Super Admin can set the Secretary and President designations and upload their JPEG or PNG signatures under **Staff accounts**. When both officers are ready, choose **Activate uploaded signatures** on the staff list. The Secretary needs Reviewer access, the President needs Approver access, and the official seal must be configured. Keep the configured signature files available until approvals pending at activation have issued.
 
-Start the private NOC drafting service with `docker compose -f deploy/compose.ollama.yaml up -d` on the portal host after the portal network exists. Pull the model with `docker compose -f deploy/compose.ollama.yaml exec ollama ollama pull qwen2.5vl:3b` and set `NOC_OLLAMA_URL=http://ollama:11434` in the portal runtime. Back Office generates an editable draft from the signed application and attachments. Staff review the draft before approval and payment.
+Start the private NOC drafting service with `docker compose -f deploy/compose.ollama.yaml up -d` on the portal host after the portal network exists. Pull the model with `docker compose -f deploy/compose.ollama.yaml exec ollama ollama pull qwen3:4b-instruct` and set `NOC_OLLAMA_URL=http://ollama:11434` in the portal runtime. Back Office generates an editable draft from the signed application and attachments. Staff review the draft before approval and payment.
 
 The readiness route initializes the PostgreSQL schema. Import the authorized register after readiness, with the private CSV supplied on stdin. The import requires IDs 0001–0674, retains source fields, and leaves account activation and dues verification to the Secretariat. It skips already imported IDs.
 

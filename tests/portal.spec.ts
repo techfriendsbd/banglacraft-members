@@ -1624,7 +1624,7 @@ test("No Objection Certificate captures document numbers and dates separately",a
   await office.close();
 });
 
-test("NOC drafting reads a signed application and image after verified online payment",async ({page,browser},testInfo)=>{
+test("NOC drafting reads a signed application and scans after verified online payment",async ({page,browser},testInfo)=>{
   await serviceMember(page);
   await page.goto("/services/noc");
   await expect(page.getByText("The service fee is ৳500.",{exact:false})).toBeVisible();
@@ -1636,17 +1636,22 @@ test("NOC drafting reads a signed application and image after verified online pa
   await expect(page.getByLabel("Signed request letter")).toHaveAccessibleDescription("Upload this required document.");
   const pdf = twoPageAttachment(1_300_000);
   await page.getByLabel("Signed request letter").setInputFiles({name:"application.pdf",mimeType:"application/pdf",buffer:pdf});
-  await page.getByLabel("Other supporting documents").setInputFiles({name:"support.png",mimeType:"image/png",buffer:png});
+  const supportingImages = (["png","jpeg"] as const).map(format=>({
+    name:`support.${format}`,mimeType:`image/${format}`,
+    buffer:execFileSync("pdftoppm",["-f","1","-l","1","-r","250","-singlefile",`-${format}`,"-"],{input:pdf}),
+  }));
+  await page.getByLabel("Other supporting documents").setInputFiles(supportingImages);
   await page.getByRole("button",{name:"Save draft"}).click();
   await expect(page).toHaveURL(/\/portal\/request\/[a-f0-9-]+\/edit$/);
   await expect(page.getByRole("button",{name:"application.pdf"})).toBeVisible();
   await page.getByRole("button",{name:"Continue to payment"}).click();
   await expect(page).toHaveURL(/\/portal\/request\/[a-f0-9-]+$/);
   const id = page.url().split("/").at(-1)!;
-  const {rows:assets} = await db.query("select id,category,content from assets where request_id=$1 order by category",[id]);
-  expect(assets.map(asset=>asset.category)).toEqual(["request","supporting"]);
+  const {rows:assets} = await db.query("select id,category,content from assets where request_id=$1 order by category,name",[id]);
+  expect(assets.map(asset=>asset.category)).toEqual(["request","supporting","supporting"]);
   expect(assets[0].content.length).toBeLessThan(pdf.length);
-  expect(assets[1].content).toEqual(png);
+  expect(assets[1].content).toEqual(supportingImages[1].buffer);
+  expect(assets[2].content).toEqual(supportingImages[0].buffer);
 
   const office = await browser.newPage({baseURL:base});
   await staff(office,"STAFF002");
@@ -1665,18 +1670,16 @@ test("NOC drafting reads a signed application and image after verified online pa
   const generate = mock.method(globalThis,"fetch",(input:URL, init:RequestInit) => {
     expect(input.href).toBe("http://localhost:11434/api/generate");
     const body = JSON.parse(String(init.body));
-    if (body.images) {
-      expect(body.images).toEqual([png.toString("base64")]);
-      return Promise.resolve(Response.json({response:"Sample supporting image: exhibition display."}));
-    }
+    expect(body.images).toBeUndefined();
     const {attachments} = JSON.parse(body.prompt);
     expect(attachments[0].text.match(/Synthetic statement 419358/g)).toHaveLength(2);
-    expect(attachments[1].text).toBe("Sample supporting image: exhibition display.");
+    expect(attachments[1].text).toContain("Synthetic statement 419358");
+    expect(attachments[2].text).toContain("Synthetic statement 419358");
     return Promise.resolve(Response.json({response:JSON.stringify(draft)}));
   });
   try {
     await expect(updateRequest(operator,{id,action:"draft-noc"})).resolves.toMatchObject({issuing:false});
-    expect(generate.mock.callCount()).toBe(2);
+    expect(generate.mock.callCount()).toBe(1);
   } finally {
     mock.restoreAll();
     if (endpoint===undefined) delete process.env.NOC_OLLAMA_URL;
