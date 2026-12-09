@@ -3,7 +3,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { sql } from "drizzle-orm";
 import { Pool, type PoolClient, type QueryResultRow } from "pg";
 import { signatureLimit } from "./field-validation";
-import { cashPaymentState, certificatePaymentState, defaultTariff, defaultTariffEffective, fiscalYear, gatewayCertificateFees } from "./catalog";
+import { cashPaymentState, certificatePaymentState, defaultTariff, defaultTariffEffective, fiscalYear, gatewayCertificateFees, prepaidCertificateFees } from "./catalog";
 
 const globalDb = globalThis as typeof globalThis & { banglacraftPool?: Pool };
 const pool = globalDb.banglacraftPool ??= new Pool({ max: 12, connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 5000 });
@@ -236,7 +236,7 @@ export function migrate() {
     // Move unpaid certificates from the former review-first workflow back to member payment.
     await tx.execute(sql`
       with fee(kind,amount) as (
-        values ${sql.join([["letter",gatewayCertificateFees.get("letter")!]].map(([kind,amount])=>sql`(${kind}::text,${amount}::int)`),sql`, `)}
+        values ${sql.join([...prepaidCertificateFees].map(([kind,amount])=>sql`(${kind}::text,${amount}::int)`),sql`, `)}
       ), unpaid as (
         select r.id,r.state,fee.amount from requests r join fee on fee.kind=r.kind
         where r.state in ('operator','reviewer','approver','payment','issuing')
@@ -257,14 +257,14 @@ export function migrate() {
         from awaiting_payment
       )
       insert into notifications(account_id,request_id,message)
-      select account_id,id,'Pay the Letter of Certification fee to send your request to the Back Office for review.' from awaiting_payment
+      select account_id,id,'Pay the certificate fee to send your request to the Back Office for review.' from awaiting_payment
     `);
     // A document approved under the former free workflow may still be waiting for issuance.
     await tx.execute(sql`
       with awaiting_payment as (
         update requests r set state='payment',amount=fee.amount,updated_at=now()
-        from (values ${sql.join([...gatewayCertificateFees].map(([kind,amount])=>sql`(${kind}::text,${amount}::int)`),sql`, `)}) as fee(kind,amount)
-        where r.kind=fee.kind and r.kind<>'letter' and r.state='issuing' and r.amount=0
+        from (values ${sql.join([...gatewayCertificateFees].filter(([kind]) => !prepaidCertificateFees.has(kind)).map(([kind,amount])=>sql`(${kind}::text,${amount}::int)`),sql`, `)}) as fee(kind,amount)
+        where r.kind=fee.kind and r.state='issuing' and r.amount=0
         returning r.id,r.company_id,r.account_id,r.amount
       ), history as (
         insert into audit(request_id,company_id,role,action,detail)

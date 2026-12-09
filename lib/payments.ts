@@ -3,7 +3,7 @@ import type { PoolClient } from "pg";
 import { appOrigin, check, checkField, checkFields, hasRole, idString, InputError, isoDate, manualTesting, mayRead, reference, requestOpen, restricted, transaction, query, type Account, type PortalRequest } from "./db";
 import { actionFieldIssues } from "./action-validation";
 import { mail, mailConfigured, rateLimit, validEmail } from "./auth";
-import { cardTestAmount, cashPaymentState, certificatePaymentState, gatewayCertificateKinds, secretariatEmail, titles } from "./catalog";
+import { cardTestAmount, cashPaymentState, certificatePaymentState, gatewayCertificateKinds, prepaidCertificateFees, secretariatEmail, titles } from "./catalog";
 import { certificateSigningReady } from "./certificates";
 import { audit, creditRequest } from "./workflow";
 import { queueRequestUpdate } from "./request-realtime";
@@ -273,7 +273,7 @@ async function lockCoveredRequests(client: PoolClient, paymentId: string) {
   return (await client.query<CoveredRequest>(`select r.*,p.amount as allocated from request_payments p
     join requests r on r.id=p.request_id where p.id=$1 order by r.id for update of r`,[paymentId])).rows;
 }
-const awaitingPayment = (row: PortalRequest) => row.kind === "letter" ? row.state === certificatePaymentState :
+const awaitingPayment = (row: PortalRequest) => prepaidCertificateFees.has(row.kind) ? row.state === certificatePaymentState :
   row.state === "payment" || row.kind === "cash-incentive" && row.state === cashPaymentState;
 async function payable(client: PoolClient, payment: Payment, rows: CoveredRequest[]) {
   if (!rows.length || rows.some(row => !awaitingPayment(row) || row.amount !== row.allocated) ||

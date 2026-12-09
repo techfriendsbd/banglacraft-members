@@ -1,6 +1,7 @@
 export const gatewayCertificateFees = new Map([["letter",1000],["origin",1000],["noc",500]]);
 export const gatewayCertificateKinds = [...gatewayCertificateFees.keys()];
 
+export const prepaidCertificateFees = new Map([...gatewayCertificateFees].filter(([kind]) => kind === "letter" || kind === "noc"));
 export const certificatePaymentState = "certificate-payment";
 
 export const services = [

@@ -2,7 +2,7 @@ import type { PoolClient } from "pg";
 import { hashPassword, mail, mailConfigured, temporaryPassword, validEmail } from "./auth";
 import {
   cashExporterDeclaration, cashFeeBand, cashPaymentState, certificatePaymentState, defaultTariff, defaultTariffEffective, documents, fiscalYear, forms, gatewayCertificateFees, goodsFields, legacyMembershipFields, legacyOriginFields,
-  annualMembershipDues, membershipExports, membershipJoiningFee, membershipProducts, nocAttachmentApplication, requestSections, secretariatEmail, titles, type Field,
+  annualMembershipDues, membershipExports, membershipJoiningFee, membershipProducts, nocAttachmentApplication, prepaidCertificateFees, requestSections, secretariatEmail, titles, type Field,
 } from "./catalog";
 import { hasMembershipAttachment, membershipRowHasData, type MembershipAttachment } from "./membership-validation";
 import { queueRequestUpdate } from "./request-realtime";
@@ -198,8 +198,8 @@ export async function submit(account: Account, body: Record<string, unknown>) {
     const attachments = documents[row.kind]?.length ? await requestAttachments(client,row.id) : [];
     const data = clean(row.kind,row.data,true,{attachments});
     Object.assign(data,requestHistory(row.kind,row.data));
-    const letterFee = row.kind === "letter" ? gatewayCertificateFees.get("letter") : undefined;
-    let amount = row.kind === "membership" ? membershipJoiningFee : row.kind === "renewal" ? annualMembershipDues : letterFee ?? 0;
+    const prepaidFee = prepaidCertificateFees.get(row.kind);
+    let amount = row.kind === "membership" ? membershipJoiningFee : row.kind === "renewal" ? annualMembershipDues : prepaidFee ?? 0;
     let signature = row.signature;
     let summary = row.kind === "noc" ? {} : row.summary;
     const cash = row.kind === "cash-incentive";
@@ -240,8 +240,8 @@ export async function submit(account: Account, body: Record<string, unknown>) {
     const previouslyPaid = row.state === "corrections" && row.kind === "membership" &&
       (await client.query("select 1 from payments where request_id=$1 and stage='credited'", [row.id])).rowCount;
     let state = cash ? cashAlreadyPaid ? "operator" : cashPaymentState : amount && !previouslyPaid ? "payment" : "operator";
-    if (letterFee) {
-      const paid = row.state === "corrections" && await verifiedCertificatePayment(client,row.id,letterFee);
+    if (prepaidFee) {
+      const paid = row.state === "corrections" && await verifiedCertificatePayment(client,row.id,prepaidFee);
       state = paid ? "operator" : certificatePaymentState;
     }
     await client.query(`update requests set data=$2,amount=$3,year=$4,signature=$5,
@@ -388,7 +388,7 @@ export async function updateRequest(account: Account, body: Record<string, unkno
       summary = {...summary,nocPurpose,prose};
     }
     const certificateFee = gatewayCertificateFees.get(row.kind);
-    if (row.kind === "letter" && certificateFee) {
+    if (prepaidCertificateFees.has(row.kind) && certificateFee) {
       check(row.amount === certificateFee && await verifiedCertificatePayment(client,row.id,certificateFee),
         "Verified online payment is required before review can proceed.",409);
     } else if (row.state === "approver" && certificateFee) {
@@ -514,14 +514,14 @@ export async function feeVersions(account: Account) {
 }
 export async function creditRequest(client: PoolClient, paymentId: string, row: PortalRequest, actor?: Account, test = false) {
   const cashIntake = row.kind === "cash-incentive" && row.state === cashPaymentState;
-  const letterIntake = row.kind === "letter" && row.state === certificatePaymentState;
-  const state = row.kind === "membership" || cashIntake || letterIntake ? "operator" : "issuing";
+  const certificateIntake = row.state === certificatePaymentState;
+  const state = row.kind === "membership" || cashIntake || certificateIntake ? "operator" : "issuing";
   const signers = row.kind==="renewal" && state==="issuing" ? await recordRenewalSigners(client,row) : undefined;
   await transition(client,row,state,actor,test ? "test" : actor ? "approver" : "gateway",test ? "Test payment confirmed" : "Payment verified",
     {payment:paymentId,amount:row.amount,...(signers ? {signers} : {})});
   if (row.kind === "membership") await notice(client,row,"A paid membership application is ready for intake.",true);
   if (cashIntake) await notice(client,row,"A paid Cash Incentive application is ready for intake.",true);
-  if (letterIntake) await notice(client,row,"A paid Letter of Certification request is ready for intake.",true);
+  if (certificateIntake) await notice(client,row,`A paid ${titles[row.kind]} request is ready for intake.`,true);
   await notice(client,row,"Payment has been verified.");
   return state === "issuing";
 }

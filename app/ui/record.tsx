@@ -217,7 +217,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
     {paidMembership && membershipReview>=0 && <section className="panel"><MembershipProgress step={membershipReview}/></section>}
     {paymentDue && !membershipPayment && <div className="panel payment-panel"><div><h2>Payment due</h2><p className="amount">৳{moneyLabel(row.amount)}</p>
       {row.kind==="renewal" && <p className="muted">Membership year ending June {row.year}</p>}
-      {gatewayCertificate && <p className="muted">{letter ? "Once SSLCommerz verifies your payment, the Back Office can review your request." : "The signed PDF will be available after SSLCommerz payment is verified."}</p>}</div>
+      {gatewayCertificate && <p className="muted">{row.state===certificatePaymentState ? "Once SSLCommerz verifies your payment, the Back Office can review your request." : "The signed PDF will be available after SSLCommerz payment is verified."}</p>}</div>
       {!staff && requestOpen(row.kind) && (gatewayCertificate ? <CertificateCheckout details={details}/> :
         cashIncentive ? <Link className="btn" href="/portal/cart">View Cash Incentive cart</Link> : method ?
         <CheckoutForm method={method} id={row.id} amount={row.amount} publicApplication={publicApplication} testAmount={renewalTestAmount}

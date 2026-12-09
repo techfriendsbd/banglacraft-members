@@ -1592,7 +1592,7 @@ test("No Objection Certificate captures document numbers and dates separately",a
   const line = {description:"Synthetic craft material",hs:"530310",quantity:"124",unit:"kg",unitValue:"23.23"};
   await page.goto("/portal/new/noc");
   await page.getByLabel("Application format").selectOption(nocBondedApplication);
-  await page.getByRole("button",{name:"Submit request"}).click();
+  await page.getByRole("button",{name:"Continue to payment"}).click();
   await expect(page.getByLabel("Quantity",{exact:true})).toHaveAttribute("aria-invalid","true");
   await expect(page.getByLabel("Signed request letter")).toHaveAccessibleDescription("Upload this required document.");
   await expect(page.getByRole("checkbox",{name:/materials are returnable/})).toHaveAccessibleDescription("Confirm this declaration.");
@@ -1602,28 +1602,37 @@ test("No Objection Certificate captures document numbers and dates separately",a
   for (const category of ["request","invoice","packing","airway"]) {
     await page.locator(`[name="file-${category}"]`).setInputFiles({name:`${category}.pdf`,mimeType:"application/pdf",buffer:fakePdf});
   }
-  await page.getByRole("button",{name:"Submit request"}).click();
+  await page.getByRole("button",{name:"Continue to payment"}).click();
   await expect(page).toHaveURL(/\/portal\/request\/[a-f0-9-]+$/);
   const id = page.url().split("/").at(-1)!;
   const {rows:[submitted]} = await db.query("select data,state from requests where id=$1",[id]);
-  expect(submitted).toEqual({data:{...data,nocMode:nocBondedApplication,lines:[line],declaration:true,rounding:"2880.52"},state:"operator"});
+  expect(submitted).toEqual({data:{...data,nocMode:nocBondedApplication,lines:[line],declaration:true,rounding:"2880.52"},state:certificatePaymentState});
   const office = await browser.newPage({baseURL:base});
   await staff(office,"STAFF002");
+  await verifyPrepaidCertificateCheckout(page,office,id,"noc");
+  await api(office.request,"decision",{id,action:"correct",note:"Confirm the packing list number."});
+  await page.reload();
+  await page.getByRole("link",{name:"Make corrections"}).click();
+  await page.locator('[name="packing"]').fill("PACK-REVISED-4");
+  await page.getByRole("button",{name:"Resubmit request"}).click();
+  await expect(page).toHaveURL(base+`/portal/request/${id}`);
+  await expect(page.getByText("Submitted",{exact:true})).toBeVisible();
+  await expect(page.getByRole("heading",{name:"Payment due"})).toHaveCount(0);
   await api(office.request,"decision",{id,action:"advance",nocPurpose:"Bonded materials for return",prose:"No objection to the returnable materials under the recorded processing contract."});
   await api(office.request,"decision",{id,action:"advance"});
-  await api(office.request,"decision",{id,action:"advance"});
-  await verifyCertificateCheckout(page,office,id,"noc",testInfo);
+  await approveAndDownloadPrepaidCertificate(page,office,id,"noc",testInfo);
   await office.close();
 });
 
-test("NOC drafting reads a signed application and image before staff review and online payment",async ({page,browser},testInfo)=>{
+test("NOC drafting reads a signed application and image after verified online payment",async ({page,browser},testInfo)=>{
   await serviceMember(page);
   await page.goto("/services/noc");
   await expect(page.getByText("The service fee is ৳500.",{exact:false})).toBeVisible();
+  await expect(page.getByText("After submitting the form, pay through SSLCommerz",{exact:false})).toBeVisible();
   await page.goto("/portal/new/noc");
   await expect(page.getByText("Service Charge BDT 500",{exact:true})).toBeVisible();
   await expect(page.getByLabel("Bond licence number")).toHaveCount(0);
-  await page.getByRole("button",{name:"Submit request"}).click();
+  await page.getByRole("button",{name:"Continue to payment"}).click();
   await expect(page.getByLabel("Signed request letter")).toHaveAccessibleDescription("Upload this required document.");
   const pdf = twoPageAttachment(1_300_000);
   await page.getByLabel("Signed request letter").setInputFiles({name:"application.pdf",mimeType:"application/pdf",buffer:pdf});
@@ -1631,16 +1640,23 @@ test("NOC drafting reads a signed application and image before staff review and 
   await page.getByRole("button",{name:"Save draft"}).click();
   await expect(page).toHaveURL(/\/portal\/request\/[a-f0-9-]+\/edit$/);
   await expect(page.getByRole("button",{name:"application.pdf"})).toBeVisible();
-  await page.getByRole("button",{name:"Submit request"}).click();
+  await page.getByRole("button",{name:"Continue to payment"}).click();
   await expect(page).toHaveURL(/\/portal\/request\/[a-f0-9-]+$/);
   const id = page.url().split("/").at(-1)!;
-  const {rows:assets} = await db.query("select category,content from assets where request_id=$1 order by category",[id]);
+  const {rows:assets} = await db.query("select id,category,content from assets where request_id=$1 order by category",[id]);
   expect(assets.map(asset=>asset.category)).toEqual(["request","supporting"]);
   expect(assets[0].content.length).toBeLessThan(pdf.length);
   expect(assets[1].content).toEqual(png);
 
   const office = await browser.newPage({baseURL:base});
   await staff(office,"STAFF002");
+  const applicationFile = `/api/files/${assets[0].id}`;
+  expect((await office.request.get(applicationFile)).status()).toBe(404);
+  await api(office.request,"decision",{id,action:"draft-noc"},403);
+  await verifyPrepaidCertificateCheckout(page,office,id,"noc");
+  const downloaded = await office.request.get(applicationFile);
+  expect(downloaded.status()).toBe(200);
+  expect(await downloaded.body()).toEqual(assets[0].content);
   await api(office.request,"decision",{id,action:"advance"},400);
   const {rows:[operator]} = await db.query<Account>("select * from accounts where staff_username='STAFF002'");
   const endpoint = process.env.NOC_OLLAMA_URL;
@@ -1676,10 +1692,9 @@ test("NOC drafting reads a signed application and image before staff review and 
   await office.getByRole("button",{name:"Send to Reviewer"}).click();
   await expect(office.getByRole("button",{name:"Send to Approver"})).toBeVisible();
   await api(office.request,"decision",{id,action:"advance"});
-  await api(office.request,"decision",{id,action:"advance",amount:1});
+  await approveAndDownloadPrepaidCertificate(page,office,id,"noc",testInfo);
   const {rows:[approved]} = await db.query("select summary from requests where id=$1",[id]);
   expect(approved.summary).toMatchObject({nocPurpose:draft.nocPurpose,prose:reviewedText});
-  await verifyCertificateCheckout(page,office,id,"noc",testInfo);
   await office.close();
 });
 
@@ -1719,7 +1734,7 @@ test("Letter of Certification requires verified payment before Back Office revie
   const id = path.split("/").at(-1)!;
   const office = await browser.newPage({baseURL:base});
   await staff(office,"STAFF002");
-  await verifyLetterCheckout(page,office,id,"letter");
+  await verifyPrepaidCertificateCheckout(page,office,id,"letter");
   await expect(office.getByText("Synthetic request to confirm association membership.",{exact:true})).toBeVisible();
   await api(office.request,"decision",{id,action:"correct",note:"Clarify the intended recipient."});
   await page.reload();
@@ -1758,11 +1773,11 @@ test("Letter of Certification requires verified payment before Back Office revie
   await api(office.request,"decision",{id,action:"advance"});
   await page.reload();
   await expect(page.getByText(draft,{exact:true})).toHaveCount(0);
-  await approveAndDownloadLetter(page,office,id,"letter",testInfo);
+  await approveAndDownloadPrepaidCertificate(page,office,id,"letter",testInfo);
   await office.close();
 });
 
-async function verifyLetterCheckout(page:Page,office:Page,id:string,kind:"letter" | "origin" | "noc") {
+async function verifyPrepaidCertificateCheckout(page:Page,office:Page,id:string,kind:"letter" | "origin" | "noc") {
   const title = titles[kind];
   const amount = kind==="noc" ? 500 : 1000;
   const path = `/portal/request/${id}`;
@@ -1875,7 +1890,7 @@ async function verifyLetterCheckout(page:Page,office:Page,id:string,kind:"letter
   await expect(office.getByRole("button",{name:"Send to Reviewer"})).toBeVisible();
 }
 
-async function approveAndDownloadLetter(page:Page,office:Page,id:string,kind:"letter" | "origin" | "noc",testInfo:TestInfo) {
+async function approveAndDownloadPrepaidCertificate(page:Page,office:Page,id:string,kind:"letter" | "origin" | "noc",testInfo:TestInfo) {
   const title = titles[kind];
   const download = page.getByRole("link",{name:`Download ${title}`});
   await page.reload();
