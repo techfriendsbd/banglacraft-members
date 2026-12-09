@@ -4,6 +4,7 @@ import type { PoolClient } from "pg";
 import QRCode from "qrcode";
 import { chromium } from "playwright-core";
 import { mail } from "./auth";
+import { letterCertificateHtml } from "./letter-certificate-layout";
 import { cashIncentiveCertificateHtml, fitCashIncentiveCertificate } from "./cash-incentive-certificate-layout";
 import { cashPaymentState, certificatePaymentState, gatewayCertificateKinds, nocAttachmentApplication, titles } from "./catalog";
 import { type PortalRequest, InputError, appOrigin, check, isoDate, query, reference, transaction } from "./db";
@@ -37,7 +38,8 @@ async function signers(row: PortalRequest, {preview = false,client,includeBytes 
       "The recorded certificate signatures are incomplete. Contact the Secretariat.",503);
     const images = Object.fromEntries(versions.map(version=>[version.office,
       version.content ? dataUrl(version.mime,version.content) : undefined]));
-    return { secretary:images.secretary,president:images.president,seal };
+    return { secretary:images.secretary,president:images.president,seal,
+      signerName: row.kind === "letter" ? versions[0].name : undefined };
   }
   const kind = row.kind;
   // Officers record their signatures after payment for these services.
@@ -82,7 +84,7 @@ table{border-collapse:collapse;width:100%;table-layout:fixed}td,th{padding:5px 7
 .noc .goods th{width:auto}.noc tr,.noc .sign{break-inside:avoid}.noc .document-date{white-space:nowrap}`;
 const office = "Fare Diya Complex (3rd Floor), 11/8/E, Free School Street, Panthapath, Dhaka-1205";
 async function markup(row: PortalRequest, company: { name:string; serial:string; profile:Record<string,string>; category:string }, certId:string, issue:string, preview = false, client?: PoolClient) {
-  const { secretary,president,seal } = await signers(row,{preview,client,includeBytes:true});
+  const { secretary,president,seal,signerName } = await signers(row,{preview,client,includeBytes:true});
   if (row.kind === "cash-incentive") {
     const statement = "select mime,content from assets where id=$1";
     const [asset] = client ? (await client.query<{ mime:string; content:Buffer }>(statement,[row.signature])).rows : await query<{ mime:string; content:Buffer }>(statement,[row.signature]);
@@ -132,8 +134,13 @@ async function markup(row: PortalRequest, company: { name:string; serial:string;
       <div class="origin-row">${cell("9. Certification",`Banglacraft certifies, on the basis of the checks carried out, that the exporter’s declaration is correct. ${company.name}${company.profile.address || item.exporterAddress ? ` (${company.profile.address || item.exporterAddress})` : ""} is an active member of Banglacraft. Membership ID ${company.serial}.`)}
         <div class="origin-cell"><b>Authorized signature and seal</b>${signing}</div></div><footer>${office}</footer></main>`;
   } else if (row.kind === "letter") {
-    body = `${header}${watermark}${date}<h1>Letter of Certification</h1><p>${escape(item.recipient || "To whom it may concern")}</p>
-      <p><b>${escape(company.name)}</b> · Membership ID ${escape(company.serial)}</p><p class="prose">${escape(row.summary.prose)}</p>${signing}`;
+    const letterLogo = dataUrl("image/webp",await readFile("public/brand/cash-certificate-logo.webp"));
+    return letterCertificateHtml({
+      reference:String(row.summary.reference || reference(row.id)),date:issue,recipient:String(item.recipient || ""),
+      company:company.name,serial:company.serial,prose:String(row.summary.prose || ""),office,logo:letterLogo,
+      signature:president || secretary,signerName,signerRole:president ? "President" : "Secretary",seal,
+      notice:preview ? "REVIEW COPY" : testing() ? "SYNTHETIC TEST DOCUMENT" : undefined,
+    });
   } else if (item.nocMode === nocAttachmentApplication) {
     body = `<main class="noc">${header}${watermark}${date}<h1>No Objection Certificate</h1>
       <h2>${escape(row.summary.nocPurpose)}</h2><p>${escape(item.exporter)}</p><p class="prose">${escape(row.summary.prose)}</p>${signing}</main>`;

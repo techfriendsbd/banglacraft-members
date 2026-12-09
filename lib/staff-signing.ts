@@ -68,8 +68,9 @@ export async function recordRenewalSigners(client: PoolClient, row: PortalReques
 }
 
 export async function certificateSignatureVersions(requestId: string, client?: PoolClient, includeBytes = false) {
-  const sql = `select r.office,r.step,s.id as version,s.staff_id,s.mime${includeBytes ? ",s.content" : ""}
-    from request_signers r join staff_signature_versions s on s.id=r.signature_version where r.request_id=$1 order by r.office`;
-  type Version = {office:SigningOffice;step:string;version:string;staff_id:string;mime:string;content?:Buffer};
+  const sql = `select r.office,r.step,s.id as version,s.staff_id,s.mime,a.name${includeBytes ? ",s.content" : ""}
+    from request_signers r join staff_signature_versions s on s.id=r.signature_version
+    join accounts a on a.id=s.staff_id where r.request_id=$1 order by r.office`;
+  type Version = {office:SigningOffice;step:string;version:string;staff_id:string;mime:string;name:string;content?:Buffer};
   return client ? (await client.query<Version>(sql,[requestId])).rows : query<Version>(sql,[requestId]);
 }
