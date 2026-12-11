@@ -263,6 +263,44 @@ body:has(.attachment-dialog[open]){overflow:hidden}
 .goods-group legend{font-weight:700;padding:0 5px}
 .noc-goods-table input{min-width:7rem}
 .noc-goods-table td:first-child input{min-width:13rem}
+.cash-invoices,.cash-record,.cash-invoice-group{min-width:0}
+.cash-invoice-group,.cash-invoice-totals,.cash-paste{margin:12px 0}
+.cash-invoice-group{border:0;padding:0}
+.cash-invoice-scroll{max-width:100%;overflow-x:auto}
+.cash-invoice-grid{min-width:58rem}
+.cash-invoice-columns,.cash-invoice-cells{display:grid;grid-template-columns:1.3fr repeat(8,minmax(0,1fr)) 2.25rem;gap:6px}
+.cash-invoice-columns{padding:8px 5px;background:var(--quiet);font-weight:700;font-size:.82rem}
+.cash-invoice-cells{padding:7px 5px;border-bottom:1px solid var(--line);align-items:start}
+.cash-invoice-cells .field{min-width:0}
+.cash-invoice-cells .field>label{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.cash-invoice-cells input{padding-inline:7px}
+.cash-invoice-toggle,.cash-invoice-remove span{display:none}
+.cash-invoice-remove{min-width:0;width:100%}
+.cash-invoice-warning{display:block;color:var(--muted);font-size:.8rem}
+.cash-invoice-totals{display:flex;flex-wrap:wrap;gap:6px 18px;font-variant-numeric:tabular-nums}
+.cash-paste{display:grid;gap:10px;padding:12px;border:1px solid var(--line);border-radius:8px}
+.cash-paste p{margin:0}
+.cash-paste-table,.cash-record-table{width:100%;border-collapse:collapse;font-size:.9rem}
+.cash-paste-table th,.cash-paste-table td,.cash-record-table th,.cash-record-table td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+.cash-paste-table td,.cash-record-table td,.cash-record-table th[scope=row]{overflow-wrap:anywhere}
+.cash-paste-table thead,.cash-record-table thead{background:var(--quiet)}
+.record-grid.cash-record{grid-template-columns:minmax(0,1fr)}
+.cash-goods-totals{margin-bottom:12px}
+@media(max-width:1000px){
+  .cash-invoice-grid{min-width:0}
+  .cash-invoice-columns{display:none}
+  .cash-invoice-row{border:1px solid var(--line);border-radius:8px;margin:0 0 8px}
+  .cash-invoice-toggle{display:flex;align-items:center;gap:5px 10px;flex-wrap:wrap;text-align:left;width:100%;padding:10px 12px;border:0;border-radius:8px;background:var(--quiet);color:var(--ink);font:inherit;cursor:pointer;overflow-wrap:anywhere}
+  .cash-invoice-toggle strong{min-width:0;flex:1 1 100%}
+  .cash-invoice-toggle span{font-size:.85rem}
+  .cash-invoice-toggle svg{margin-left:auto}
+  .cash-invoice-toggle[aria-expanded=true] svg{transform:rotate(180deg)}
+  .cash-invoice-cells{display:none;padding:10px;border:0}
+  .cash-invoice-cells.is-open{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .cash-invoice-cells .field>label{position:static;width:auto;height:auto;margin:0;clip-path:none;white-space:normal}
+  .cash-invoice-remove{grid-column:1/-1;width:max-content;padding-inline:8px}
+  .cash-invoice-remove span{display:inline}
+}
 .upload-field{min-width:0}
 .request-form>.panel .section-heading h2 svg{margin-right:6px}
 .membership-application{max-width:1080px}

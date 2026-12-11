@@ -1389,24 +1389,72 @@ test("Cash Incentive charges each application before routing the exact paid cart
   };
   const forwarding = twoPageAttachment(1100000);
   const forwardingName = "Synthetic forwarding letter.pdf";
+  await page.getByLabel("Invoice number, invoice 1",{exact:true}).fill("DRAFT-ONLY");
   await page.locator('input[name="file-forwarding"]').setInputFiles({name:forwardingName,mimeType:"application/pdf",buffer:forwarding});
+  await page.route("**/api/portal/upload",async route=>{
+    await expect(page.getByRole("button",{name:`Uploading ${forwardingName}…`})).toBeVisible();
+    await route.continue();
+  },{times:1});
   await page.getByRole("button",{name:"Save draft"}).click();
   await expect(page).toHaveURL(/\/portal\/request\/[a-f0-9-]+\/edit$/);
+  await expect(page.getByLabel("Invoice number, invoice 1",{exact:true})).toHaveValue("DRAFT-ONLY");
   const id = page.url().split("/").at(-2)!;
   const {rows:[asset]} = await db.query<{id:string;bytes:number}>(
     "select id,octet_length(content) as bytes from assets where request_id=$1 and category='forwarding'",[id]);
   expect(asset.bytes).toBeLessThan(forwarding.length/2);
   await api(page.request,"save",{id,kind:"cash-incentive",data});
   for (const category of ["order","invoice","exp","packing","lading","shipping","prc"]) await upload(page.request,id,category);
-  await upload(page.request,id,"invoice");
   await page.reload();
+  await expect(page.getByLabel("Invoice number, invoice 1",{exact:true})).toHaveValue("INV1");
+  await expect(page.getByLabel("Shipment date, invoice 1",{exact:true})).toHaveValue("07/07/2026");
+  await page.getByRole("button",{name:"Remove invoice 1",exact:true}).click();
+  const sheetRows = Array.from({length:17},(_,index)=>({
+    invoice:`SYN-INV-${String(index+1).padStart(2,"0")}`,
+    exp:`0458000${String(index || 1).padStart(2,"0")}2026`,
+    cells:[
+      `SYN-INV-${String(index+1).padStart(2,"0")}`,index===1 ? "31.06.2026" : "06.07.2026",
+      index===1 ? "5" : index===16 ? "5 KG" : "5 PCS",index===0 ? "$1,075.50" : "75.50",
+      index===1 ? "" : "2026-07-07",index===1 ? "" : index===16 ? "Malaysia" : "Belgium",
+      `0458000${String(index || 1).padStart(2,"0")}2026`,index===1 ? "" : "07/07/2026",index===16 ? "80" : "",
+    ],
+  }));
+  await page.getByRole("button",{name:"Paste from spreadsheet"}).click();
+  await page.getByLabel("Spreadsheet rows").fill(sheetRows.map(row=>row.cells.join("\t")).join("\n"));
+  await page.getByRole("button",{name:"Preview rows"}).click();
+  await expect(page.getByText("Row 2. Enter a valid date.")).toBeVisible();
+  await page.getByRole("button",{name:"Add 17 rows"}).click();
+  await page.getByRole("button",{name:"Fill blank dates, destinations and units from first invoice"}).click();
+  await page.getByRole("button",{name:"Copy invoice values to blank EXP values"}).click();
+  await page.setViewportSize({width:390,height:844});
+  await addToCart.click();
+  await expect(page.getByLabel("Invoice date, invoice 2",{exact:true})).toBeFocused();
+  await page.getByLabel("Invoice date, invoice 2",{exact:true}).fill("06/07/2026");
+  await expect(page.getByLabel("Destination port or country, invoice 2",{exact:true})).toHaveValue("Belgium");
+  await page.getByRole("button",{name:"Use invoice totals"}).click();
+  await expect(page.getByLabel("Exported quantity and unit")).toHaveValue("80 PCS, 5 KG");
+  await expect(page.getByLabel("Exported goods value (USD)")).toHaveValue("2283.50");
+  await page.setViewportSize({width:1280,height:720});
+  const savedDraft = page.waitForResponse(response=>response.url().endsWith("/api/portal/save"));
+  await page.getByRole("button",{name:"Save draft"}).click();
+  expect((await savedDraft).ok()).toBe(true);
+  await expect(page.getByRole("button",{name:"Save draft"})).toBeEnabled();
+  await page.reload();
+  await expect(page.getByLabel("EXP number, invoice 17",{exact:true})).toHaveValue(sheetRows[16].exp);
   await expect(page.getByText("Service charge BDT 450",{exact:true})).toBeVisible();
+  const invoicePacketName = "Synthetic commercial invoice packet.pdf";
+  await page.locator('input[name="file-invoice"]').setInputFiles({name:invoicePacketName,mimeType:"application/pdf",buffer:forwarding});
+  await page.route("**/api/portal/upload",async route=>{
+    await expect(page.getByRole("button",{name:`Uploading ${invoicePacketName}…`})).toBeVisible();
+    await route.continue();
+  },{times:1});
   await addToCart.click();
   await expect(page).toHaveURL(base+"/portal/cart");
   const { rows:[submitted] } = await db.query("select state,amount,summary,signature,submitted_at,submitted_data from requests where id=$1",[id]);
   expect(submitted).toMatchObject({state:"cash-payment",amount:450,summary:{pricedFob:"263.49",feeVersion:fee.id,ceiling:1000}});
   expect(submitted.submitted_at).toBeInstanceOf(Date);
-  expect(submitted.submitted_data.invoice).toBe("INV1");
+  expect(submitted.submitted_data.invoices.map((row:{invoice:string})=>row.invoice)).toEqual(sheetRows.map(row=>row.invoice));
+  expect(submitted.submitted_data.invoices[1]).toMatchObject({invoiceDate:"2026-07-06",invoiceQuantity:"5 PCS",exp:sheetRows[0].exp,expValue:"75.50"});
+  expect(submitted.submitted_data.invoices[16]).toMatchObject({destination:"Malaysia",expValue:"80"});
   expect(submitted.submitted_data.cashExporterDeclaration).toContain("দেশীয় উপকরণ");
   await operator.getByRole("link",{name:"Cash Incentive settings"}).click();
   await operator.getByLabel("Domestic-material threshold (%)").fill(String(threshold));
@@ -1428,7 +1476,11 @@ test("Cash Incentive charges each application before routing the exact paid cart
     serial:"0001",file:{name:"replacement.png",mimeType:"image/png",buffer:png},
   }})).status()).toBe(200);
   const submitAnother = async (invoice:string,fob:string) => {
-    const { id:other } = await api(page.request,"save",{kind:"cash-incentive",data:{ ...data,invoice,fob }});
+    const invoices = invoice==="INV3" ? Array.from({length:5},(_,index)=>({
+      invoice:`INV3-${index+1}`, invoiceDate:data.invoiceDate, invoiceQuantity:data.invoiceQuantity, invoiceValue:data.invoiceValue,
+      shipmentDate:data.shipmentDate, destination:data.destination, exp:`EXP-3-${index+1}`, expDate:data.expDate, expValue:data.expValue,
+    })) : undefined;
+    const { id:other } = await api(page.request,"save",{kind:"cash-incentive",data:{ ...data,invoice,fob,invoices }});
     for (const category of ["forwarding","order","invoice","exp","packing","lading","shipping","prc"]) await upload(page.request,other,category);
     const stale = await api(page.request,"submit",{id:other,declarationThreshold:threshold},409);
     expect(stale.error).toContain("review the current Cash Incentive declaration");
@@ -1438,7 +1490,19 @@ test("Cash Incentive charges each application before routing the exact paid cart
   const third = await submitAnother("INV3","1000");
   const pending = await submitAnother("INV4","355000");
   await api(operator.request,"cash-settings",{percentage:threshold});
-  for (const other of [second,third,pending]) await api(page.request,"submit",{id:other,declarationThreshold:threshold});
+  for (const other of [second,third]) await api(page.request,"submit",{id:other,declarationThreshold:threshold});
+  await page.goto(`/portal/request/${pending}/edit`);
+  await page.getByRole("button",{name:"Remove invoice 1",exact:true}).click();
+  await page.getByRole("button",{name:"Add invoice",exact:true}).click();
+  const singleInvoice = {
+    "Invoice number": "MANUAL-001", "Invoice date": "06/07/2026", "Quantity and unit": "5 PCS", "Invoice value (USD)": "263.49",
+    "Shipment date": "07/07/2026", "Destination port or country": "Belgium", "EXP number": "0012345", "EXP date": "07/07/2026", "EXP value (USD)": "263.49",
+  };
+  for (const [label,value] of Object.entries(singleInvoice)) {
+    await page.getByLabel(`${label}, invoice 2`,{exact:true}).fill(value);
+  }
+  await addToCart.click();
+  await expect(page).toHaveURL(base+"/portal/cart");
   await page.goto("/portal/cart");
   await expect(page.getByRole("heading",{name:"Cash Incentive cart"})).toBeVisible();
   await expect(page.getByRole("row").filter({hasText:cashReference(id)}).getByRole("cell",{name:"৳450"})).toBeVisible();
@@ -1463,18 +1527,41 @@ test("Cash Incentive charges each application before routing the exact paid cart
   await expect.poll(() => secondPage.evaluate((canvas:HTMLCanvasElement) =>
     Array.from(canvas.getContext("2d")!.getImageData(canvas.width/2,canvas.height/2,1,1).data))).toEqual([0,0,255,255]);
   await forwardingPreview.getByRole("button",{name:"Close preview"}).click();
+  await operator.getByRole("button",{name:invoicePacketName,exact:true}).click();
+  const packetPreview = operator.getByRole("dialog");
+  await expect(packetPreview.getByText("Page 1 of 2")).toBeVisible();
+  await packetPreview.getByRole("button",{name:"Next page"}).click();
+  await expect.poll(() => packetPreview.getByRole("img",{name:"PDF page 2"}).evaluate((canvas:HTMLCanvasElement) =>
+    Array.from(canvas.getContext("2d")!.getImageData(canvas.width/2,canvas.height/2,1,1).data))).toEqual([0,0,255,255]);
+  await packetPreview.getByRole("button",{name:"Close preview"}).click();
+  const assertInvoicePdf = (pdf:Buffer) => {
+    const pages = /^Pages:\s+(\d+)$/m.exec(execFileSync("pdfinfo",["-"],{input:pdf,encoding:"utf8"}));
+    expect(Number(pages?.[1])).toBeGreaterThan(1);
+    const content = execFileSync("pdftotext",["-layout","-","-"],{input:pdf,encoding:"utf8"});
+    expect(content.match(/SYN-INV-\d{2}/g)).toEqual([...sheetRows,...sheetRows].map(row=>row.invoice));
+    expect(content.match(/0458000\d{2}2026/g)).toEqual(sheetRows.map(row=>row.exp));
+    expect(content).toContain("263.49");
+  };
   const preview = await operator.request.get(base+`/api/files/${id}?type=preview`);
   expect(preview.status(),await preview.text().then(s=>s.slice(0,100))).toBe(200);
   expect(preview.headers()["content-disposition"]).toBe("attachment; filename*=UTF-8''"+
     encodeURIComponent(`Cash Incentive Review Copy - ${cashReference(id)}.pdf`));
   const previewPdf = await preview.body();
-  expect(execFileSync("pdfinfo",["-"],{input:previewPdf,encoding:"utf8"})).toMatch(/^Pages:\s+1$/m);
+  assertInvoicePdf(previewPdf);
   await testInfo.attach("Cash Incentive review copy",{body:previewPdf,contentType:"application/pdf"});
   await operator.getByRole("button",{name:"Cash Incentive review PDF"}).click();
   const reviewCopy = operator.getByRole("dialog");
   await expect(reviewCopy.getByRole("img",{name:"PDF page 1"})).toBeVisible();
   await reviewCopy.getByRole("button",{name:"Close preview"}).click();
-  await expect(operator.getByRole("button",{name:"invoice.pdf"})).toHaveCount(2);
+  await expect(operator.getByRole("button",{name:"invoice.pdf"})).toHaveCount(1);
+  await expect(operator.getByRole("table").getByRole("row")).toHaveCount(18);
+  await operator.getByRole("link",{name:"Edit request details"}).click();
+  await operator.getByLabel("Destination port or country, invoice 17",{exact:true}).fill("Port Klang");
+  await operator.getByRole("button",{name:"Save staff changes"}).click();
+  await expect(operator.getByText("Request details saved.")).toBeVisible();
+  const {rows:[staffEdited]} = await db.query("select data,submitted_data from requests where id=$1",[id]);
+  expect(staffEdited.data.invoices[16].destination).toBe("Port Klang");
+  expect(staffEdited.submitted_data.invoices[16].destination).toBe("Malaysia");
   const mismatched = await api(operator.request,"decision",{id,action:"advance",fob:"1000.01"},409);
   expect(mismatched.fields).toEqual([expect.objectContaining({name:"fob"})]);
   await api(operator.request,"decision",{id,action:"advance",fob:"263.49"});
@@ -1487,7 +1574,7 @@ test("Cash Incentive charges each application before routing the exact paid cart
   await expect(president.getByRole("heading",{name:"Approval summary"})).toBeVisible();
   await expect(president.getByText("USD 263.49")).toBeVisible();
   await expect(president.getByText("৳450")).toBeVisible();
-  expect(await president.content()).not.toMatch(/CONFIDENTIAL BUYER|Private buyer address|CONFIDENTIAL BANK|Private supplier/);
+  expect(await president.content()).not.toMatch(/CONFIDENTIAL BUYER|Private buyer address|CONFIDENTIAL BANK|Private supplier|SYN-INV-01/);
   expect((await president.request.get(base+`/api/files/${asset.id}`)).status()).toBe(404);
   expect((await president.request.get(base+`/api/files/${asset.id}?inline=1`)).status()).toBe(404);
   expect((await president.request.get(base+`/api/files/${id}?type=preview`)).status()).toBe(404);
@@ -1500,7 +1587,7 @@ test("Cash Incentive charges each application before routing the exact paid cart
   expect(requestRow.state).toBe("issued");
   expect(requestRow.signature).toBe(submitted.signature);
   const {rows:[issued]} = await db.query("select document from certificates where request_id=$1",[id]);
-  expect(execFileSync("pdfinfo",["-"],{input:issued.document,encoding:"utf8"})).toMatch(/^Pages:\s+1$/m);
+  assertInvoicePdf(issued.document);
   await page.goto(request);
   const download = page.waitForEvent("download");
   await page.getByRole("link",{name:"Download Cash Incentive Certificate"}).click();
@@ -1509,13 +1596,20 @@ test("Cash Incentive charges each application before routing the exact paid cart
   await api(reviewer.request,"decision",{id:second,action:"advance"});
   await api(president.request,"decision",{id:second,action:"advance"});
   await issue(second);
+  const {rows:[legacyCertificate]} = await db.query("select document from certificates where request_id=$1",[second]);
+  expect(execFileSync("pdfinfo",["-"],{input:legacyCertificate.document,encoding:"utf8"})).toMatch(/^Pages:\s+1$/m);
   const correction = await api(operator.request,"decision",{id:third,action:"correct",note:"Clarify the export declaration."});
   expect(correction.path).toBe("/portal/request/"+third);
   await page.goto("/portal/cart");
   await expect(page.getByRole("cell",{name:"Needs Corrections"})).toBeVisible();
-  await api(page.request,"save",{id:third,kind:"cash-incentive",data:{...data,invoice:"INV3",fob:"950"}});
-  await api(page.request,"submit",{id:third,declarationThreshold:threshold});
-  expect((await db.query("select state,amount from requests where id=$1",[third])).rows).toEqual([{state:"operator",amount:450}]);
+  await page.goto(correction.path+"/edit");
+  await expect(page.getByLabel("Invoice number, invoice 5",{exact:true})).toHaveValue("INV3-5");
+  await page.getByLabel("Net FOB, field 12 (USD)",{exact:true}).fill("950");
+  await page.getByRole("button",{name:"Resubmit request"}).click();
+  await expect(page).toHaveURL(base+correction.path);
+  await expect(page.getByRole("rowheader",{name:"INV3-5"})).toBeVisible();
+  expect((await db.query("select state,amount from requests where id=$1",[third])).rows)
+    .toEqual([{state:"operator",amount:450}]);
   expect((await db.query("select count(*)::int from certificates where request_id=any($1::uuid[])",[[id,second]])).rows).toEqual([{count:2}]);
 
   await page.getByRole("button",{name:"Sign out",exact:true}).click();

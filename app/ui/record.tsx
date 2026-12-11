@@ -4,10 +4,11 @@ import Link from "next/link";
 import { Download, ShieldCheck } from "lucide-react";
 import { certificateName, certificateSigningProblem, certificateSigningReady } from "../../lib/certificates";
 import {
-  cardTestAmount, cashPaymentState, certificatePaymentState, documents, gatewayCertificateKinds, legacyMembershipFields, legacyOriginFields, membershipActivities, membershipActivityLabel, membershipExports,
+  cardTestAmount, cashInvoiceFields, cashInvoiceSection, cashPaymentState, certificatePaymentState, documents, gatewayCertificateKinds, legacyMembershipFields, legacyOriginFields, membershipActivities, membershipActivityLabel, membershipExports,
   membershipProductionFields, membershipProducts, membershipSignatureLabel, moneyLabel, nocAttachmentApplication, requestSections, titles, type Field,
 } from "../../lib/catalog";
 import { hasRole, isoDate, reference, requestOpen, type Account, type PortalRequest } from "../../lib/db";
+import { cashInvoiceMoney, cashInvoiceTotals, readCashInvoices } from "../../lib/cash-invoices";
 import { displayFormDate } from "../../lib/field-validation";
 import { cardTestRequest, checkoutMethod, liveTestCheckout, membershipSandboxAvailable, membershipSandboxVerification, type sandboxPaymentOutcome } from "../../lib/payments";
 import { requestDetails } from "../../lib/read-model";
@@ -172,6 +173,31 @@ export function CorrectionNotice({ details, editHref }: {
   </section>;
 }
 
+function CashInvoiceRecord({data}: {data:PortalRequest["data"]}) {
+  const rows = readCashInvoices(data);
+  if (!rows.length) return <p className="muted">No invoices entered.</p>;
+  const totals = cashInvoiceTotals(rows);
+  return <>
+    <div className="table-scroll" role="region" aria-label="Submitted invoice rows" tabIndex={0}>
+      <table className="cash-record-table">
+        <thead><tr>{cashInvoiceFields.map(field=><th key={field.key} scope="col">{field.label}</th>)}</tr></thead>
+        <tbody>{rows.map((row,index)=><tr key={index}>
+          <th scope="row">{row.invoice || "—"}</th>
+          {cashInvoiceFields.slice(1).map(({key,type})=><td key={key}>
+            {row[key] ? type==="date" ? displayFormDate(row[key]) : row[key] : "—"}
+          </td>)}
+        </tr>)}</tbody>
+      </table>
+    </div>
+    <p className="cash-invoice-totals">
+      <strong>{totals.count} {totals.count===1 ? "invoice" : "invoices"}</strong>
+      {totals.quantity && <span>Quantity {totals.quantity}{!totals.completeQuantity && " (partial)"}</span>}
+      <span>Invoice total USD {cashInvoiceMoney(totals.invoiceCents)}</span>
+      <span>EXP total USD {cashInvoiceMoney(totals.expCents)}</span>
+    </p>
+  </>;
+}
+
 export function RecordView({ details, account, sandboxOutcome }: {
   details:Awaited<ReturnType<typeof requestDetails>>;account:Account;sandboxOutcome?:SandboxOutcome;
 }) {
@@ -288,14 +314,14 @@ export function RecordView({ details, account, sandboxOutcome }: {
       {p.stage==="refund due" && hasRole(account,"approver") && <ActionForm operation="cash" base={{id:row.id,payment:p.id,action:"refund"}} label="Record completed refund">
         <FormField label="Refund receipt reference" name="reference" required/></ActionForm>}
     </div>)}</div></section>}
-    {!limited && <div className={`content-grid record-grid${membership ? " membership-record" : ""}`}>
+    {!limited && <div className={`content-grid record-grid${membership ? " membership-record" : cashIncentive ? " cash-record" : ""}`}>
       <section className="panel"><h2>Submitted details</h2>
         {photo && <figure className="membership-record-photo">
           <img src={`/api/files/${photo.id}?inline=1${publicApplication ? "&application=1" : ""}`} alt="Representative’s passport-size photograph"/>
           <figcaption>Passport-size photograph</figcaption>
         </figure>}
         {requestSections(row.kind,row.data.nocMode).map(section=><div key={section.title} className="record-section"><h3>{section.title}</h3>
-          {membership && section.fields===membershipProductionFields ? <>
+          {section===cashInvoiceSection ? <CashInvoiceRecord data={row.data}/> : membership && section.fields===membershipProductionFields ? <>
             <MembershipTable table={membershipProducts} data={row.data}/>
             {row.data.manufacturer && <DetailFields fields={section.fields} data={row.data}/>}
             <MembershipTable table={membershipExports} data={row.data}/>

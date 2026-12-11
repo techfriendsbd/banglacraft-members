@@ -1,12 +1,13 @@
 import type { PoolClient } from "pg";
 import { hashPassword, mail, mailConfigured, temporaryPassword, validEmail } from "./auth";
 import {
-  cashExporterDeclaration, cashFeeBand, cashPaymentState, certificatePaymentState, defaultTariff, defaultTariffEffective, documents, fiscalYear, forms, gatewayCertificateFees, goodsFields, legacyMembershipFields, legacyOriginFields,
+  cashExporterDeclaration, cashFeeBand, cashInvoiceFields, cashPaymentState, certificatePaymentState, defaultTariff, defaultTariffEffective, documents, fiscalYear, forms, gatewayCertificateFees, goodsFields, legacyMembershipFields, legacyOriginFields,
   annualMembershipDues, membershipExports, membershipJoiningFee, membershipProducts, nocAttachmentApplication, prepaidCertificateFees, requestSections, secretariatEmail, titles, type Field,
 } from "./catalog";
 import { hasMembershipAttachment, membershipRowHasData, type MembershipAttachment } from "./membership-validation";
 import { queueRequestUpdate } from "./request-realtime";
 import { canManageCashFees, cashDeclarationThreshold } from "./cash-settings";
+import { hasCashInvoiceData, readCashInvoices, type CashInvoice } from "./cash-invoices";
 import { decimalPattern, documentError, documentLimit, documentMime, signatureLimit, validDate } from "./field-validation";
 import { feeBandValidation } from "./action-validation";
 import { cleanNocGoods, nocGoodsLimit } from "./noc-goods";
@@ -65,7 +66,7 @@ export async function emailUpdate(row: PortalRequest, subject: string, {
   const message = note ? `${introduction}\n\nMessage from Back Office\n${note}\n\n${link}` : `${introduction} ${link}`;
   if (account) await mail(account.email, subject, message).catch(console.error);
 }
-function sanitize(fields: Field[], candidate: Record<string, unknown>) {
+function sanitize(fields: readonly Field[], candidate: Record<string, unknown>) {
   const data: Data = {};
   for (const { key, type } of fields) {
     if (type === "checkbox") {
@@ -95,6 +96,12 @@ function clean(kind: string, value: unknown, final: boolean, {previous,attachmen
     legacyMembership:legacyStaffEdit, hasAttachment:attachments && (category=>hasMembershipAttachment(attachments,category)),
   }));
   const data = sanitize(fields,candidate);
+  if (kind === "cash-incentive") {
+    const invoices = readCashInvoices(candidate).filter(hasCashInvoiceData)
+      .map(row=>sanitize(cashInvoiceFields,row) as CashInvoice);
+    if (Array.isArray(candidate.invoices)) data.invoices = invoices;
+    else if (invoices[0]) Object.assign(data,invoices[0]);
+  }
   if (kind === "membership") {
     for (const table of [membershipProducts,membershipExports]) {
       const rows = candidate[table.key] ?? [];

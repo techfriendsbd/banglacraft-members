@@ -92,12 +92,21 @@ export function cashExporterDeclaration(percentage:number|null) {
   return `এতদ্বারা প্রত্যয়ন করা যাইতেছে যে, দেশে উৎপাদিত উপকরণাদির ${threshold}% এর ঊর্ধ্বে (০৬% হারে নগদ সহায়তার দাবির ক্ষেত্রে) ব্যবহার করিয়া উৎপাদিত হাতে তৈরী পণ্য রপ্তানীর বিপরীতে নগদ সহায়তার জন্য উপরোক্ত অনুচ্ছেদ সমূহের বক্তব্য সঠিক ও নির্ভুল। বিদেশী ক্রেতা/আমদানিকারকের ক্রয়াদেশের যথার্থতা/বিশ্বাসযোগ্যতা সম্পর্কেও নিশ্চিত করা হইল।`;
 }
 
+export const cashInvoiceFields = [
+  field("invoice", "Invoice number"), date("invoiceDate", "Invoice date"),
+  field("invoiceQuantity", "Quantity and unit"), money("invoiceValue", "Invoice value (USD)"),
+  date("shipmentDate", "Shipment date"), field("destination", "Destination port or country"),
+  field("exp", "EXP number"), date("expDate", "EXP date"), money("expValue", "EXP value (USD)"),
+] as const;
+export const cashInvoiceSection: Section = { title: "Invoices, shipments and EXPs", fields: [] };
+
 export const forms: Record<string, Section[]> = {
   "cash-incentive": [
     { title: "Exporter and trading partners", fields: [field("exporter", "Exporter"), note("exporterAddress", "Exporter address"), field("buyer", "Overseas buyer"), note("buyerAddress", "Buyer address"), field("bank", "Buyer's bank"), note("bankAddress", "Bank address")] },
-    { title: "Contract, invoice and shipment", fields: [field("contract", "Contract, purchase order or LC reference"), date("contractDate", "Contract date"), money("contractValue", "Contract value (USD)"), field("invoice", "Invoice number"), date("invoiceDate", "Invoice date"), money("invoiceValue", "Invoice value (USD)"), field("invoiceQuantity", "Invoice quantity and unit"), date("shipmentDate", "Shipment date"), field("destination", "Destination port")] },
+    { title: "Buyer order", fields: [field("contract", "Contract, purchase order or LC reference"), date("contractDate", "Contract date"), money("contractValue", "Contract value (USD)")] },
+    cashInvoiceSection,
     { title: "Exported goods and local inputs", fields: [note("goods", "Exported goods"), field("goodsQuantity", "Exported quantity and unit"), money("goodsValue", "Exported goods value (USD)"), note("inputs", "Local materials used"), field("inputQuantity", "Local materials quantity and unit"), money("inputValue", "Local materials value (BDT)"), note("suppliers", "Supplier names and addresses")] },
-    { title: "Export proceeds", fields: [field("exp", "EXP number"), date("expDate", "EXP date"), money("expValue", "EXP value (USD)"), money("proceeds", "Realized export proceeds (USD)"), date("proceedsDate", "Realization date"), field("prc", "PRC number"), date("prcDate", "PRC issue date"), money("fob", "Net FOB, field 12 (USD)")] },
+    { title: "Export proceeds and net FOB", fields: [money("proceeds", "Realized export proceeds (USD)"), date("proceedsDate", "Realization date"), field("prc", "PRC number"), date("prcDate", "PRC issue date"), money("fob", "Net FOB, field 12 (USD)")] },
   ],
   origin: [
     { title: "1. Goods consigned from", fields: [field("epb", "EPB reference number"), field("epbRegistration", "EPB registration number"), field("exporter", "Exporter"), note("exporterAddress", "Exporter address")] },

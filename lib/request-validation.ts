@@ -1,4 +1,5 @@
-import { goodsFields, membershipExports, membershipProducts, nocAttachmentApplication, nocBondedApplication, requestDocuments, requestSections, type Field } from "./catalog";
+import { cashInvoiceFields, goodsFields, membershipExports, membershipProducts, nocAttachmentApplication, nocBondedApplication, requestDocuments, requestSections, type Field } from "./catalog";
+import { cashInvoiceLimit, hasCashInvoiceData, readCashInvoices, type CashInvoice } from "./cash-invoices";
 import { decimalPattern, phonePattern, validDate, validEmail, type FieldIssue } from "./field-validation";
 import { legacyMembershipRequired, membershipRowHasData, missingMembershipItems } from "./membership-validation";
 
@@ -20,6 +21,13 @@ function fieldError(field:Field, candidate:unknown, required:boolean) {
   }
 }
 
+export function cashInvoiceRowIssues(values:CashInvoice, row:number, required:boolean) {
+  return cashInvoiceFields.flatMap(field=>{
+    const message = fieldError(field,values[field.key],required);
+    return message ? [{name:`invoices-${field.key}`,row,message}] : [];
+  });
+}
+
 export function requestFieldIssues(kind:string, data:Record<string,unknown>, final:boolean, {
   legacyMembership = false, hasAttachment,
 }: {legacyMembership?:boolean;hasAttachment?:(category:string)=>boolean} = {}) {
@@ -33,6 +41,22 @@ export function requestFieldIssues(kind:string, data:Record<string,unknown>, fin
     const required = final && (legacyMembership ? legacyMembershipRequired.has(field.key) : !field.optional) || conditional.includes(field.key);
     const message = fieldError(field,field.key==="nocMode" ? data.nocMode ?? nocBondedApplication : data[field.key],required);
     if (message) issues.push({name:field.key,message});
+  }
+  if (kind==="cash-incentive") {
+    const supplied = data.invoices;
+    if (Object.hasOwn(data,"invoices") && (!Array.isArray(supplied) || supplied.length>cashInvoiceLimit ||
+        supplied.some(row=>!row || typeof row!=="object" || Array.isArray(row) ||
+          cashInvoiceFields.some(({key})=>Object.hasOwn(row,key) && typeof row[key]!=="string")))) {
+      issues.push({name:"invoices",message:`Enter up to ${cashInvoiceLimit} valid invoice rows.`});
+    } else {
+      const rows = readCashInvoices(data);
+      if (final && !rows.some(hasCashInvoiceData)) {
+        issues.push({name:"invoices-invoice",row:0,message:"Enter at least one invoice."});
+      }
+      rows.forEach((row,index)=>{
+        if (hasCashInvoiceData(row)) issues.push(...cashInvoiceRowIssues(row,index,final));
+      });
+    }
   }
   if (membership) {
     for (const table of [membershipProducts,membershipExports]) {

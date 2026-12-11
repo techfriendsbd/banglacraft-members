@@ -1,19 +1,13 @@
 import type { Page } from "playwright-core";
 import type { PortalRequest } from "./db";
+import { cashInvoiceMoney, cashInvoiceTotals, readCashInvoices } from "./cash-invoices";
 import { escapeCertificateText as escape } from "./membership-certificate-layout";
+import { certificateLetterhead, certificateLetterheadStyles } from "./service-certificate-letterhead";
 
 const styles = `
   *{box-sizing:border-box}
   body{margin:0;color:#171717;font:10pt/1.35 "Noto Sans Bengali",sans-serif}
   .cash-certificate{width:186mm;min-height:275mm;display:flex;flex-direction:column}
-  header{display:grid;grid-template-columns:22mm 1fr;gap:5mm;align-items:center}
-  header img{width:100%;height:31mm;object-fit:contain}
-  .names{display:grid;grid-template-columns:1fr 1.15fr;gap:4mm;align-items:start;padding-bottom:2mm;border-bottom:1px solid #333}
-  .names strong,.names small{display:block}
-  .names strong{font:700 17pt/1.25 "Noto Serif Bengali","Noto Sans Bengali",serif}
-  .names [lang=en]{font-family:Georgia,serif}
-  .names small{margin-top:1mm;font-size:9pt}
-  .contact{margin:1.5mm 0 0;font-size:8.5pt}
   .meta{display:flex;justify-content:space-between;gap:4mm;margin:4mm 0 2mm}
   .meta span:last-child{white-space:nowrap}
   .watermark{margin:1mm 0 2mm;padding:1mm 0;border:1px solid #a24a30;color:#813319;text-align:center;font:700 8pt/1.3 sans-serif}
@@ -41,6 +35,15 @@ const styles = `
   .officer img{display:block;width:100%;height:13mm;object-fit:contain;object-position:center bottom}
   .seal{width:100%;height:16mm;object-fit:contain}
   .notice{margin:3mm 0 0;padding-top:2mm;border-top:1px solid #777;text-align:center;font-size:8.5pt}
+  .cash-certificate.paginated{display:block;min-height:0}
+  .cash-table-title{margin:2mm 0 1mm;font-size:10pt;break-after:avoid}
+  .cash-table{width:100%;table-layout:fixed;border-collapse:collapse;font-size:9pt;margin-bottom:2mm}
+  .cash-table th,.cash-table td{border:1px solid #777;padding:.8mm 1.5mm;overflow-wrap:anywhere;text-align:left}
+  .cash-table thead{display:table-header-group;background:#f3f3f3}
+  .cash-table tr{break-inside:avoid}
+  .cash-table .amount{text-align:right}
+  .cash-table .total{font-weight:700}
+  .cash-signoff{break-inside:avoid}
 `;
 
 export function cashIncentiveCertificateHtml({
@@ -50,6 +53,14 @@ export function cashIncentiveCertificateHtml({
   secretary?:string; president?:string; seal?:string; notice?:string; preview:boolean;
 }) {
   const data = row.data;
+  const paginated = Array.isArray(data.invoices);
+  const invoices = paginated ? readCashInvoices(data) : [];
+  const totals = cashInvoiceTotals(invoices);
+  const table = (label:string, columns:string[], rows:unknown[][], total?:number) => `
+    <h2 class="cash-table-title">${label}</h2>
+    <table class="cash-table" aria-label="${label}"><thead><tr>${columns.map(column=>`<th scope="col">${column}</th>`).join("")}</tr></thead>
+    <tbody>${rows.map(cells=>`<tr>${cells.map((cell,index)=>`<td${total!==undefined && index===cells.length-1 ? ' class="amount"' : ""}>${escape(cell)}</td>`).join("")}</tr>`).join("")}
+    ${total===undefined ? "" : `<tr class="total"><th colspan="${columns.length-1}" scope="row">মোট</th><td class="amount">${cashInvoiceMoney(total)}</td></tr>`}</tbody></table>`;
   const text = (key:string) => escape(data[key]);
   const detail = (label:string,value:unknown,prefix = "") =>
     value ? `<span class="detail">${label} ${prefix}${escape(value)}</span>` : "";
@@ -66,15 +77,14 @@ export function cashIncentiveCertificateHtml({
     "রপ্তানিকারকের ঘোষণা। উপরে প্রদত্ত তথ্য এবং স্থানীয় উপকরণ ও সরবরাহকারীর বিবরণ সঠিক।";
   const officer = (role:string,signatureUrl?:string) =>
     `<div class="officer">${signatureUrl ? `<img src="${signatureUrl}" alt="${role}">` : ""}${role}<br>বাংলাক্রাফট</div>`;
+  const footer = `<footer>${preview ? "" : `<div class="signers">${officer("সচিব",secretary)}
+      <div>${seal ? `<img class="seal" src="${seal}" alt="Banglacraft seal">` : ""}</div>${officer("সভাপতি",president)}</div>`}
+      <p class="notice">কোন প্রকার ঘষামাজা, কাটাছেঁড়া, বা সংশোধন করা হইলে এই প্রত্যয়নপত্র বাতিল বলিয়া গণ্য হইবে।</p>
+    </footer>`;
 
   return `<!doctype html><html lang="bn"><meta charset="utf-8"><title>নগদ সহায়তার সনদপত্র</title>
-    <style>${styles}</style><body><main class="cash-certificate">
-    <header><img src="${logo}" alt="Banglacraft">
-      <div><div class="names">
-        <div><strong>বাংলাক্রাফট</strong><small>বাংলাদেশ হস্তশিল্প প্রস্তুতকারক ও রপ্তানিকারক সমিতি</small></div>
-        <div lang="en"><strong>BANGLACRAFT</strong><small>Bangladesh Handicrafts Manufacturers and Exporters Association</small></div>
-      </div><p class="contact" lang="en">${escape(office)}<br>banglacraft.org</p></div>
-    </header>
+    <style>${styles}${certificateLetterheadStyles}</style><body><main class="cash-certificate${paginated ? " paginated" : ""}">
+    ${certificateLetterhead(office,logo)}
     <div class="meta"><span>${escape(reference)}</span><span>তারিখ · ${escape(date)}</span></div>
     ${notice ? `<div class="watermark">${notice}</div>` : ""}
     <h1>নগদ সহায়তার সনদপত্র</h1><p class="subtitle">হাতে তৈরি পণ্য</p>
@@ -84,32 +94,37 @@ export function cashIncentiveCertificateHtml({
       ${entry("২। রপ্তানি চুক্তি বা ঋণপত্র নম্বর",values(text("contract"),dates("contractDate"),money("contractValue")))}
       ${entry("৩। বিদেশি ক্রেতার নাম",values(text("buyer"))+address("buyerAddress"))}
       ${entry("৪। বিদেশি ক্রেতার ব্যাংকের নাম",values(text("bank"))+address("bankAddress"))}
-      ${entry("৫। ইনভয়েস নম্বর",values(text("invoice"),dates("invoiceDate")))}
-      ${entry("পরিমাণ ও মূল্য",values(text("invoiceQuantity"),money("invoiceValue")),"subfield")}
+      ${paginated ? `</dl>${table("৫। ইনভয়েস বিবরণ",["ইনভয়েস নম্বর","তারিখ","পরিমাণ","মূল্য (USD)"],
+        invoices.map(item=>[item.invoice,item.invoiceDate,item.invoiceQuantity,item.invoiceValue]),totals.invoiceCents)}<dl>` :
+        entry("৫। ইনভয়েস নম্বর",values(text("invoice"),dates("invoiceDate"))) +
+        entry("পরিমাণ ও মূল্য",values(text("invoiceQuantity"),money("invoiceValue")),"subfield")}
       ${entry("৬। ব্যবহৃত স্থানীয় উপকরণের বিবরণ",values(text("inputs")))}
       ${entry("পরিমাণ ও মূল্য",values(text("inputQuantity"),money("inputValue","BDT")),"subfield")}
       ${entry("সরবরাহকারীর নাম ও ঠিকানা",values(text("suppliers")),"subfield")}
       ${entry("৭। রপ্তানি পণ্যের বিবরণ",values(text("goods")))}
       ${entry("পরিমাণ ও মূল্য",values(text("goodsQuantity"),money("goodsValue")),"subfield")}
-      ${entry("৮। জাহাজীকরণের তারিখ",values(text("shipmentDate"),detail("গন্তব্য",data.destination)))}
-      ${entry("৯। ইএক্সপি নম্বর",values(text("exp"),dates("expDate"),money("expValue")))}
+      ${paginated ? `</dl>${table("৮। জাহাজীকরণের বিবরণ",["ইনভয়েস নম্বর","ইনভয়েসের তারিখ","জাহাজীকরণের তারিখ","গন্তব্য"],
+        invoices.map(item=>[item.invoice,item.invoiceDate,item.shipmentDate,item.destination]))}
+        ${table("৯। ইএক্সপি বিবরণ",["ইএক্সপি নম্বর","তারিখ","মূল্য (USD)"],
+        invoices.map(item=>[item.exp,item.expDate,item.expValue]),totals.expCents)}
+        <div class="cash-signoff"><dl>` :
+        entry("৮। জাহাজীকরণের তারিখ",values(text("shipmentDate"),detail("গন্তব্য",data.destination))) +
+        entry("৯। ইএক্সপি নম্বর",values(text("exp"),dates("expDate"),money("expValue")))}
       ${entry("১০। মোট প্রত্যাবাসিত রপ্তানিমূল্য",values(data.proceeds ? `USD ${text("proceeds")}` : "",dates("proceedsDate")))}
       ${entry("১১। প্রত্যাবাসিত রপ্তানিমূল্যের সনদ নম্বর",values(text("prc"),dates("prcDate")))}
       ${entry("১২। নিট এফওবি মূল্য",values(`USD ${escape(row.summary.fob || data.fob)}`),"fob")}
     </dl>
     <section class="declaration">${signature}<p class="statement">${escape(declaration)}</p></section>
     <section class="declaration">${signature}<p class="statement">রপ্তানীকারকের উপরোক্ত ঘোষণাদির যথার্থতা যাচাইয়ান্তে সঠিক পাওয়া গিয়াছে, ঘোষণা মোতাবেক সঠিক মূল্যে সংগৃহীত উৎপাদন উপকরণাদি সঠিক পরিমাণ ব্যবহারের মাধ্যমে উৎপাদিত হাতে তৈরী পণ্য রপ্তানী করা হইয়াছে। ঘোষিত রপ্তানীমূল্য যুক্তিযুক্ত ও বিদ্যমান আন্তর্জাতিক বাজার মূল্যের সঙ্গে সংগতিপূর্ণ পাওয়া গিয়াছে এবং বিদেশী ক্রেতার যথার্থতা/বিশ্বাসযোগ্যতা সম্পর্কেও নিশ্চিত হওয়া গিয়াছে। প্রত্যাবাসিত মূল্যের অনুকূলে উপরোক্ত রপ্তানীকারককে নগদ সহায়তা প্রদানের জন্য সুপারিশ করা হইল।</p></section>
-    </div>
-    <footer>${preview ? "" : `<div class="signers">${officer("সচিব",secretary)}
-      <div>${seal ? `<img class="seal" src="${seal}" alt="Banglacraft seal">` : ""}</div>${officer("সভাপতি",president)}</div>`}
-      <p class="notice">কোন প্রকার ঘষামাজা, কাটাছেঁড়া, বা সংশোধন করা হইলে এই প্রত্যয়নপত্র বাতিল বলিয়া গণ্য হইবে।</p>
-    </footer></main></body></html>`;
+    ${paginated ? `${footer}</div></div>` : `</div>${footer}`}
+    </main></body></html>`;
 }
 
 export async function fitCashIncentiveCertificate(page: Pick<Page,"evaluate">) {
   await page.evaluate(async () => {
     await document.fonts.ready;
     const sheet = document.querySelector<HTMLElement>(".cash-certificate")!;
+    if (sheet.classList.contains("paginated")) return;
     const copy = sheet.querySelector<HTMLElement>(".cash-copy")!;
     const printHeight = Math.ceil(parseFloat(getComputedStyle(sheet).minHeight));
     const fits = () => sheet.getBoundingClientRect().height <= printHeight;

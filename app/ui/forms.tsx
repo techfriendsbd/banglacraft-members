@@ -1,14 +1,15 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { CircleAlert, Eye, EyeOff, ImageIcon, LoaderCircle, Plus, Trash2, UploadCloud } from "lucide-react";
 import {
-  annualMembershipDues, cashExporterDeclaration, cashFeeBand, goodsFields, membershipActivities, membershipActivityLabel, membershipAdmissionFee, membershipBankFields,
+  annualMembershipDues, cashExporterDeclaration, cashFeeBand, cashInvoiceFields, cashInvoiceSection, goodsFields, membershipActivities, membershipActivityLabel, membershipAdmissionFee, membershipBankFields,
   membershipCategory, membershipClosingFields, membershipExports, membershipFirmFields, membershipOtherSociety,
   membershipJoiningFee, membershipProductionFields, membershipProductionLabel, membershipProducts, membershipRegistrationFields,
   membershipSignatureLabel, membershipStatus, moneyLabel, nocAttachmentApplication, nocBondedApplication, prepaidCertificateFees, requestDocuments, requestSections, type Field,
 } from "../../lib/catalog";
+import { cashInvoiceTotals, displayCashInvoice, parseCashInvoiceDate, readCashInvoices } from "../../lib/cash-invoices";
 import type { PortalRequest } from "../../lib/db";
 import { hasMembershipAttachment } from "../../lib/membership-validation";
 import { nocGoodsColumns } from "../../lib/noc-goods";
@@ -20,6 +21,7 @@ import { T } from "./common";
 import { SupportingDocuments, type SupportingFile } from "./attachment-viewer";
 import { CheckField, dateFieldIssues, FieldGroup, FormField, FormValidation, nativeFieldIssues, portalFormData, uploadFieldIssue,
   useFieldFeedback, useFormValidation, useRecheckForm } from "./form-validation";
+import { CashInvoiceFields, type CashInvoiceEntry } from "./cash-invoice-fields";
 import { compressUpload } from "./upload-compression";
 
 class SubmissionError extends Error {
@@ -353,7 +355,13 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
   const fieldDefinitions = sections.flatMap(section => section.fields);
   const membership = kind === "membership";
   const joiningPayment = membership && !staff && !correction;
-  const cashDeclaration = kind === "cash-incentive" && !staff;
+  const cash = kind === "cash-incentive";
+  const cashDeclaration = cash && !staff;
+  const [invoices,setInvoices] = useState<CashInvoiceEntry[]>(()=>{
+    const rows = cash ? readCashInvoices(initial) : [];
+    return (rows.length ? rows : [{}]).map((values,id)=>({id,values:displayCashInvoice(values)}));
+  });
+  const invoiceTotals = cash ? cashInvoiceTotals(invoices.map(entry=>entry.values)) : undefined;
   const [netFob,setNetFob] = useState(String(initial.fob ?? ""));
   const fobValue = netFob.trim();
   const validFob = decimalPattern.test(fobValue) && Number(fobValue)>0;
@@ -372,6 +380,12 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
       const columns = table.fields.map(field=>values.getAll(`${table.key}-${field.key}`));
       data[table.key] = columns[0].map((_,index)=>Object.fromEntries(table.fields.map((field,column)=>[field.key,columns[column][index]])));
     }
+    if (cash) {
+      data.invoices = invoices.map(({values}) => Object.fromEntries(cashInvoiceFields.map(({key,type})=>{
+        const value = values[key]?.trim() ?? "";
+        return [key,type==="date" ? parseCashInvoiceDate(value) ?? value : value];
+      })));
+    }
     return data;
   }
   const validation = useFormValidation(async (form,mode)=>{
@@ -385,6 +399,18 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
     return [...issues,...dateFieldIssues(form),...uploads.filter((issue):issue is FieldIssue=>Boolean(issue))];
   });
   useEffect(validation.context.recheck,[goods,validation.context.recheck]);
+  useEffect(validation.context.recheck,[invoices,validation.context.recheck]);
+  function useInvoiceTotals() {
+    if (!invoiceTotals?.completeQuantity || !invoiceTotals.completeValue) return;
+    const fields = validation.form.current?.elements;
+    const quantity = fields?.namedItem("goodsQuantity");
+    const value = fields?.namedItem("goodsValue");
+    if (quantity instanceof HTMLInputElement && value instanceof HTMLInputElement) {
+      quantity.value = invoiceTotals.quantity;
+      value.value = (invoiceTotals.invoiceCents / 100).toFixed(2);
+      validation.context.recheck();
+    }
+  }
   function href(asset:Attachment) {
     return `/api/files/${asset.id}${publicApplication ? "?application=1" : ""}`;
   }
@@ -477,7 +503,7 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
     <span className="visually-hidden" role="status">{pending?.message}</span>
   </>;
   return <FormValidation value={validation.context}><form ref={validation.form} className="request-form" onChange={event=>{
-    validation.onChange(event);
+    if (!(event.target instanceof HTMLInputElement && event.target.name.startsWith("invoices-"))) validation.onChange(event);
     if (cashDeclaration && event.target instanceof HTMLInputElement && event.target.name==="fob") setNetFob(event.target.value);
   }} onSubmit={submit} noValidate>
     {membership ? <MembershipFields initial={initial}
@@ -489,13 +515,22 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
         {staff ? <span>{photoDoc.label}</span> : uploadField(photoDoc)}
       </div>}
       signature={!staff && signatureDoc ? uploadField(signatureDoc,membershipSignatureLabel) : undefined}
-    /> : sections.map(section => <section className="panel" key={section.title}><h2>{section.title}</h2><div className="fields">{section.fields.map(field =>
+    /> : sections.map(section => <Fragment key={section.title}>{section===cashInvoiceSection ? <CashInvoiceFields
+      entries={invoices} onChange={setInvoices} errorRow={validation.context.issues.find(issue=>issue.name.startsWith("invoices-"))?.row}/>
+      : <section className="panel"><h2>{section.title}</h2>
+      {invoiceTotals && section.fields.some(field=>field.key==="goodsValue") && <div className="actions cash-goods-totals">
+        <button className="btn btn-outline" type="button" onClick={useInvoiceTotals}
+          disabled={!invoiceTotals.completeQuantity || !invoiceTotals.completeValue}>Use invoice totals</button>
+        <small className="muted">Fill exported quantity and value from the invoice rows.</small>
+      </div>}
+      <div className="fields">{section.fields.map(field =>
       field.key==="nocMode" ? <FieldInput key={field.key} field={field} initial={nocMode} onSelect={value=>{
         setNocMode(value);
         if (value===nocAttachmentApplication) {
           setSelections(current=>Object.fromEntries(Object.entries(current).filter(([key])=>key==="request" || key==="supporting")));
         }
-      }}/> : <FieldInput key={field.key} field={field} initial={typeof initial[field.key] !== "object" ? initial[field.key] as string|boolean : undefined}/>)}</div></section>)}
+      }}/> : <FieldInput key={field.key} field={field} initial={typeof initial[field.key] !== "object" ? initial[field.key] as string|boolean : undefined}/>)}</div></section>}
+    </Fragment>)}
     {bondedNoc && <section className="panel"><h2>Goods lines</h2>
       {goods.map(({ key,data },index)=><fieldset className="goods-group" key={key}><legend>Goods line {index+1}</legend><div className="fields">
         {goodsFields.map(field=><FieldInput key={field.key} field={field} initial={data[field.key]} prefix="lines-" row={index}/>)}</div>
@@ -504,6 +539,7 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
     </section>}
     {!staff && supporting.length>0 && <section className="panel"><div className="section-heading"><div><h2><UploadCloud size={21}/>Supporting documents</h2>
       <p>PDF, JPEG or PNG, up to 35 MB each.{kind==="profile" && " Signature images must be under 5 MB."}</p></div></div>
+      {cash && <p className="muted">For multiple invoices, you can upload one combined packet in each document category.</p>}
       <div className="fields">{supporting.map(doc=>uploadField(doc))}
         {legacyApplication.length>0 && <div><strong>Previously uploaded application form</strong>
           <SupportingDocuments groups={[{files:savedFiles(legacyApplication)}]}/></div>}
