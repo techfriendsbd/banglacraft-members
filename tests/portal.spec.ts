@@ -114,6 +114,79 @@ test("request history explains older uploads, live test charges and handoffs wit
   await office.close();
 });
 
+test("Back Office correction reasons reach applicants and members by email and in their forms", async ({ browser,page }) => {
+  const applicant = await browser.newPage({baseURL:base});
+  const email = `corrections-${randomBytes(6).toString("hex")}@example.test`;
+  await registerApplicant(applicant,email);
+  await serviceMember(page);
+  const {rows:[applicantAccount]} = await db.query("select id,email,company_id from accounts where email=$1",[email]);
+  const {rows:[memberAccount]} = await db.query("select id,email,company_id from accounts where username='0001'");
+
+  const operator = await browser.newPage({baseURL:base});
+  const reviewer = await browser.newPage({baseURL:base});
+  const approver = await browser.newPage({baseURL:base});
+  await staff(operator,"STAFF001");
+  await staff(reviewer,"STAFF002");
+  await staff(approver,"STAFF003");
+
+  for (const {kind,state,office} of [
+    {kind:"membership",state:"operator",office:operator},
+    {kind:"letter",state:"reviewer",office:reviewer},
+    {kind:"origin",state:"approver",office:approver},
+    {kind:"noc",state:"operator",office:operator},
+    {kind:"cash-incentive",state:"approver",office:approver},
+  ]) await test.step(titles[kind],async () => {
+    const owner = kind==="membership" ? applicantAccount : memberAccount;
+    const recipient = kind==="membership" ? applicant : page;
+    const {rows:[row]} = await db.query(`insert into requests(kind,state,account_id,company_id,year)
+      values($1,$2,$3,$4,$5) returning id`,[kind,state,owner.id,owner.company_id,fiscalYear()]);
+    const path = `/portal/request/${row.id}`;
+    const note = `Please correct the details for ${titles[kind]}.\nঠিকানা সংশোধন করুন।`;
+    await office.goto(path);
+    await office.getByText("Request corrections",{exact:true}).click();
+    await office.getByLabel(/^Reason Shared with the applicant/).fill(note);
+    const decision = office.waitForResponse(response => response.url().endsWith("/api/portal/decision") && response.request().method()==="POST");
+    await office.getByRole("button",{name:"Send correction request"}).click();
+    expect((await decision).status()).toBe(200);
+
+    const {rows:[message]} = await db.query(`select recipient,body from dev_mail
+      where subject='Corrections requested' and body like $1`,[`%${cashReference(row.id)}%`]);
+    expect(message).toEqual({recipient:owner.email,body:expect.stringContaining(note)});
+    expect(message.body).toContain(`${base}${path}`);
+
+    await recipient.goto(path);
+    const notice = recipient.getByRole("region",{name:"Corrections requested"});
+    await expect(notice.getByText(note)).toBeVisible();
+    expect(await notice.locator("p").innerText()).toBe(note);
+    await notice.getByRole("link",{name:"Make corrections"}).click();
+    await expect(recipient).toHaveURL(`${base}${path}/edit`);
+    await expect(notice.getByText(note)).toBeVisible();
+    await expect(recipient.getByRole("button",{name:"Resubmit request"})).toBeVisible();
+  });
+});
+
+test("a legacy membership correction form shows the latest saved reason without emailing an unverified address", async ({ browser,page }) => {
+  const id = await legacyGuest(page,{company:"Synthetic Returned Application"});
+  const email = `guest-${randomBytes(6).toString("hex")}@example.test`;
+  await db.query("update accounts set email=$2 where id=(select account_id from requests where id=$1)",[id,email]);
+  await db.query("update requests set state='operator' where id=$1",[id]);
+  await db.query(`insert into audit(request_id,role,action,detail) values
+    ($1,'reviewer','Corrections requested','{"note":"Please replace the older attachment."}'),
+    ($1,'operator','Forwarded','{"note":"Confidential office review."}')`,[id]);
+  const office = await browser.newPage({baseURL:base});
+  await staff(office,"STAFF001");
+  const note = "Please check the registered address.";
+  await api(office.request,"decision",{id,action:"correct",note});
+  const {rows} = await db.query("select recipient from dev_mail where recipient=$1",[email]);
+  expect(rows).toHaveLength(0);
+
+  await page.goto(`/portal/application/${id}/edit`);
+  const notice = page.getByRole("region",{name:"Corrections requested"});
+  await expect(notice.getByText(note)).toBeVisible();
+  await expect(page.getByText("Please replace the older attachment.")).toHaveCount(0);
+  await expect(page.getByText("Confidential office review.")).toHaveCount(0);
+});
+
 test("membership handoff catches up while Redis is offline", async ({ browser, page }) => {
   test.skip(process.env.PLAYWRIGHT_REALTIME_OUTAGE !== "1", "Requires the isolated Redis service to be stopped.");
   const id = await legacyGuest(page,{company:"Realtime Fallback Crafts"});

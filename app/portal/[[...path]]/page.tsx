@@ -17,7 +17,7 @@ import { ActionForm, AwaitIssuance, NewPasswordInput, ReportFilterForm, RequestF
 import { CheckField, FormField } from "../../ui/form-validation";
 import { CashCart } from "../../ui/cash-cart";
 import { PublicFrame } from "../../ui/public";
-import { dateLabel, RecordView } from "../../ui/record";
+import { CorrectionNotice, dateLabel, RecordView } from "../../ui/record";
 import { Workspace } from "../../ui/workspace";
 import { StaffAccounts } from "../../ui/staff-accounts";
 import { FeeDraftForm } from "../../ui/fee-draft";
@@ -271,6 +271,7 @@ async function PublicApplication(path:string[],search:SearchParams) {
   return <PublicFrame><div className="site-width page-body membership-application">{action==="edit" ? <>
     <Link className="text-link" href={`/portal/application/${row.id}`}>Back to application</Link>
     <Heading title="Membership application" sub={reference(row.id)}/>
+    <CorrectionNotice details={details}/>
     <RequestForm kind="membership" id={row.id} initial={row.data} assets={assets} correction={row.state==="corrections"} publicApplication/>
   </> : <RecordView details={details} account={account} sandboxOutcome={sandboxOutcome}/>}</div></PublicFrame>;
 }
@@ -356,6 +357,7 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
         ? await Promise.all([cashDeclarationThreshold(),cashFeeBands(row.summary.pricedFob ? String(row.summary.feeVersion) : undefined)])
         : [null,[]];
       return <><Link className="text-link" href={`/portal/request/${row.id}`}>Back to request</Link><Heading title={titles[row.kind]} sub={reference(row.id)}/>
+        {!staff && <CorrectionNotice details={details}/>}
         {row.kind==="enquiry" && !staff && <p className="muted">{officeAddress}</p>}
         <RequestForm kind={row.kind} id={row.id} initial={row.data} assets={details.assets} staff={staff} correction={row.state==="corrections"} declarationThreshold={threshold} cashBands={cashBands}/></>;
     }

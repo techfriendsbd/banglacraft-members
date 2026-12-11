@@ -125,6 +125,8 @@ button.text-link{background:transparent;border:0;padding:0;text-align:left}
 .notice.success{display:flex;gap:12px;align-items:start}
 .notice.success p{margin:0}
 .notice .action-form{margin-top:10px}
+.correction-notice p{margin:0}
+.correction-notice .btn{justify-self:start}
 .muted,.empty,.filter-bar+p{color:var(--muted)}
 .auth-layout{min-height:490px;display:grid;grid-template-columns:1.05fr 1fr;gap:45px;align-items:center;max-width:1020px;padding-block:62px}
 .auth-copy>p:not(.eyebrow){max-width:43ch;margin-top:16px;color:var(--muted)}

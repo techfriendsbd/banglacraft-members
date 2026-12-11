@@ -54,11 +54,16 @@ async function transition(client: PoolClient, row: PortalRequest, state: string,
   await client.query("update requests set state=$2,updated_at=now() where id=$1", [row.id,state]);
   await audit(client,row,actor,role,action,{...detail,fromState:row.state,toState:state});
 }
-export async function emailUpdate(row: PortalRequest, subject: string, path = `/portal/request/${row.id}`) {
+export async function emailUpdate(row: PortalRequest, subject: string, {
+  path = `/portal/request/${row.id}`, note,
+}: {path?:string;note?:string} = {}) {
   if (!mailConfigured()) return;
   const [account] = await query<{ email: string }>("select email from accounts where id=$1 and email_verified", [row.account_id]);
   const destination = path === "/portal/cart" ? "your Cash Incentive cart" : "the request";
-  if (account) await mail(account.email, subject, `${subject} for ${reference(row.id)}. Sign in to view ${destination}: ${appOrigin()}${path}`).catch(console.error);
+  const introduction = `${subject} for ${reference(row.id)}.`;
+  const link = `Sign in to view ${destination}: ${appOrigin()}${path}`;
+  const message = note ? `${introduction}\n\nMessage from Back Office\n${note}\n\n${link}` : `${introduction} ${link}`;
+  if (account) await mail(account.email, subject, message).catch(console.error);
 }
 function sanitize(fields: Field[], candidate: Record<string, unknown>) {
   const data: Data = {};
@@ -309,9 +314,9 @@ export async function updateRequest(account: Account, body: Record<string, unkno
       }
       if (state === "corrections") await client.query("delete from request_signers where request_id=$1",[row.id]);
       await transition(client,row,state,account,role,action === "correct" ? "Corrections requested" : "Declined",
-        restricted(account,row.kind) ? { note: "Decision recorded by Approver." } : { note });
+        { note:action === "decline" && restricted(account,row.kind) ? "Decision recorded by Approver." : note });
       await notice(client,row,action === "correct" ? "Your request needs corrections." : "Your request was declined.");
-      return { row,state };
+      return { row,state,correctionNote:action === "correct" ? note : undefined };
     }
     if (action === "edit" || action === "draft-letter") {
       check(!restricted(account,row.kind) && row.state !== "approver","Editing is unavailable at this stage.",403);
@@ -449,9 +454,10 @@ export async function updateRequest(account: Account, body: Record<string, unkno
     if (row.kind === "membership" && state === "issuing") await notice(client,row,"Your membership application was approved.");
     return { row,state };
   });
-  if (result.state === "payment") await emailUpdate(result.row,"Payment requested",
-    result.row.kind === "cash-incentive" ? "/portal/cart" : undefined);
-  if (result.state === "corrections") await emailUpdate(result.row,"Corrections requested");
+  if (result.state === "payment") await emailUpdate(result.row,"Payment requested",{
+    path:result.row.kind === "cash-incentive" ? "/portal/cart" : undefined,
+  });
+  if (result.correctionNote) await emailUpdate(result.row,"Corrections requested",{note:result.correctionNote});
   const path = result.state === "corrections" && restricted(account,result.row.kind) ? "/portal/office" : `/portal/request/${result.row.id}`;
   return { path, issuing: result.state === "issuing", id: result.row.id };
 }

@@ -157,6 +157,21 @@ async function SigningReviewAction({ row }: {row:PortalRequest}) {
     confirmation="Return this application to the Reviewer to record a new signing decision?" secondary/>;
 }
 
+export function CorrectionNotice({ details, editHref }: {
+  details:Awaited<ReturnType<typeof requestDetails>>;editHref?:string;
+}) {
+  const {row,timeline} = details;
+  if (row.state!=="corrections") return null;
+  const note = timeline.find(entry => entry.action==="Corrections requested")?.detail.note;
+  // Older Cash Incentive decisions by restricted approvers kept only a generic audit entry.
+  const hasReason = note && !(row.kind==="cash-incentive" && note==="Decision recorded by Approver.");
+  return <section className="notice stack correction-notice" aria-labelledby="correction-notice-title">
+    <h2 id="correction-notice-title">Corrections requested</h2>
+    <p className="pre-line">{hasReason ? note : "Contact the Secretariat for the reason your request was returned."}</p>
+    {editHref && <Link className="btn" href={editHref}>Make corrections</Link>}
+  </section>;
+}
+
 export function RecordView({ details, account, sandboxOutcome }: {
   details:Awaited<ReturnType<typeof requestDetails>>;account:Account;sandboxOutcome?:SandboxOutcome;
 }) {
@@ -197,6 +212,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
   const allowed = stageFor(account,row);
   const memberEdit = !staff && (!membership || publicApplication || account.kind==="applicant") &&
     requestOpen(row.kind) && ["draft","corrections"].includes(row.state);
+  const editHref = memberEdit ? `${requestPath}/${row.id}/edit` : undefined;
   const membershipPayment = membership && !staff && row.state==="payment";
   const applicantMembership = membership && (publicApplication || account.kind==="applicant");
   const paidMembership = membership && !staff && payments.some(payment=>payment.stage==="credited");
@@ -211,10 +227,11 @@ export function RecordView({ details, account, sandboxOutcome }: {
     {enquirySent && <p className="notice" role="status">Your enquiry was sent to the Secretariat.</p>}
     {applicantMembership && <span className="visually-hidden" role="status">{paidMembership && row.state==="reviewer" ? "Operator verification complete. Reviewer is the current step." : ""}</span>}
     <LiveRequestStatus id={row.id} state={row.state} guest={publicApplication}/>
+    {!staff && <CorrectionNotice details={details} editHref={editHref}/>}
     {certificate && <article className="notice success"><ShieldCheck size={22}/><div><strong>Certificate ready to download</strong><p><a className="text-link" href={`/api/files/${certificate.id}?type=certificate`}><Download size={17}/>Download {certificateName(certificate.kind)}</a></p></div></article>}
     {row.state==="issuing" && (membership ? <MembershipIssuance row={row} account={account}/> : <div className="notice">Approval is recorded. The certificate will appear here when it is ready.
       {!publicApplication && (!staff || hasRole(account,"operator","approver")) && <ActionForm operation="decision" base={{id:row.id,action:"retry"}} label="Retry issuance" secondary/>}</div>)}
-    {publicApplication && row.state!=="draft" && <p className="notice">{membershipPayment ? "Application details saved. Use this browser to return to payment and check your status." :
+    {publicApplication && row.state!=="draft" && row.state!=="corrections" && <p className="notice">{membershipPayment ? "Application details saved. Use this browser to return to payment and check your status." :
       "Application received. Keep your reference and use this browser to check its status."}</p>}
     {membershipPayment && <MembershipPayment details={details} publicApplication={publicApplication} sandboxOutcome={sandboxOutcome}/>}
     {paidMembership && membershipReview>=0 && <section className="panel"><MembershipProgress step={membershipReview}/></section>}
@@ -230,7 +247,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
       <div><dt>Verified net FOB</dt><dd>{row.summary.fob ? `USD ${moneyLabel(Number(row.summary.fob))}` : "—"}</dd></div>
       <div><dt>Service charge</dt><dd>৳{moneyLabel(row.amount)}</dd></div>
       <div><dt>Review outcome</dt><dd>{row.summary.review || "Pending review"}</dd></div></dl></section>}
-    {memberEdit && <div className="notice"><Link className="btn" href={`${requestPath}/${row.id}/edit`}>{row.state==="draft" ? "Continue draft" : "Make corrections"}</Link></div>}
+    {editHref && row.state==="draft" && <div className="notice"><Link className="btn" href={editHref}>Continue draft</Link></div>}
     {allowed && <section className="panel decision-panel"><div className="section-heading"><div><h2>Review and decide</h2><p>Current stage · {row.state}</p></div>
       {!limited && row.state!=="approver" && <Link className="btn btn-outline" href={`/portal/request/${row.id}/edit`}>Edit request details</Link>}</div>
       {row.state==="approver" && needsTwoSigners(row.kind) && <SigningReviewAction row={row}/>}
@@ -254,7 +271,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
       {row.kind==="letter" && row.state!=="approver" && process.env.OLLAMA_URL && <ActionForm operation="decision" base={{id:row.id,action:"draft-letter"}} label="Generate draft with Ollama" secondary/>}
       {noc && row.state!=="approver" && process.env.NOC_OLLAMA_URL && <ActionForm operation="decision" base={{id:row.id,action:"draft-noc"}} label="Read attachments and draft with Ollama" secondary/>}
       <details className="decision-options"><summary>Request corrections</summary><ActionForm operation="decision" label="Send correction request" base={{id:row.id,action:"correct"}} secondary>
-        <FormField label="Reason" as="textarea" name="note" maxLength={2000} rows={3} required/></ActionForm></details>
+        <FormField label={<>Reason <small>Shared with the applicant by email and in the portal</small></>} as="textarea" name="note" maxLength={2000} rows={3} required/></ActionForm></details>
       {row.state==="approver" && <details className="decision-options"><summary>Decline request</summary><ActionForm operation="decision" label="Decline request" base={{id:row.id,action:"decline"}} secondary>
         <FormField label="Reason" as="textarea" name="note" maxLength={2000} rows={3} required/></ActionForm></details>}
     </section>}
