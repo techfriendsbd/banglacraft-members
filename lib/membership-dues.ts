@@ -67,11 +67,15 @@ export async function membershipBalance(companyId: string | null, client?: PoolC
   return {member,year,lines,total,upcoming,statusVersion:ledger.status_version,reconciled:ledger.reconciled,current:member.status==="active" && total===0};
 }
 
-export async function membershipDuesReport(year: number) {
-  return query(`with entries as (
-      select company_id,year,amount from membership_dues_ledger where year<=$3
+const outstandingTerms = `
+    with entries as (
+      select company_id,year,amount from membership_dues_ledger
+      where ($1::uuid is null or company_id=$1) and year<=$3
       union all ${annualYears}
-    ), terms as (select company_id,sum(amount) as due from entries group by company_id,year having sum(amount)>0),
+    ), terms as (select company_id,year,sum(amount) as due from entries group by company_id,year having sum(amount)>0)`;
+
+export async function membershipDuesReport(year: number) {
+  return query(`${outstandingTerms},
     balances as (select company_id,sum(due) as due from terms group by company_id)
     select m.status,count(*)::int as total,
       count(*) filter(where m.status='active' and coalesce(b.due,0)=0)::int as paid,
@@ -79,6 +83,43 @@ export async function membershipDuesReport(year: number) {
       coalesce(sum(b.due),0)::bigint as outstanding
     from memberships m left join balances b on b.company_id=m.company_id group by m.status`,
   [null,firstAutomaticDuesYear,year,annualMembershipDues]);
+}
+
+export type OutstandingDuesRow = {
+  serial:string; company:string; status:string; years:number[]; due:string;
+  request_id:string|null; renewal_stage:string|null;
+};
+
+export function outstandingDues(member: string, status: string, limit: number | null, offset: number) {
+  return query<OutstandingDuesRow>(`${outstandingTerms},
+    balances as (
+      select company_id,array_agg(year order by year) as years,sum(due) as due from terms group by company_id
+    )
+    select m.serial,c.name as company,m.status,b.years,b.due,renewal.id as request_id,
+      case when renewal.state='issuing' then 'Paid; issuing'
+        when payment.stage in ('recorded','reviewed','risk review') then 'Payment under review'
+        when payment.stage in ('created','started') then 'Checkout in progress'
+        when payment.stage='credited' then 'Paid'
+        when exists (select 1 from membership_dues_changes d where d.company_id=m.company_id
+          and d.kind='receipt' and d.state in ('review','approval')) then 'Cash receipt under review'
+        when renewal.kind='dues-settlement' then 'Settlement offered'
+        when renewal.id is not null then 'Awaiting payment'
+      end as renewal_stage
+    from balances b join memberships m on m.company_id=b.company_id join companies c on c.id=b.company_id
+    left join lateral (
+      select r.id,r.state,r.kind from requests r left join membership_dues_changes change on change.request_id=r.id
+      where r.company_id=b.company_id and (r.kind='renewal' and r.state in ('payment','issuing')
+        or r.kind='dues-settlement' and r.state='payment' and change.state='approved' and change.expires_at>now())
+      order by (r.kind='renewal') desc,r.created_at desc,r.id limit 1
+    ) renewal on true
+    left join lateral (
+      select p.stage from request_payments p where p.request_id=renewal.id
+        and (p.active_online or p.stage in ('recorded','reviewed','credited'))
+      order by p.created_at desc,p.id limit 1
+    ) payment on true
+    where strpos(m.serial,$5)>0 and ($6='' or m.status=$6)
+    order by b.due desc,m.serial limit $7 offset $8`,
+    [null,firstAutomaticDuesYear,fiscalYear(),annualMembershipDues,member,status,limit,offset]);
 }
 
 export async function materializeAnnualDues(client: PoolClient, companyId: string, year: number) {

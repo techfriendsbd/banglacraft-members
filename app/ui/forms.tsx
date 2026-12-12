@@ -191,9 +191,16 @@ export function VerifyForm() {
     <button className="btn"><T en="Verify certificate" bn="সনদ যাচাই করুন"/></button></form></FormValidation>;
 }
 
-export function ReportFilterForm({children}:{children:ReactNode}) {
+export function ReportFilterForm({children,dateRange=false}:{children:ReactNode;dateRange?:boolean}) {
   const validation = useFormValidation(form=>{
     const data = Object.fromEntries(portalFormData(form));
+    if (dateRange) {
+      const dates = dateFieldIssues(form);
+      if (!dates.length && typeof data.start==="string" && typeof data.end==="string" && data.start && data.end && data.end<data.start) {
+        dates.push({name:"end",message:"Choose a date on or after the start date."});
+      }
+      return [...nativeFieldIssues(form),...dates];
+    }
     return data.range==="custom" ? [...actionFieldIssues("report-range",data),...dateFieldIssues(form)] : [];
   });
   return <FormValidation value={validation.context}><form ref={validation.form} className="filter-bar" method="get" noValidate

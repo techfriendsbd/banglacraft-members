@@ -1,3 +1,4 @@
+import { collectionsLedger } from "./collections";
 import { membershipDuesReport } from "./membership-dues";
 import { cashPaymentState, certificatePaymentState, fiscalYear, gatewayCertificateKinds } from "./catalog";
 import { type Account, type PortalRequest, check, hasRole, idString, manualTesting, mayRead, query, restricted } from "./db";
@@ -126,15 +127,7 @@ export async function report(start: string, end: string, year = fiscalYear()) {
       count(*) filter(where state in ('payment','cash-payment'))::int as awaiting from requests where state<>'draft'
       and created_at >= $1::date::timestamp at time zone 'Asia/Dhaka'
       and created_at < ($2::date+1)::timestamp at time zone 'Asia/Dhaka' group by kind order by kind`,[start,end]),
-    query(`with ledger as (
-      select case when r.kind='dues-settlement' then 'renewal' else r.kind end as kind,p.channel,p.amount,coalesce(p.receipt_date,(p.settled_at at time zone 'Asia/Dhaka')::date) as credited,
-      (p.refunded_at at time zone 'Asia/Dhaka')::date as refunded from request_payments p join requests r on r.id=p.request_id
-      join payments checkout on checkout.id=p.id
-      where p.stage in ('credited','refund due','refunded') and checkout.gateway_test_amount is null
-      union all select 'renewal','historical',amount,receipt_date,null from historical_receipts
-      union all select 'renewal','cash',-l.amount,(c.details->>'date')::date,null
-        from membership_dues_ledger l join membership_dues_changes c on c.id=l.change_id where l.kind='receipt'
-    ) select kind,channel,coalesce(sum(amount) filter(where credited between $1 and $2),0)::int as gross,
+    query(`with ledger as (${collectionsLedger}) select kind,channel,coalesce(sum(amount) filter(where credited between $1 and $2),0)::int as gross,
       coalesce(sum(amount) filter(where refunded between $1 and $2),0)::int as refunds from ledger
       where credited between $1 and $2 or refunded between $1 and $2 group by kind,channel order by kind,channel`,[start,end]),
   ]);

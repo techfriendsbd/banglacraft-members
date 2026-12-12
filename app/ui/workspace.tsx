@@ -36,3 +36,7 @@ export function Workspace({ account, section, children }: {account:Account;secti
     <div className="header-actions"><Preferences/><ActionForm operation="sign-out" base={{backOffice:staff}} label="Sign out" secondary className="signout"/><LogOut size={17} className="logout-symbol" aria-hidden="true"/></div>
   </header><main className="workspace-body" id="main">{manualTesting() && <p className="test-mode-banner">Test portal · Use sample data</p>}{children}</main></div></div>;
 }
+
+export function Heading({ title,sub,children }: {title:string;sub?:string;children?:React.ReactNode}) {
+  return <div className="workspace-title"><div><h1>{title}</h1>{sub && <p>{sub}</p>}</div>{children}</div>;
+}

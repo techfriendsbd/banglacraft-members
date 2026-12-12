@@ -18,7 +18,9 @@ import { CheckField, FormField } from "../../ui/form-validation";
 import { CashCart } from "../../ui/cash-cart";
 import { PublicFrame } from "../../ui/public";
 import { CorrectionNotice, dateLabel, RecordView } from "../../ui/record";
-import { Workspace } from "../../ui/workspace";
+import { Heading, Workspace } from "../../ui/workspace";
+import { BackOfficeReport, ReportDirectory, ReportRequest, PrintReportButton } from "../../ui/back-office-reports";
+import { canViewReports, isReportId, reportPath } from "../../../lib/report-filters";
 import { StaffAccounts } from "../../ui/staff-accounts";
 import { duesRequired, duesRequiredMessage, membershipBalance, reminderWindow } from "../../../lib/membership-dues";
 import { DuesBreakdown, DuesReminder } from "../../ui/membership-dues";
@@ -66,9 +68,6 @@ function AuthPage({ screen,reset,passwordMinimum,testCode }: {screen:string;rese
     {isSignIn && <Link className="text-link" href="/backoffice"><T en="Staff and vendor sign-in" bn="কর্মী ও ভেন্ডর প্রবেশ"/></Link>}
     {!isSignIn && screen!=="password" && <Link className="text-link" href="/portal/sign-in">Back to sign in</Link>}
   </div></div></PublicFrame>;
-}
-function Heading({ title,sub,children }: {title:string;sub?:string;children?:React.ReactNode}) {
-  return <div className="workspace-title"><div><h1>{title}</h1>{sub && <p>{sub}</p>}</div>{children}</div>;
 }
 function Empty({ text,children }: {text:string;children?:React.ReactNode}) {
   return <div className="empty"><ClipboardList size={26} aria-hidden="true"/><p>{text}</p>{children}</div>;
@@ -202,6 +201,7 @@ async function MemberProfile({ serial,account }: {serial:string;account:Account}
   </>;
 }
 async function Reports({ search }: {search:SearchParams}) {
+  const print = search.print==="1";
   const year = fiscalYear();
   const mode = ["calendar","custom"].includes(String(search.range)) ? String(search.range) : "fiscal";
   const calendar = Number(isoDate().slice(0,4));
@@ -210,15 +210,23 @@ async function Reports({ search }: {search:SearchParams}) {
   const [groups,services,ledger] = await report(start,end,mode==="fiscal" ? year : fiscalYear(new Date(end+"T00:00:00Z")));
   const count = (status:string) => groups.find(row=>row.status===status)?.total || 0;
   const total = (field:string) => groups.reduce((sum,row)=>sum+Number(row[field]),0);
-  return <><Heading title="Reports" sub="Membership standing, service volumes, and verified collections."/>
-    <section className="panel"><ReportFilterForm><FormField as="select" label="Reporting period" name="range" defaultValue={mode}><option value="fiscal">July–June membership year</option><option value="calendar">Calendar year</option><option value="custom">Custom range</option></FormField>
+  const period = `${displayFormDate(start)} to ${displayFormDate(end)}`;
+  const href = `${reportPath}?${new URLSearchParams({range:mode,start,end})}`;
+  return <div className={`report-shell${print ? " report-print" : ""}`}>
+    {print && <p className="report-print-brand">Banglacraft Back Office</p>}
+    <Heading title="Reports" sub={print ? period : "Membership standing, service volumes, and verified collections."}>
+      <div className="report-actions">{print ? <><Link className="btn btn-outline" href={href}>Back to reports</Link><PrintReportButton/></> :
+        <Link className="btn btn-outline" href={href+"&print=1"} prefetch={false}>Print / Save PDF</Link>}</div>
+    </Heading>
+    {!print && <ReportDirectory/>}
+    {!print && <section className="panel"><ReportFilterForm><FormField as="select" label="Reporting period" name="range" defaultValue={mode}><option value="fiscal">July–June membership year</option><option value="calendar">Calendar year</option><option value="custom">Custom range</option></FormField>
       <Input name="start" label="Custom start" type="date" initial={start} required={false}/><Input name="end" label="Custom end" type="date" initial={end} required={false}/><button className="btn">Apply dates</button></ReportFilterForm>
-      <p className="muted">{displayFormDate(start)} to {displayFormDate(end)}</p></section>
+      <p className="muted">{period}</p></section>}
     <div className="stats">{[["Active",count("active")],["Inactive",count("inactive")],["Unverified",count("unverified")],["Active with zero dues",total("paid")],["Unpaid active",total("due")],["Outstanding",`৳${moneyLabel(total("outstanding"))}`]].map(([name,value])=><div className="stat" key={name}><span>{name}</span><strong>{value}</strong></div>)}</div>
     <section className="panel"><h2>Service activity</h2>{services.length ? <div className="table-scroll"><table><thead><tr><th>Service</th><th>Received</th><th>Served</th><th>Open</th><th>Awaiting payment</th></tr></thead><tbody>
       {services.map(item=><tr key={item.kind}><td>{titles[item.kind]}</td><td>{item.received}</td><td>{item.served}</td><td>{item.open}</td><td>{item.awaiting}</td></tr>)}</tbody></table></div> : <Empty text="No service activity for this period."/>}</section>
     <section className="panel"><h2>Collections</h2>{ledger.length ? <div className="table-scroll"><table><thead><tr><th>Fee type</th><th>Channel</th><th>Gross</th><th>Refunds</th><th>Net</th></tr></thead><tbody>
-      {ledger.map(item=><tr key={item.kind+item.channel}><td>{titles[item.kind]}</td><td>{item.channel}</td><td>৳{moneyLabel(item.gross)}</td><td>৳{moneyLabel(item.refunds)}</td><td>৳{moneyLabel(item.gross-item.refunds)}</td></tr>)}</tbody></table></div> : <Empty text="No verified collections for this period."/>}</section></>;
+      {ledger.map(item=><tr key={item.kind+item.channel}><td>{titles[item.kind]}</td><td>{item.channel}</td><td>৳{moneyLabel(item.gross)}</td><td>৳{moneyLabel(item.refunds)}</td><td>৳{moneyLabel(item.gross-item.refunds)}</td></tr>)}</tbody></table></div> : <Empty text="No verified collections for this period."/>}</section></div>;
 }
 function reportDate(value:unknown) {
   const date = typeof value==="string" ? parseFormDate(value) : undefined;
@@ -332,7 +340,12 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
   if (screen==="home" && !id && !staff) return <Home account={account}/>;
   if (screen==="office" && !id && staff) return <Office account={account} search={search}/>;
   if (screen==="test-inbox" && !id && staff && account.office==="secretary" && manualTesting()) return <TestInbox/>;
-  if (screen==="reports" && !id && staff) return <Reports search={search}/>;
+  if (screen==="reports" && canViewReports(account)) {
+    if (!id) return <Reports search={search}/>;
+    if (id==="request" && action && path.length===3) return <ReportRequest account={account} id={action}/>;
+    if (isReportId(id) && !action) return <BackOfficeReport account={account} id={id} search={search}/>;
+    notFound();
+  }
   if (screen==="members" && staff) return id==="dues" ? <DuesWork account={account} search={search}/> : id ? <MemberProfile serial={id} account={account}/> : <RegisterList search={search} account={account}/>;
   if (screen==="cash-settings" && !id && hasRole(account,"admin")) {
     const percentage = await cashDeclarationThreshold();
