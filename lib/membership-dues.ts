@@ -6,7 +6,9 @@ export const firstAutomaticDuesYear = 2028;
 export const duesRequired = (kind: string) => ["cash-incentive", "letter", "origin", "noc"].includes(kind);
 export const duesRequiredMessage = "Member services require an active membership with zero outstanding dues.";
 export function fullDuesGateway() {
-  return (process.env.SSL_MODE==="live" && !!process.env.SSL_LIVE_STORE && !!process.env.SSL_LIVE_PASSWORD && process.env.PORTAL_TEST!=="1") ||
+  const live = process.env.SSL_MODE==="live" ||
+    (process.env.SSL_MODE==="live-test" && process.env.MEMBERSHIP_DUES_LIVE==="1");
+  return (live && !!process.env.SSL_LIVE_STORE && !!process.env.SSL_LIVE_PASSWORD && process.env.PORTAL_TEST!=="1") ||
     (process.env.PORTAL_TEST==="1" && process.env.SSL_MODE==="sandbox" && !!process.env.SSL_TEST_STORE && !!process.env.SSL_TEST_PASSWORD);
 }
 export type DuesLine = { year: number; amount: number };

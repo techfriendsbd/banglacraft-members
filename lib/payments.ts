@@ -250,11 +250,12 @@ export async function startPayment(account: Account, body: Record<string, unknow
         check(await certificateSigningReady(row,client),"Online payment is temporarily unavailable for this service. Contact the Secretariat for an update.",503);
       }
     }
-    const scopedTest = !settlementToken && !(kind==="renewal" && Array.isArray(rows[0].data.dues)) && !cart && !gatewayCertificate && scopedCardTesting();
+    const fullDues = kind==="dues-settlement" || kind==="renewal" && Array.isArray(rows[0].data.dues);
+    const scopedTest = !fullDues && !cart && !gatewayCertificate && scopedCardTesting();
     check(!scopedTest || cardTestRequest(ids[0]),"Online payment testing is unavailable for this selection.",403);
     if (!cart && previous?.stage === "started" && previous.actors.url) return { url:previous.actors.url };
     const cardChannel = scopedTest ? testCardChannel() : undefined;
-    const testAmount = !settlementToken && (liveTestCheckout() || scopedTest) ? cardTestAmount(amount) : null;
+    const testAmount = !fullDues && (liveTestCheckout() || scopedTest) ? cardTestAmount(amount) : null;
     const tran = "BC" + randomBytes(13).toString("hex");
     const payment = await createCheckout(client,account,selection,tran,testAmount);
     const product = cart ? `Cash Incentive ${reference(payment.id)}` :

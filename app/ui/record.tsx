@@ -1,4 +1,4 @@
-import { renewalLines } from "../../lib/membership-dues";
+import { fullDuesGateway, renewalLines } from "../../lib/membership-dues";
 import { DuesBreakdown } from "./membership-dues";
 import { nocGoodsColumns, readNocGoods } from "../../lib/noc-goods";
 import { NocGoodsFields } from "./noc-goods-fields";
@@ -233,11 +233,12 @@ export function RecordView({ details, account, sandboxOutcome }: {
   const currentDecisions = lastSubmission<0 ? timeline : timeline.slice(0,lastSubmission);
   const committee = currentDecisions.find(entry=>entry.role==="reviewer" && entry.action==="Forwarded");
   const president = currentDecisions.find(entry=>entry.role==="approver" && ["Approved","Declined"].includes(entry.action));
-  const method = row.kind==="renewal" && Array.isArray(row.data.dues) && liveTestCheckout()
-    ? null : checkoutMethod(row.id,row.kind);
+  const fullDues = row.kind==="renewal" && Array.isArray(row.data.dues);
+  const checkout = checkoutMethod(row.id,row.kind);
+  const method = fullDues && checkout==="sslcommerz" && !fullDuesGateway() ? null : checkout;
   const renewalCheckout = row.kind === "renewal" ? payments.find(payment=>payment.active_online) : undefined;
   const renewalTestAmount = renewalCheckout ? renewalCheckout.gateway_test_amount :
-    row.kind === "renewal" && method === "sslcommerz" && liveTestCheckout() ? cardTestAmount(row.amount) : null;
+    !fullDues && row.kind==="renewal" && method==="sslcommerz" && liveTestCheckout() ? cardTestAmount(row.amount) : null;
   const allowed = stageFor(account,row);
   const memberEdit = !staff && (!membership || publicApplication || account.kind==="applicant") &&
     requestOpen(row.kind) && ["draft","corrections"].includes(row.state);

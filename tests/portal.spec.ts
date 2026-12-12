@@ -1303,7 +1303,7 @@ test("live POC renewal stays settled when full-price SSLCommerz checkout resumes
     values('0997',$1,'active',$2)`,[company.id,year-1]);
   const {rows:[account]} = await db.query<Account>(`insert into accounts(username,name,email,kind,company_id,enabled,email_verified)
     values('0997','Synthetic POC Member','poc-renewal@example.test','member',$1,true,true) returning *`,[company.id]);
-  const config = {PORTAL_TEST:"0",PORTAL_OPEN:"1",SSL_MODE:"live-test",SSL_LIVE_STORE:"synthetic",SSL_LIVE_PASSWORD:"synthetic",SSL_TEST_REQUESTS:"",SMTP_URL:""};
+  const config = {PORTAL_TEST:"0",PORTAL_OPEN:"1",SSL_MODE:"live-test",SSL_LIVE_STORE:"synthetic",SSL_LIVE_PASSWORD:"synthetic",SSL_TEST_REQUESTS:"",MEMBERSHIP_DUES_LIVE:"",SMTP_URL:""};
   const previous = Object.keys(config).map(key=>[key,process.env[key]] as const);
   Object.assign(process.env,config);
   let tran = "";
@@ -1349,6 +1349,26 @@ test("live POC renewal stays settled when full-price SSLCommerz checkout resumes
     }
     const {rows} = await db.query("select paid_through from memberships where company_id=$1",[company.id]);
     expect(rows).toEqual([{paid_through:year+1}]);
+
+    // The live dues override keeps legacy checkouts on the POC and bills new ledger dues in full.
+    const due = 3750, term = year-1;
+    await db.query("insert into membership_dues_ledger(company_id,year,kind,amount) values($1,$2,'opening',$3)",[company.id,term,due]);
+    const {rows:[renewal]} = await db.query(`insert into requests(kind,account_id,company_id,state,amount,year,data)
+      values('renewal',$1,$2,'payment',$3,$4,$5) returning id`,
+    [account.id,company.id,due,year,JSON.stringify({dues:[{year:String(term),amount:String(due)}]})]);
+    process.env.SSL_MODE = "live-test";
+    await expect(startPayment(account,{id:renewal.id})).rejects.toMatchObject({status:503});
+    process.env.MEMBERSHIP_DUES_LIVE = "1";
+    expectedCharge = due;
+    await startPayment(account,{id:renewal.id});
+    const {rows:[attempt]} = await db.query("select gateway_test_amount from payments where request_id=$1",[renewal.id]);
+    expect(attempt.gateway_test_amount).toBeNull();
+    const notification = new FormData();
+    notification.set("tran_id",tran);
+    notification.set("val_id","verified-full-dues");
+    expect((await gatewayNotification("ipn",notification)).issuingIds).toEqual([]);
+    expect((await membershipBalance(company.id))?.total).toBe(0);
+    expect(await renewalGross()).toBe(before+5000+due);
   } finally {
     mock.restoreAll();
     for (const [key,value] of previous) {
