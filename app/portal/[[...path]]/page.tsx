@@ -2,7 +2,7 @@ import { LiveRequestStatus } from "../../ui/live-request-status";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { Bell, Building2, ClipboardList, Download, FileCheck2, HandCoins, Layers3, LockKeyhole, Search, ShieldCheck, UsersRound } from "lucide-react";
-import { accountHome, currentAccount, currentGuestAccount, manualVerificationCode, minimumPasswordLength } from "../../../lib/auth";
+import { accountHome, currentAccount, duesPopupSessionKey, currentGuestAccount, manualVerificationCode, minimumPasswordLength } from "../../../lib/auth";
 import { certificateName } from "../../../lib/certificates";
 import { canManageCashFees, cashDeclarationThreshold } from "../../../lib/cash-settings";
 import { fiscalYear, forms, gatewayCertificateFees, moneyLabel, nocAttachmentApplication, titles } from "../../../lib/catalog";
@@ -20,6 +20,10 @@ import { PublicFrame } from "../../ui/public";
 import { CorrectionNotice, dateLabel, RecordView } from "../../ui/record";
 import { Workspace } from "../../ui/workspace";
 import { StaffAccounts } from "../../ui/staff-accounts";
+import { duesRequired, duesRequiredMessage, membershipBalance, reminderWindow } from "../../../lib/membership-dues";
+import { DuesBreakdown, DuesReminder } from "../../ui/membership-dues";
+import { previewDuesReminders } from "../../../lib/membership-dues-jobs";
+import { MembershipDuesAdmin } from "../../ui/membership-dues-admin";
 import { FeeDraftForm } from "../../ui/fee-draft";
 
 export const dynamic = "force-dynamic";
@@ -98,46 +102,87 @@ async function Home({ account }: {account:Account}) {
       <section className="panel"><h2>Recent activity</h2><RequestList rows={rows.slice(0,5)}/></section></>;
   }
   const member = account.company_id ? await memberRecord(account.username) : null;
-  const paid = member?.paid_through >= fiscalYear();
-  if (portalMode()==="cash-incentive") return <><Heading title="Cash Incentive" sub={member?.name || account.name}/>
+  const balance = await membershipBalance(account.company_id);
+  const paid = balance?.current;
+  const [pending] = balance?.member.status==="active" ? await query<{id:string}>(
+    "select id from requests where company_id=$1 and kind='renewal' and state in ('payment','issuing') order by year limit 1",[account.company_id]) : [];
+  const renewalHref = pending ? `/portal/request/${pending.id}` :
+    balance?.member.status==="active" && balance.total && requestOpen("renewal") ? "/portal/new/renewal" : undefined;
+  const popup = balance && (balance.total>0 || balance.upcoming>0 || !balance.reconciled) &&
+    <DuesReminder lines={balance.lines} year={balance.year} upcoming={balance.upcoming}
+      renewalHref={renewalHref} unverified={!balance.reconciled} sessionKey={await duesPopupSessionKey()}/>;
+  if (portalMode()==="cash-incentive") return <><Heading title="Cash Incentive" sub={member?.name || account.name}/>{popup}
     <div className="welcome"><div><h2>Cash Incentive Certificate</h2><p>{paid ? "Add applications to the cart and pay their charges together before review." : "Contact the Secretariat to bring your membership dues up to date before applying."}</p></div>
-      <Link className="btn" href="/portal/cart">View Cash Incentive cart</Link></div>
+      {paid && <Link className="btn" href="/portal/cart">View Cash Incentive cart</Link>}{renewalHref && <Link className="btn" href={renewalHref}>Review membership dues</Link>}</div>
     <Link className="btn btn-outline" href="/portal/new/profile"><Building2 size={18}/>Update profile or authorized signature</Link>
     <section className="panel"><h2>Recent requests</h2><RequestList rows={rows.filter(row=>requestOpen(row.kind)).slice(0,5)}/></section></>;
-  return <><Heading title="Member Services" sub={member?.name || account.name}/>
+  return <><Heading title="Member Services" sub={member?.name || account.name}/>{popup}
     <div className="welcome"><div><p className="eyebrow"><ShieldCheck size={17}/> Membership · {account.username}</p><h2>{paid ? "Your annual dues are current" : "Manage your annual dues"}</h2>
-    <p>{paid ? `Paid through June 30, ${member?.paid_through}.` : "Annual dues are ৳5,000 for each July–June membership year."}</p></div>
-    <Link className="btn" href={paid ? "/portal/certificates" : "/portal/new/renewal"}>{paid ? "View certificates" : "Renew membership"}</Link></div>
-    <section className="stack"><h2>Request a service</h2><ServiceCards member/>
+    <p>Confirmed balance ৳{moneyLabel(balance?.total ?? 0)}</p></div>
+    <Link className="btn" href={renewalHref || "/portal/certificates"}>{renewalHref ? "Review membership dues" : "View certificates"}</Link></div>
+    {balance && balance.lines.length>0 && <section className="panel"><h2>Outstanding dues by term</h2><DuesBreakdown lines={balance.lines}/></section>}
+    <section className="stack"><h2>Request a service</h2>{paid ? <ServiceCards member/> : <p className="notice">{duesRequiredMessage}</p>}
     <div className="actions"><Link className="btn btn-outline" href="/portal/new/profile"><Building2 size={18}/>Update profile</Link><Link className="btn btn-outline" href="/portal/new/enquiry"><Bell size={18}/>General enquiry</Link></div></section>
     <section className="panel"><div className="section-heading"><h2>Recent requests</h2><Link className="text-link" href="/portal/requests">View all requests</Link></div><RequestList rows={rows.slice(0,5)}/></section></>;
 }
-async function RegisterList({ search }: {search:SearchParams}) {
+async function DuesWork({account,search}: {account:Account;search:SearchParams}) {
+  if (!hasRole(account,"operator","reviewer","approver","admin")) notFound();
+  const role = hasRole(account,"reviewer"), approver = hasRole(account,"approver");
+  const pending = await query<{id:string;serial:string;name:string;kind:string;state:string}>(`select d.id,m.serial,c.name,d.kind,d.state
+    from membership_dues_changes d join memberships m on m.company_id=d.company_id join companies c on c.id=m.company_id
+    where (d.state='review' and $1 and d.operator_id<>$3)
+      or (d.state='approval' and $2 and d.operator_id<>$3 and d.reviewer_id<>$3)
+      or (d.state in ('review','approval') and d.operator_id=$3)
+    order by d.created_at limit 100`,[role,approver,account.id]);
+  const date = typeof search.date==="string" ? parseFormDate(search.date) : undefined;
+  const scheduled = date ? new Date(date+"T06:00:00Z") : undefined;
+  const preview = scheduled ? await previewDuesReminders(scheduled) : [];
+  const uncertain = await query<{serial:string;scheduled_on:string}>(`select m.serial,r.scheduled_on::text
+    from membership_dues_reminders r join accounts a on a.id=r.account_id join memberships m on m.company_id=a.company_id
+    where r.state='uncertain' or (r.state='sending' and r.created_at<now()-interval '15 minutes')
+    order by r.scheduled_on desc limit 50`);
+  return <><Heading title="Membership dues approvals"/>
+    <section className="panel stack"><h2>Pending changes</h2>
+      {pending.length ? <ul>{pending.map(row=><li key={row.id}><Link href={`/portal/members/${row.serial}`}>{row.name} · {row.serial}</Link> · {row.kind} · {row.state==="review" ? "Awaiting review" : "Awaiting approval"}</li>)}</ul> : <p>No pending items for your account.</p>}
+    </section>
+    <section className="panel stack"><h2>Preview dues reminders</h2>
+      <form method="get" className="filter-bar"><label className="field"><span>Scheduled date</span><input type="date" name="date" defaultValue={date} required/></label><button className="btn">Preview recipients</button></form>
+      {scheduled && (reminderWindow(scheduled) ? <><p>{preview.length} eligible members. Preview uses the balances currently recorded.</p>
+        {preview.length>0 && <div className="table-scroll"><table><thead><tr><th>Member</th><th>Next term</th><th>Long overdue</th></tr></thead>
+          <tbody>{preview.map(({recipient,upcoming,arrears})=><tr key={recipient.id}><th scope="row"><Link href={`/portal/members/${recipient.serial}`}>{recipient.name} · {recipient.serial}</Link></th>
+            <td>৳{moneyLabel(upcoming)}</td><td>৳{moneyLabel(arrears.reduce((sum,line)=>sum+line.amount,0))}</td></tr>)}</tbody></table></div>}</> : <p>There is no scheduled reminder on this date.</p>)}
+    </section>
+    {uncertain.length>0 && <section className="panel"><h2>Reminders requiring delivery review</h2><ul>{uncertain.map(row=><li key={row.serial+row.scheduled_on}>
+      <Link href={`/portal/members/${row.serial}`}>{row.serial}</Link> · {row.scheduled_on}</li>)}</ul></section>}
+  </>;
+}
+async function RegisterList({ search,account }: {search:SearchParams;account:Account}) {
   const q = typeof search.q==="string" ? search.q.slice(0,100) : "";
   const page = Math.min(10000,Math.max(1,Math.floor(Number(search.page)||1)));
   const data = await members(q,page);
   return <><Heading title="Member register" sub="Find an organization by its name or four-digit member ID."/>
+    {hasRole(account,"operator","reviewer","approver","admin") && <Link href="/portal/members/dues" className="text-link">Dues approvals and reminder preview</Link>}
     <section className="panel"><form className="filter-bar" method="get"><label className="field"><span>Company or member ID</span><input name="q" defaultValue={q} maxLength={100} placeholder="Search the register"/></label><button className="btn"><Search size={17}/>Search</button></form>
-    {!data.length ? <Empty text="No members match this search."/> : <div className="table-scroll"><table><thead><tr><th>Member ID</th><th>Company</th><th>Category</th><th>Status</th><th>Dues paid through</th></tr></thead><tbody>
+    {!data.length ? <Empty text="No members match this search."/> : <div className="table-scroll"><table><thead><tr><th>Member ID</th><th>Company</th><th>Category</th><th>Status</th><th>Recorded paid-through year</th></tr></thead><tbody>
       {data.map(row=><tr key={row.serial}><td><Link href={`/portal/members/${row.serial}`}>{row.serial}</Link></td><td>{row.name}</td><td>{row.category || "—"}</td><td><Status value={row.status}/></td><td>{row.paid_through ? `June ${row.paid_through}` : "—"}</td></tr>)}
     </tbody></table></div>}<Pager page={page} path={`?q=${encodeURIComponent(q)}&page=`} more={data.length===30}/></section></>;
 }
 async function MemberProfile({ serial,account }: {serial:string;account:Account}) {
   const row = await memberRecord(serial);
   if (!row) notFound();
-  const [events,archive,receipts] = await Promise.all([
+  const [events,archive,receipts,balance] = await Promise.all([
     query("select a.action,a.role,a.created_at,ac.name from audit a left join accounts ac on ac.id=a.actor where a.company_id=$1 order by a.id desc limit 30",[row.company_id]),
     query("select id,kind,issued_on::text,expires_on::text from certificates where company_id=$1 and kind in ('membership','renewal') order by issued_on desc",[row.company_id]),
     query("select reference,amount,year,receipt_date::text from historical_receipts where company_id=$1 order by receipt_date desc",[row.company_id]),
+    membershipBalance(row.company_id),
   ]);
   const edit = hasRole(account,"operator","admin","vendor");
   const secretary = account.office==="secretary";
   return <><Link href="/portal/members" className="text-link">Member register</Link><Heading title={row.name} sub={`Member ${row.serial}`}><Status value={row.status}/></Heading>
     <section className="panel"><h2>Company record</h2>
     {edit ? <ActionForm operation="member" base={{serial}} label="Save member record"><div className="fields">
-      <Input name="name" label="Company name" initial={row.name}/><Input name="through" label="Dues paid through (June year)" initial={String(row.paid_through || "")} required={false}/>
+      <Input name="name" label="Company name" initial={row.name}/>
       <FormField as="select" label="Category" name="category" defaultValue={row.category || ""}><option value="">Unverified</option><option value="ordinary">Ordinary</option><option value="associate">Associate</option></FormField>
-      <FormField as="select" label="Membership status" name="status" defaultValue={row.status}><option value="unverified">Unverified</option><option value="active">Active</option><option value="inactive">Inactive</option></FormField>
       <Input name="address" label="Registered address" initial={row.profile.address} required={false}/><Input name="phone" label="Phone" initial={row.profile.phone} type="tel" required={false}/>
       {secretary ? <><Input name="representative" label="Representative" initial={row.representative}/><Input name="email" label="Registered email" initial={row.email || ""} type="email" required={false}/>
       <Input name="password" label="New temporary password" type="password" autoComplete="new-password" required={false}/>
@@ -146,6 +191,7 @@ async function MemberProfile({ serial,account }: {serial:string;account:Account}
       <p>{row.representative} · {row.email || "Email unavailable"}</p></>}
     </div></ActionForm> : <p>{row.representative} · {row.email || "Email unavailable"} · {row.category || "Category unverified"}</p>}
     </section>
+    {balance && <MembershipDuesAdmin account={account} serial={serial} balance={balance}/>}
     {edit && <section className="panel"><h2>Authorized signature</h2>{row.signature && <p><a className="text-link" href={`/api/files/${row.signature}`}>Download current signature</a></p>}
       <ActionForm operation="member-signature" base={{serial}} label="Upload signature" multipart><FormField label="Signature image (JPEG or PNG)" type="file" name="file" accept="image/png,image/jpeg" required/></ActionForm></section>}
     <div className="content-grid record-grid"><section className="panel"><h2>Membership archive</h2>
@@ -168,7 +214,7 @@ async function Reports({ search }: {search:SearchParams}) {
     <section className="panel"><ReportFilterForm><FormField as="select" label="Reporting period" name="range" defaultValue={mode}><option value="fiscal">July–June membership year</option><option value="calendar">Calendar year</option><option value="custom">Custom range</option></FormField>
       <Input name="start" label="Custom start" type="date" initial={start} required={false}/><Input name="end" label="Custom end" type="date" initial={end} required={false}/><button className="btn">Apply dates</button></ReportFilterForm>
       <p className="muted">{displayFormDate(start)} to {displayFormDate(end)}</p></section>
-    <div className="stats">{[["Active",count("active")],["Inactive",count("inactive")],["Unverified",count("unverified")],["Paid dues",total("paid")],["Unpaid active",total("due")],["Outstanding",`৳${moneyLabel(total("due")*5000)}`]].map(([name,value])=><div className="stat" key={name}><span>{name}</span><strong>{value}</strong></div>)}</div>
+    <div className="stats">{[["Active",count("active")],["Inactive",count("inactive")],["Unverified",count("unverified")],["Active with zero dues",total("paid")],["Unpaid active",total("due")],["Outstanding",`৳${moneyLabel(total("outstanding"))}`]].map(([name,value])=><div className="stat" key={name}><span>{name}</span><strong>{value}</strong></div>)}</div>
     <section className="panel"><h2>Service activity</h2>{services.length ? <div className="table-scroll"><table><thead><tr><th>Service</th><th>Received</th><th>Served</th><th>Open</th><th>Awaiting payment</th></tr></thead><tbody>
       {services.map(item=><tr key={item.kind}><td>{titles[item.kind]}</td><td>{item.received}</td><td>{item.served}</td><td>{item.open}</td><td>{item.awaiting}</td></tr>)}</tbody></table></div> : <Empty text="No service activity for this period."/>}</section>
     <section className="panel"><h2>Collections</h2>{ledger.length ? <div className="table-scroll"><table><thead><tr><th>Fee type</th><th>Channel</th><th>Gross</th><th>Refunds</th><th>Net</th></tr></thead><tbody>
@@ -287,7 +333,7 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
   if (screen==="office" && !id && staff) return <Office account={account} search={search}/>;
   if (screen==="test-inbox" && !id && staff && account.office==="secretary" && manualTesting()) return <TestInbox/>;
   if (screen==="reports" && !id && staff) return <Reports search={search}/>;
-  if (screen==="members" && staff) return id ? <MemberProfile serial={id} account={account}/> : <RegisterList search={search}/>;
+  if (screen==="members" && staff) return id==="dues" ? <DuesWork account={account} search={search}/> : id ? <MemberProfile serial={id} account={account}/> : <RegisterList search={search} account={account}/>;
   if (screen==="cash-settings" && !id && hasRole(account,"admin")) {
     const percentage = await cashDeclarationThreshold();
     return <><Heading title="Cash Incentive settings" sub="Set the domestic-material threshold for new exporter declarations."/>
@@ -321,6 +367,14 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
         <a className="btn btn-outline" href={`/api/files/${cert.id}?type=certificate`}><Download size={18}/>Download</a></div>)}</div> : <Empty text="Issued certificates will appear here."/>}</section></>;
   }
   if (screen==="new" && id && !staff && requestOpen(id) && Object.hasOwn(forms,id) && (account.kind==="applicant" ? id==="membership" : id!=="membership")) {
+    const balance = duesRequired(id) || id==="renewal" ? await membershipBalance(account.company_id) : null;
+    if (duesRequired(id) && !balance?.current) redirect("/portal/home");
+    if (id==="renewal") {
+      if (balance?.member.status!=="active") redirect("/portal/home");
+      const [pending] = await query<{id:string}>("select id from requests where company_id=$1 and kind='renewal' and state in ('payment','issuing') order by year limit 1",[account.company_id]);
+      if (pending) redirect(`/portal/request/${pending.id}`);
+      if (!balance.total) redirect("/portal/home");
+    }
     const member = account.company_id ? await memberRecord(account.username) : null;
     const initial:PortalRequest["data"] = {};
     if (id==="membership") {
@@ -344,7 +398,7 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
     const fee = gatewayCertificateFees.get(id);
     return <><Heading title={titles[id]} sub={id==="enquiry" ? officeAddress : fee
       ? `Service Charge BDT ${fee}`
-      : "Complete the required fields and save your progress at any time."}/><RequestForm kind={id} initial={initial} declarationThreshold={threshold} cashBands={cashBands}/></>;
+      : "Complete the required fields and save your progress at any time."}/><RequestForm kind={id} initial={initial} declarationThreshold={threshold} cashBands={cashBands} renewalDues={balance?.lines}/></>;
   }
   if (screen==="request" && id && (!action || action==="edit")) {
     const details = await requestDetails(account,id);
@@ -353,13 +407,16 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
       const mayEdit = staff ? !limited && row.state!=="approver" && stageFor(account,row) :
         (row.kind!=="membership" || account.kind==="applicant") && requestOpen(row.kind) && ["draft","corrections"].includes(row.state);
       if (!mayEdit) notFound();
+      const balance = !staff && (duesRequired(row.kind) || row.kind==="renewal") ? await membershipBalance(account.company_id) : null;
+      if (!staff && duesRequired(row.kind) && !balance?.current) redirect("/portal/home");
+      if (row.kind==="renewal" && !staff && (!balance?.total || balance.member.status!=="active")) redirect("/portal/home");
       const [threshold,cashBands] = row.kind==="cash-incentive" && !staff
         ? await Promise.all([cashDeclarationThreshold(),cashFeeBands(row.summary.pricedFob ? String(row.summary.feeVersion) : undefined)])
         : [null,[]];
       return <><Link className="text-link" href={`/portal/request/${row.id}`}>Back to request</Link><Heading title={titles[row.kind]} sub={reference(row.id)}/>
         {!staff && <CorrectionNotice details={details}/>}
         {row.kind==="enquiry" && !staff && <p className="muted">{officeAddress}</p>}
-        <RequestForm kind={row.kind} id={row.id} initial={row.data} assets={details.assets} staff={staff} correction={row.state==="corrections"} declarationThreshold={threshold} cashBands={cashBands}/></>;
+        <RequestForm kind={row.kind} id={row.id} initial={row.data} assets={details.assets} staff={staff} correction={row.state==="corrections"} declarationThreshold={threshold} cashBands={cashBands} renewalDues={balance?.lines}/></>;
     }
     return <RecordView details={details} account={account}/>;
   }

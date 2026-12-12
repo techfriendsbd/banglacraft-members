@@ -134,3 +134,13 @@ docker compose exec -T -e PLAYWRIGHT_BASE_URL=http://edge:3000 -e PLAYWRIGHT_REA
 Use a fresh test database for each run because the tests exercise first sign-in, credential changes, and real workflow transitions against the synthetic records.
 
 To exercise the fallback in the isolated stack, stop Redis with `docker compose stop redis` and run `docker compose exec -T -e PLAYWRIGHT_BASE_URL=http://edge:3000 -e PLAYWRIGHT_REALTIME_OUTAGE=1 app npm test -- --grep 'membership handoff catches up'`. Start Redis again with `docker compose start redis`.
+
+## Membership dues automation
+
+Automatic annual billing starts July 1, 2027, using the July–June membership year in Asia/Dhaka. Preserve the existing register. Reconcile verified dues and credits through June 30, 2027, from **Back Office → Member register → Membership dues**. Review and approve each proposed settlement or opening entry before collecting it.
+
+Use **Member register → Dues approvals and reminder preview** to preview June 1, 8, 15, 22, and 29 and July 1. Leave `MEMBERSHIP_DUES_AUTOMATION` unset while reconciling opening records and reviewing reminder recipients. Set it to `1` in the private application environment and recreate the app to enable the worker. The worker posts scheduled annual charges once per member and term and checks reminders every 15 minutes after 09:00 Dhaka time on scheduled days. The portal calculates any annual charge due from the cutoff even if the worker has yet to post it. The delivery log prevents a restart from automatically sending an uncertain email again.
+
+Confirm working SMTP delivery. New ledger renewals and inactive-member settlements use full-price SSLCommerz checkout in production. Use `SSL_MODE=live` with the live credentials for collection. Test with synthetic data and the existing isolated sandbox or manual test portal before enabling production collection.
+
+[Membership dues rules](sessions/renewals-and-membership-certificates.md) · [Back Office procedures](sessions/back-office.md)

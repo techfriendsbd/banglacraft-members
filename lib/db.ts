@@ -74,8 +74,9 @@ export function migrate() {
       );
       create index if not exists request_queue on requests(state,updated_at);
       create index if not exists request_owner on requests(account_id,created_at);
-      create unique index if not exists open_renewal on requests(company_id,year)
-        where kind='renewal' and state not in ('declined','draft','corrections');
+      drop index if exists open_renewal;
+      create unique index if not exists pending_renewal_by_term on requests(company_id,year)
+        where kind='renewal' and state in ('payment','issuing');
       create index if not exists request_company on requests(company_id,created_at);
       alter table requests add column if not exists submitted_at timestamptz;
       alter table requests add column if not exists submitted_data jsonb;
@@ -161,6 +162,49 @@ export function migrate() {
       );
       create index if not exists audit_requests on audit(request_id,id);
       create index if not exists audit_company on audit(company_id,id);
+      create table if not exists membership_dues_changes (
+        id uuid primary key default gen_random_uuid(),
+        company_id uuid not null references memberships(company_id),
+        kind text not null check (kind in ('opening','activate','deactivate','receipt','waiver','settlement')),
+        state text not null default 'review' check (state in ('review','approval','approved','rejected','revoked')),
+        details jsonb not null, snapshot jsonb not null,
+        operator_id uuid not null references accounts(id),
+        reviewer_id uuid references accounts(id), approver_id uuid references accounts(id),
+        created_at timestamptz not null default now(), decided_at timestamptz,
+        request_id uuid unique references requests(id), token_hash text unique, expires_at timestamptz,
+        email_state text check (email_state in ('sending','sent','uncertain'))
+      );
+      create index if not exists membership_dues_change_company on membership_dues_changes(company_id,created_at desc);
+      create table if not exists membership_dues_status (
+        id bigint generated always as identity primary key,
+        company_id uuid not null references memberships(company_id),
+        change_id uuid not null unique references membership_dues_changes(id),
+        previous_status text not null, status text not null, changed_on date not null
+      );
+      create index if not exists membership_dues_status_company on membership_dues_status(company_id,changed_on,id);
+      create table if not exists membership_dues_ledger (
+        id bigint generated always as identity primary key,
+        company_id uuid not null references memberships(company_id),
+        year integer not null check (year between 1996 and 9999),
+        kind text not null check (kind in ('annual','opening','receipt','waiver','payment','settlement')),
+        amount integer not null check (amount <> 0),
+        change_id uuid references membership_dues_changes(id), payment_id uuid references payments(id),
+        created_at timestamptz not null default now()
+      );
+      create index if not exists membership_dues_ledger_company on membership_dues_ledger(company_id,year);
+      create unique index if not exists membership_dues_annual_once on membership_dues_ledger(company_id,year) where kind='annual';
+      create unique index if not exists membership_dues_payment_once on membership_dues_ledger(payment_id,year) where payment_id is not null;
+      create unique index if not exists membership_dues_receipt_once on membership_dues_changes(lower(details->>'reference'))
+        where kind='receipt' and state='approved';
+      create table if not exists membership_dues_reminders (
+        company_id uuid not null references memberships(company_id),
+        account_id uuid not null references accounts(id),
+        scheduled_on date not null,
+        state text not null check (state in ('sending','sent','uncertain')),
+        created_at timestamptz not null default now(),
+        primary key (company_id,scheduled_on)
+      );
+
       create table if not exists notifications (
         id bigint generated always as identity primary key, account_id uuid not null references accounts(id),
         message text not null, request_id uuid references requests(id), created_at timestamptz not null default now(),

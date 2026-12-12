@@ -1,8 +1,10 @@
+import { creditRenewalDues, duesRequired, duesRequiredMessage, materializeAnnualDues, membershipBalance, openRenewal } from "./membership-dues";
+import { creditSettlementDues } from "./membership-dues-approval";
 import type { PoolClient } from "pg";
 import { hashPassword, mail, mailConfigured, temporaryPassword, validEmail } from "./auth";
 import {
   cashExporterDeclaration, cashFeeBand, cashInvoiceFields, cashPaymentState, certificatePaymentState, defaultTariff, defaultTariffEffective, documents, fiscalYear, forms, gatewayCertificateFees, goodsFields, legacyMembershipFields, legacyOriginFields,
-  annualMembershipDues, membershipExports, membershipJoiningFee, membershipProducts, nocAttachmentApplication, prepaidCertificateFees, requestSections, secretariatEmail, titles, type Field,
+  membershipExports, membershipJoiningFee, membershipProducts, nocAttachmentApplication, prepaidCertificateFees, requestSections, secretariatEmail, titles, type Field,
 } from "./catalog";
 import { hasMembershipAttachment, membershipRowHasData, type MembershipAttachment } from "./membership-validation";
 import { queueRequestUpdate } from "./request-realtime";
@@ -23,7 +25,7 @@ import {
 type Data = PortalRequest["data"];
 export const uploadLimit = documentLimit;
 const activeStages = ["operator", "reviewer", "approver"];
-const services = ["cash-incentive", "letter", "origin", "noc"];
+
 const get = (data: Data, key: string) => String(data[key] ?? "");
 const membershipApplicant = (account: Account) => account.kind === "guest" || (account.kind === "applicant" && account.email_verified);
 export const stageFor = (account: Account, row: PortalRequest) => {
@@ -142,6 +144,7 @@ export async function save(account: Account, body: Record<string, unknown>) {
   const data = clean(kind,body.data,false);
   return transaction(async client => {
     let id = body.id;
+    if (duesRequired(kind)) check((await membershipBalance(account.company_id,client))?.current,duesRequiredMessage,409);
     if (!id && kind === "membership") {
       await client.query("select pg_advisory_xact_lock(hashtextextended($1,0))",[account.id]);
       const existing = await openMembershipApplication(account.id,client);
@@ -172,6 +175,7 @@ export async function upload(account: Account, requestId: unknown, category: str
   const buffer = Buffer.from(await file.arrayBuffer());
   return transaction(async client => {
     const row = await lookup(client,requestId);
+    if (account.kind==="member" && duesRequired(row.kind)) check((await membershipBalance(account.company_id,client))?.current,duesRequiredMessage,409);
     const staffProfile = row.kind === "profile" && category === "signature" && stageFor(account,row);
     check((account.kind !== "staff" && (row.kind !== "membership" || membershipApplicant(account)) &&
       requestOpen(row.kind) && mayRead(account,row) && ["draft","corrections"].includes(row.state)) || staffProfile,
@@ -212,7 +216,7 @@ export async function submit(account: Account, body: Record<string, unknown>) {
     const data = clean(row.kind,row.data,true,{attachments});
     Object.assign(data,requestHistory(row.kind,row.data));
     const prepaidFee = prepaidCertificateFees.get(row.kind);
-    let amount = row.kind === "membership" ? membershipJoiningFee : row.kind === "renewal" ? annualMembershipDues : prepaidFee ?? 0;
+    let amount = row.kind === "membership" ? membershipJoiningFee : prepaidFee ?? 0;
     let signature = row.signature;
     let summary = row.kind === "noc" ? {} : row.summary;
     const cash = row.kind === "cash-incentive";
@@ -220,9 +224,7 @@ export async function submit(account: Account, body: Record<string, unknown>) {
     if (account.kind === "member") {
       const { rows: [member] } = await client.query("select m.*,c.signature,a.email from memberships m join companies c on c.id=m.company_id join accounts a on a.id=$2 where m.company_id=$1 for update of m", [row.company_id,account.id]);
       check(member, "Membership record unavailable.", 409);
-      if (services.includes(row.kind)) {
-        check(member.status === "active" && member.paid_through >= fiscalYear(), "This service requires an active membership with current dues.", 409);
-      }
+      if (duesRequired(row.kind)) check((await membershipBalance(row.company_id,client))?.current,duesRequiredMessage,409);
       if (cash) {
         signature ??= member.signature;
         check(signature, "Upload your authorized signature through Update Profile before submitting.", 409);
@@ -235,9 +237,13 @@ export async function submit(account: Account, body: Record<string, unknown>) {
         summary = { pricedFob:row.summary.pricedFob || get(data,"fob"),feeVersion:quote.feeVersion,ceiling:quote.ceiling };
       }
       if (row.kind === "renewal") {
-        check(member.status === "active" && (member.paid_through === null || member.paid_through < fiscalYear()), "Your membership is already paid for this year or needs staff attention.", 409);
-        const { rows } = await client.query("select id from requests where company_id=$1 and kind='renewal' and year=$2 and state not in ('draft','declined','corrections')", [row.company_id,fiscalYear()]);
-        check(!rows.length,"A renewal for this year is already in progress.",409);
+        const balance = await membershipBalance(row.company_id,client);
+        check(balance?.member.status==="active" && balance.total>0,"There are no dues available for online renewal.",409);
+        check(balance.total<=2147483647,"Contact the Secretariat to arrange payment of this balance.",409);
+        check(!await openRenewal(client,balance.member.company_id),"Open the existing renewal to continue payment.",409);
+        await materializeAnnualDues(client,balance.member.company_id,balance.year);
+        data.dues = balance.lines.map(({year,amount})=>({year:String(year),amount:String(amount)}));
+        amount = balance.total;
       }
     }
     if (row.kind === "membership") {
@@ -534,7 +540,12 @@ export async function feeVersions(account: Account) {
 export async function creditRequest(client: PoolClient, paymentId: string, row: PortalRequest, actor?: Account, test = false) {
   const cashIntake = row.kind === "cash-incentive" && row.state === cashPaymentState;
   const certificateIntake = row.state === certificatePaymentState;
-  const state = row.kind === "membership" || cashIntake || certificateIntake ? "operator" : "issuing";
+  let state = row.kind === "membership" || cashIntake || certificateIntake ? "operator" : "issuing";
+  if (row.kind === "renewal" && !await creditRenewalDues(client,row,paymentId)) state = "completed";
+  if (row.kind === "dues-settlement") {
+    await creditSettlementDues(client,row,paymentId);
+    state = "completed";
+  }
   const signers = row.kind==="renewal" && state==="issuing" ? await recordRenewalSigners(client,row) : undefined;
   await transition(client,row,state,actor,test ? "test" : actor ? "approver" : "gateway",test ? "Test payment confirmed" : "Payment verified",
     {payment:paymentId,amount:row.amount,...(signers ? {signers} : {})});

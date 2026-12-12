@@ -72,6 +72,10 @@ async function accountFromSession(name: string, guest: boolean) {
       and (a.kind<>'member' or s.email_code_verified)`, [digest(value),guest]))[0];
 }
 export const currentAccount = cache(() => accountFromSession(sessionCookie,false));
+export async function duesPopupSessionKey() {
+  const value = (await cookies()).get(sessionCookie)?.value;
+  return value ? digest(value).slice(0,24) : undefined;
+}
 export const currentGuestAccount = () => accountFromSession(applicationCookie,true);
 export async function requireGuestAccount() {
   const account = await currentGuestAccount();

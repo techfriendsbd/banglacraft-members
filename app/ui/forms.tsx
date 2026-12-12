@@ -16,6 +16,8 @@ import { nocGoodsColumns } from "../../lib/noc-goods";
 import { actionFieldIssues } from "../../lib/action-validation";
 import { decimalPattern, documentError, documentMime, type FieldIssue } from "../../lib/field-validation";
 import { requestFieldIssues } from "../../lib/request-validation";
+import type { DuesLine } from "../../lib/membership-dues";
+import { DuesBreakdown } from "./membership-dues";
 import type { CheckoutMethod } from "../../lib/payments";
 import { T } from "./common";
 import { SupportingDocuments, type SupportingFile } from "./attachment-viewer";
@@ -44,6 +46,7 @@ function Notice({ error }: {error:string}) {
 function actionValues(operation:string, data:FormData, base?:Record<string,string|number|boolean>) {
   const values:Record<string,unknown> = {...base,...Object.fromEntries(data.entries())};
   if (operation==="member") values.verified = data.has("verified");
+  if (operation==="dues-proposal") values.waive = data.has("waive");
   if ((operation==="checkout" || operation==="test-checkout") && !base?.id) values.ids = data.getAll("ids");
   if (operation==="staff-accounts") Object.assign(values,{roles:data.getAll("roles"),enabled:data.has("enabled")});
   if (operation==="fees" && data.has("ceiling")) {
@@ -324,7 +327,8 @@ function MembershipFields({ initial, photo, signature }: {
   </>;
 }
 
-export function RequestForm({ kind, id, initial, assets = [], staff = false, correction = false, publicApplication = false, declarationThreshold = null, cashBands = [] }: {
+export function RequestForm({ renewalDues = [], kind, id, initial, assets = [], staff = false, correction = false, publicApplication = false, declarationThreshold = null, cashBands = [] }: {
+  renewalDues?: DuesLine[];
   kind:string; id?:string; initial:PortalRequest["data"]; assets?:Attachment[]; staff?:boolean; correction?:boolean;
   publicApplication?:boolean; declarationThreshold?:number|null; cashBands?:number[][];
 }) {
@@ -544,7 +548,7 @@ export function RequestForm({ kind, id, initial, assets = [], staff = false, cor
         {legacyApplication.length>0 && <div><strong>Previously uploaded application form</strong>
           <SupportingDocuments groups={[{files:savedFiles(legacyApplication)}]}/></div>}
       </div></section>}
-    {kind === "renewal" && <div className="panel"><h2>Annual membership dues</h2><p>৳{moneyLabel(annualMembershipDues)} for the current July–June membership year.</p></div>}
+    {kind === "renewal" && <div className="panel"><h2>Annual membership dues</h2><DuesBreakdown lines={renewalDues}/><p><strong>Total due ৳{moneyLabel(renewalDues.reduce((sum,line)=>sum+line.amount,0))}</strong></p></div>}
     {cashDeclaration && <section className="panel">
       <h2>Exporter declaration</h2>
       <p lang="bn">{cashExporterDeclaration(declarationThreshold)}</p>

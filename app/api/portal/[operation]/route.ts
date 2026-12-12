@@ -1,9 +1,11 @@
+import { cancelRenewal } from "../../../../lib/membership-dues";
+import { decideDuesChange, proposeDuesChange, sendSettlementLink } from "../../../../lib/membership-dues-approval";
 import { activateStaffSignatures, saveStaffAccount } from "../../../../lib/staff";
 import { signatureLimit } from "../../../../lib/field-validation";
 import { after } from "next/server";
-import { changePassword, recovery, register, requireAccount, requireGuestAccount, signIn, signOut, verifyCode } from "../../../../lib/auth";
+import { changePassword, recovery, register, rateLimit, requireAccount, requireGuestAccount, signIn, signOut, verifyCode } from "../../../../lib/auth";
 import { appOrigin, check, checkField, InputError } from "../../../../lib/db";
-import { cashAction, confirmTestPayment, requestOfficePayment, startMembershipSandbox, startPayment } from "../../../../lib/payments";
+import { cashAction, confirmTestPayment, requestOfficePayment, startMembershipSandbox, startPayment, startSettlementCheckout } from "../../../../lib/payments";
 import { issueRequests } from "../../../../lib/certificates";
 import { saveCashDeclarationThreshold } from "../../../../lib/cash-settings";
 import { editFee, markRead, save, submit, updateRequest, upload, uploadLimit } from "../../../../lib/workflow";
@@ -56,6 +58,10 @@ export async function POST(request: Request, context: { params: Promise<{ operat
     if (operation === "application-save") {
       return Response.json(await save(await requireGuestAccount(),{ ...body,kind:"membership" }));
     }
+    if (operation==="settlement-checkout") {
+      await rateLimit("settlement-checkout",ip,30);
+      return Response.json(await startSettlementCheckout(String(body.token || "")));
+    }
     const guestOperation = ["application-submit","application-checkout","application-test-checkout","application-sandbox-checkout","application-office-payment"].includes(operation);
     const account = await (guestOperation ? requireGuestAccount() : requireAccount());
     if (operation === "save") return Response.json(await save(account,body));
@@ -70,6 +76,14 @@ export async function POST(request: Request, context: { params: Promise<{ operat
     }
     if (operation === "read") return Response.json(await markRead(account));
     if (operation === "cash-settings") return Response.json(await saveCashDeclarationThreshold(account,body.percentage));
+    if (operation==="dues-proposal") return Response.json(await proposeDuesChange(account,body));
+    if (operation==="dues-decision") {
+      const result = await decideDuesChange(account,body);
+      const id = result.mailId;
+      if (id) after(()=>sendSettlementLink(id).catch(error=>console.error("Dues settlement delivery could not complete",error)));
+      return Response.json({path:result.path});
+    }
+    if (operation==="cancel-renewal") return Response.json(await cancelRenewal(account,body.id));
     if (operation === "member") return Response.json(await updateMember(account,body));
     if (operation === "cash") {
       const { id,issuingIds } = await cashAction(account,body);

@@ -395,3 +395,6 @@ body:has(.attachment-dialog[open]){overflow:hidden}
 .fee-band-table input{text-align:right;scroll-margin-block:3rem .5rem}
 .fee-band-actions .icon-button:last-child:hover{color:var(--error);background:var(--error-bg)}
 @media(max-width:420px){.fee-band-table td,.fee-band-table th{padding-inline:7px}}
+
+.membership-dues-dialog{width:min(440px,calc(100% - 32px));max-height:calc(100% - 32px);padding:24px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--text)}
+.membership-dues-dialog::backdrop{background:#12262088}

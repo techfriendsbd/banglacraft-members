@@ -24,10 +24,8 @@ export async function updateMember(account: Account, body: Record<string, unknow
   const email = String(body.email || "").trim().toLowerCase();
   const rep = String(body.representative || "").trim().slice(0,180);
   const category = String(body.category || "").trim();
-  const status = String(body.status || "").trim();
-  const through = String(body.through || "").trim();
   const checked = body.verified === true;
-  checkFields(actionFieldIssues("member",{name,representative:rep,email,phone,category,status,through,verified:checked}));
+  checkFields(actionFieldIssues("member",{name,representative:rep,email,phone,category,verified:checked}));
   const password = body.password ? newPassword(body.password) : null;
   await transaction(async client => {
     const { rows:[record] } = await client.query(`select m.*,c.name,c.profile,c.signature,a.id as account_id,a.name as representative,a.email,a.email_verified,a.enabled
@@ -35,7 +33,7 @@ export async function updateMember(account: Account, body: Record<string, unknow
     check(record,"Member record not found.",404);
     const changed = rep !== record.representative || (email || null) !== record.email || checked !== record.email_verified || password;
     check(!changed || account.office === "secretary","Only the Secretary can verify or change representative credentials.",403);
-    await client.query("update memberships set category=$2,status=$3,paid_through=$4 where serial=$1",[serial,category || null,status,through || null]);
+    await client.query("update memberships set category=$2 where serial=$1",[serial,category || null]);
     const profile = { ...record.profile,address,phone,representative:rep,email };
     await client.query("update companies set name=$2,profile=$3,signature=case when $4 then null else signature end where id=$1",[record.company_id,name,profile,rep!==record.representative]);
     if (changed) {
@@ -47,7 +45,7 @@ export async function updateMember(account: Account, body: Record<string, unknow
     await client.query("insert into audit(company_id,actor,role,action,detail) values($1,$2,$3,'Member record updated',$4)",
       [record.company_id,account.id,account.roles.includes("operator") ? "operator" : account.roles.includes("admin") ? "admin" : "vendor",JSON.stringify({
         before:{ name:record.name,email:record.email,representative:record.representative,category:record.category,status:record.status,paidThrough:record.paid_through,verified:record.email_verified },
-        after:{ name,email,representative:rep,category,status,paidThrough:through,verified:checked,address,phone },
+        after:{ name,email,representative:rep,category,status:record.status,paidThrough:record.paid_through,verified:checked,address,phone },
         credentialsReset:Boolean(password),
       })]);
   });

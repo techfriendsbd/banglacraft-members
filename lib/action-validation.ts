@@ -67,8 +67,6 @@ export function actionFieldIssues(operation:string, data:Record<string,unknown>,
     check(!email || validEmail(email),"email","Enter a valid email address.");
     if (data.verified===true) check(email && email!=="noemail@banglacraft.org","email","Enter a working email address before verifying the account.");
     check(["","ordinary","associate"].includes(text("category")),"category","Select an available category.");
-    check(["active","inactive","unverified"].includes(text("status")),"status","Select a membership status.");
-    check(!text("through") || /^20[0-9]{2}$/.test(text("through")),"through","Enter a four-digit membership year.");
   }
   if (operation==="historical") {
     check(/^\d{4}$/.test(text("serial")),"serial","Enter a four-digit member ID.");

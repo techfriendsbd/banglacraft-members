@@ -169,7 +169,7 @@ export function requestDocuments(kind:string, nocMode:unknown) {
 
 export const titles: Record<string, string> = {
   ...Object.fromEntries(services.map(({ key, name }) => [key, name])),
-  membership: "Membership application", renewal: "Membership renewal", profile: "Profile update", enquiry: "General enquiry",
+  membership: "Membership application", "dues-settlement":"Membership dues settlement", renewal: "Membership renewal", profile: "Profile update", enquiry: "General enquiry",
 };
 export const cashPaymentState = "cash-payment";
 export const statuses: Record<string, string> = {

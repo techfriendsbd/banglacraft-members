@@ -204,7 +204,7 @@ export async function issue(id: string) {
     const pdf = await render(await markup(row,company,key,issued,false,client),row.kind);
     await client.query("insert into certificates(id,request_id,company_id,kind,company_name,serial,issued_on,expires_on,document) values($1,$2,$3,$4,$5,$6,$7,$8,$9)",
       [key,row.id,company.id,row.kind,company.name,company.serial,issued,isMember ? `${row.year}-06-30` : null,pdf]);
-    if (row.kind === "renewal") await client.query("update memberships set paid_through=greatest(paid_through,$2) where company_id=$1",[company.id,row.year]);
+    if (row.kind === "renewal" && !Array.isArray(row.data.dues)) await client.query("update memberships set paid_through=greatest(paid_through,$2) where company_id=$1",[company.id,row.year]);
     await client.query("update requests set state='issued',updated_at=now() where id=$1",[row.id]);
     await client.query("insert into notifications(account_id,request_id,message) values($1,$2,'Your certificate is ready to download.')",[row.account_id,row.id]);
     await audit(client,{...row,company_id:company.id},undefined,"system","Certificate released",{ certificate:key });

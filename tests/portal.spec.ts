@@ -6,9 +6,12 @@ import pg from "pg";
 import WebSocket from "ws";
 import { POST as paymentReturn } from "../app/api/payments/[event]/route";
 import { cardTestAmount, certificatePaymentState, fiscalYear, nocBondedApplication, titles } from "../lib/catalog";
+import { hashPassword } from "../lib/auth";
+import { materializeAnnualDues, membershipBalance, reminderWindow } from "../lib/membership-dues";
+import { previewDuesReminders, sendDuesReminders } from "../lib/membership-dues-jobs";
 import { issue } from "../lib/certificates";
 import { isoDate, reference as cashReference, transaction, type Account, type PortalRequest } from "../lib/db";
-import { cardTestRequest, cashAction, checkoutMethod, gatewayNotification, membershipSandboxReturn, membershipSandboxVerification, startMembershipSandbox, startPayment } from "../lib/payments";
+import { cardTestRequest, cashAction, checkoutMethod, gatewayNotification, membershipSandboxReturn, membershipSandboxVerification, startMembershipSandbox, startPayment, startSettlementCheckout } from "../lib/payments";
 import { report } from "../lib/read-model";
 import { creditRequest, updateRequest } from "../lib/workflow";
 
@@ -590,8 +593,10 @@ test("closed portal keeps existing guest drafts accessible",async ({page}) => {
 
 test("manual test portal supports member email codes, recovery, and renewal payment confirmation",async ({page}) => {
   test.skip(process.env.PORTAL_MANUAL_TEST!=="1","Requires the isolated manual test portal.");
+  await db.query(`insert into membership_dues_ledger(company_id,year,kind,amount)
+    select company_id,$1,'opening',5000 from memberships where serial='0002'`,[fiscalYear()]);
   await member(page,"0002");
-  await page.getByRole("link",{name:"Renew membership"}).click();
+  await page.getByRole("dialog",{name:"Membership dues"}).getByRole("link",{name:"Review and pay dues"}).click();
   await page.getByRole("button",{name:"Continue to payment"}).click();
   await expect(page.getByRole("heading",{name:"Payment due"})).toBeVisible();
   const pay = page.getByRole("button",{name:"Pay with test confirmation"});
@@ -2656,4 +2661,133 @@ test("certificate signatures survive replacement and officer handover", async ({
   expect(pdfImages(renewalCertificate.document)).toMatch(/\b145\s+37\b/);
   expect(pdfImages(renewalCertificate.document)).toMatch(/\b157\s+37\b/);
   await Promise.all([applicant.close(),secretaryPage.close(),presidentPage.close(),successorPage.close()]);
+});
+
+test("membership dues reconcile verified history, restrict services, and track the July boundary", async ({browser,page})=>{
+  test.skip(process.env.PORTAL_TEST!=="1","Uses the isolated portal and synthetic mailbox.");
+  const email = "dues-ledger@example.test", serial = "0777";
+  const {rows:[company]} = await db.query("insert into companies(name) values('Synthetic Dues Ledger') returning id");
+  await db.query("insert into memberships(serial,company_id,status) values($1,$2,'active')",[serial,company.id]);
+  await db.query(`insert into accounts(username,name,email,kind,company_id,password,enabled,email_verified,must_change)
+    values($1,'Synthetic Dues Ledger',$2,'member',$3,$4,true,true,false)`,[serial,email,company.id,hashPassword(applicantPassword)]);
+  const [operator,reviewer,approver] = await Promise.all([0,1,2].map(()=>browser.newPage({baseURL:base})));
+  await Promise.all([staff(operator,"STAFF001"),staff(reviewer,"STAFF002"),staff(approver,"STAFF003")]);
+  const june = new Date("2027-05-31T18:00:00Z"), july = new Date("2027-06-30T18:00:00Z");
+  expect(reminderWindow(new Date(june.getTime()-1))).toBeNull();
+  expect(reminderWindow(june)).toMatchObject({date:"2027-06-01",june:true});
+  expect(reminderWindow(july)).toMatchObject({date:"2027-07-01",july:true});
+  expect(await membershipBalance(company.id,undefined,june)).toMatchObject({total:0,current:true,reconciled:false,upcoming:5000});
+  await signInMember(page,serial,applicantPassword,email);
+  await expect(page.getByRole("dialog",{name:"Membership dues"})).toBeVisible();
+  await page.getByRole("button",{name:"Dismiss"}).click();
+  await page.reload();
+  await expect(page.getByRole("dialog",{name:"Membership dues"})).toBeHidden();
+  await api(page.request,"save",{kind:"letter",data:{}});
+
+  async function propose(kind:string, fields:object = {}) {
+    await api(operator.request,"dues-proposal",{serial,kind,reason:"Synthetic documented decision",...fields});
+    const {rows:[row]} = await db.query("select id from membership_dues_changes where company_id=$1 order by created_at desc limit 1",[company.id]);
+    return row.id as string;
+  }
+  async function approve(id:string) {
+    await api(reviewer.request,"dues-decision",{id,action:"review"});
+    await api(reviewer.request,"dues-decision",{id,action:"approve"},403);
+    await api(approver.request,"dues-decision",{id,action:"approve"});
+  }
+  const opening = await propose("opening",{reference:"SYNTHETIC-LEDGER",lines:"2026 1800\n2028 -1000"});
+  await api(operator.request,"dues-decision",{id:opening,action:"review"},403);
+  await expect.poll(async()=> (await membershipBalance(company.id))?.total).toBe(0);
+  await approve(opening);
+  await page.goto("/portal/new/letter");
+  await expect(page).toHaveURL(base+"/portal/home");
+  await api(page.request,"save",{kind:"letter",data:{}},409);
+  expect(await membershipBalance(company.id,undefined,june)).toMatchObject({total:1800,current:false,reconciled:true,upcoming:4000});
+  const julyNotice = (await previewDuesReminders(july)).find(item=>item.recipient.email===email);
+  expect(julyNotice).toMatchObject({upcoming:0,arrears:[{year:2026,amount:1800}]});
+  await Promise.all([sendDuesReminders(june),sendDuesReminders(june)]);
+  const {rows:[mail]} = await db.query("select count(*)::int as count,min(body) as body from dev_mail where recipient=$1 and subject='Banglacraft membership dues'",[email]);
+  expect(mail.count).toBe(1);
+  expect(mail.body).toContain("৳4,000");
+  expect(mail.body).toContain("৳1,800");
+
+  expect(await membershipBalance(company.id,undefined,july)).toMatchObject({total:5800,lines:[{year:2026,amount:1800},{year:2028,amount:4000}]});
+  await transaction(async client=>{
+    await materializeAnnualDues(client,company.id,2028);
+    await materializeAnnualDues(client,company.id,2028);
+  });
+  const {rows:[bills]} = await db.query("select count(*)::int as count from membership_dues_ledger where company_id=$1 and kind='annual'",[company.id]);
+  expect(bills.count).toBe(1);
+  await approve(await propose("receipt",{reference:"SYNTHETIC-DUES-RECEIPT",date:isoDate()}));
+  await api(page.request,"save",{kind:"letter",data:{}});
+  await approve(await propose("deactivate"));
+  expect(await membershipBalance(company.id)).toMatchObject({total:0,current:false,member:{status:"inactive"}});
+  await api(page.request,"save",{kind:"letter",data:{}},409);
+  await approve(await propose("activate"));
+  expect(await membershipBalance(company.id)).toMatchObject({total:0,current:true,member:{status:"active"}});
+  await api(page.request,"save",{kind:"letter",data:{}});
+  await Promise.all([operator.close(),reviewer.close(),approver.close()]);
+});
+
+test("inactive membership settlement requires approval and only credits verified gateway payment once",async ({browser,page})=>{
+  test.skip(process.env.SSL_MODE!=="sandbox" || process.env.PORTAL_TEST!=="1","Requires the isolated sandbox-enabled portal.");
+  const email = "dues-settlement@example.test", serial = "0778";
+  const {rows:[company]} = await db.query(`insert into companies(name,profile) values('Synthetic Settlement','{"phone":"01700000000"}') returning id`);
+  await db.query("insert into memberships(serial,company_id,status) values($1,$2,'inactive')",[serial,company.id]);
+  await db.query(`insert into accounts(username,name,email,kind,company_id,email_verified)
+    values($1,'Synthetic Settlement',$2,'member',$3,true)`,[serial,email,company.id]);
+  await db.query("insert into membership_dues_ledger(company_id,year,kind,amount) values($1,$2,'opening',1800)",[company.id,fiscalYear()-1]);
+  const [operator,reviewer,approver] = await Promise.all([0,1,2].map(()=>browser.newPage({baseURL:base})));
+  await Promise.all([staff(operator,"STAFF001"),staff(reviewer,"STAFF002"),staff(approver,"STAFF003")]);
+  await api(operator.request,"dues-proposal",{serial,kind:"settlement",amount:"1000",waive:true,reason:"Synthetic settlement authorization"});
+  const {rows:[change]} = await db.query("select id from membership_dues_changes where company_id=$1",[company.id]);
+  await api(approver.request,"dues-decision",{id:change.id,action:"approve"},409);
+  await api(reviewer.request,"dues-decision",{id:change.id,action:"review"});
+  await api(approver.request,"dues-decision",{id:change.id,action:"approve"});
+  async function settlementLink() {
+    const {rows:[mail]} = await db.query("select body from dev_mail where recipient=$1 and subject='Banglacraft membership dues settlement' order by id desc limit 1",[email]);
+    return mail?.body.match(/\/dues-settlement\/([A-Za-z0-9_-]{43})/)?.[0] as string | undefined;
+  }
+  await expect.poll(settlementLink).toBeDefined();
+  let link = (await settlementLink())!;
+  await page.goto(link);
+  await expect(page.getByRole("button",{name:"Continue to SSLCommerz"})).toBeVisible();
+  await db.query("update membership_dues_changes set expires_at=now()-interval '1 second' where id=$1",[change.id]);
+  await page.reload();
+  await expect(page.getByText("This settlement link is unavailable.",{exact:false})).toBeVisible();
+  await api(approver.request,"dues-decision",{id:change.id,action:"resend"});
+  await expect.poll(settlementLink).not.toBe(link);
+  link = (await settlementLink())!;
+  const token = link.split("/").at(-1)!;
+  let tran = "";
+  mock.method(globalThis,"fetch",(input: URL | string, init?:RequestInit)=>{
+    const url = new URL(input);
+    expect(url.hostname).toBe("sandbox.sslcommerz.com");
+    if (url.pathname.endsWith("/api.php")) {
+      const payload = init?.body as URLSearchParams;
+      expect(payload.get("total_amount")).toBe("1000");
+      tran = payload.get("tran_id")!;
+      return Promise.resolve(Response.json({status:"SUCCESS",GatewayPageURL:"https://sandbox.sslcommerz.com/checkout",sessionkey:"synthetic-dues-session"}));
+    }
+    const amount = url.searchParams.get("val_id")==="valid-dues" ? "1000" : "999";
+    return Promise.resolve(Response.json({status:"VALID",tran_id:tran,amount,currency:"BDT",risk_level:"0",bank_tran_id:"synthetic-dues-payment"}));
+  });
+  try {
+    expect(await startSettlementCheckout(token)).toEqual({path:"https://sandbox.sslcommerz.com/checkout"});
+    const callback = new FormData();
+    callback.set("tran_id",tran);
+    callback.set("val_id","wrong-amount");
+    expect((await gatewayNotification("ipn",callback)).issuingIds).toEqual([]);
+    expect((await membershipBalance(company.id))?.total).toBe(1800);
+    callback.set("val_id","valid-dues");
+    expect((await gatewayNotification("ipn",callback)).issuingIds).toEqual([]);
+    expect((await gatewayNotification("success",callback)).issuingIds).toEqual([]);
+  } finally {
+    mock.restoreAll();
+  }
+  expect(await membershipBalance(company.id)).toMatchObject({total:0,current:false,member:{status:"inactive"}});
+  const {rows:lines} = await db.query("select kind,amount from membership_dues_ledger where company_id=$1 order by id",[company.id]);
+  expect(lines).toEqual([{kind:"opening",amount:1800},{kind:"payment",amount:-1000},{kind:"waiver",amount:-800}]);
+  await page.goto(link);
+  await expect(page.getByText("The approved payment was verified.")).toBeVisible();
+  await Promise.all([operator.close(),reviewer.close(),approver.close()]);
 });

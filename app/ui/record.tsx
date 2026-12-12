@@ -1,3 +1,5 @@
+import { renewalLines } from "../../lib/membership-dues";
+import { DuesBreakdown } from "./membership-dues";
 import { nocGoodsColumns, readNocGoods } from "../../lib/noc-goods";
 import { NocGoodsFields } from "./noc-goods-fields";
 import Link from "next/link";
@@ -231,7 +233,8 @@ export function RecordView({ details, account, sandboxOutcome }: {
   const currentDecisions = lastSubmission<0 ? timeline : timeline.slice(0,lastSubmission);
   const committee = currentDecisions.find(entry=>entry.role==="reviewer" && entry.action==="Forwarded");
   const president = currentDecisions.find(entry=>entry.role==="approver" && ["Approved","Declined"].includes(entry.action));
-  const method = checkoutMethod(row.id,row.kind);
+  const method = row.kind==="renewal" && Array.isArray(row.data.dues) && liveTestCheckout()
+    ? null : checkoutMethod(row.id,row.kind);
   const renewalCheckout = row.kind === "renewal" ? payments.find(payment=>payment.active_online) : undefined;
   const renewalTestAmount = renewalCheckout ? renewalCheckout.gateway_test_amount :
     row.kind === "renewal" && method === "sslcommerz" && liveTestCheckout() ? cardTestAmount(row.amount) : null;
@@ -244,7 +247,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
   const paidMembership = membership && !staff && payments.some(payment=>payment.stage==="credited");
   const membershipReview = row.state==="issuing" || row.state==="issued" ? membershipSteps.length :
     membershipSteps.findIndex(step=>step.state===row.state);
-  const recordCash = staff && !gatewayCertificate && hasRole(account,"operator") && !limited && row.state==="payment" &&
+  const recordCash = staff && row.kind!=="dues-settlement" && !gatewayCertificate && hasRole(account,"operator") && !limited && row.state==="payment" &&
     !payments.some(p=>["recorded","reviewed","risk review","credited"].includes(p.stage) || ((cashIncentive || membership) && p.active_online));
   return <><Link href={publicApplication ? "/membership" : staff ? "/portal/office" : "/portal/requests"} className="text-link">{publicApplication ? "Become a member" : staff ? "All work items" : "All requests"}</Link>
     <div className="workspace-title"><div><p className="eyebrow">{reference(row.id)}</p><h1>{titles[row.kind]}</h1></div>
@@ -273,6 +276,10 @@ export function RecordView({ details, account, sandboxOutcome }: {
       <div><dt>Verified net FOB</dt><dd>{row.summary.fob ? `USD ${moneyLabel(Number(row.summary.fob))}` : "—"}</dd></div>
       <div><dt>Service charge</dt><dd>৳{moneyLabel(row.amount)}</dd></div>
       <div><dt>Review outcome</dt><dd>{row.summary.review || "Pending review"}</dd></div></dl></section>}
+    {row.kind==="renewal" && row.state==="payment" && !staff &&
+      !payments.some(p=>p.active_online || ["recorded","reviewed"].includes(p.stage)) &&
+      <ActionForm operation="cancel-renewal" base={{id:row.id}} label="Cancel unpaid renewal" secondary
+        confirmation="Cancel this unpaid renewal? The dues will remain on your balance."/>}
     {editHref && row.state==="draft" && <div className="notice"><Link className="btn" href={editHref}>Continue draft</Link></div>}
     {allowed && <section className="panel decision-panel"><div className="section-heading"><div><h2>Review and decide</h2><p>Current stage · {row.state}</p></div>
       {!limited && row.state!=="approver" && <Link className="btn btn-outline" href={`/portal/request/${row.id}/edit`}>Edit request details</Link>}</div>
@@ -335,7 +342,7 @@ export function RecordView({ details, account, sandboxOutcome }: {
         {staff && letter && row.summary.prose && <><h3>Letter draft · {row.summary.reference}</h3><p className="pre-line">{row.summary.prose}</p></>}
         {staff && noc && row.summary.prose && <><h3>{row.summary.nocPurpose}</h3><p className="pre-line">{row.summary.prose}</p>
 </>}
-        {row.kind==="renewal" && <p>Annual membership dues for the year ending June {row.year}.</p>}
+        {row.kind==="renewal" && <DuesBreakdown lines={renewalLines(row)}/>}
         {supportingGroups.length>0 && <><h3>Supporting documents</h3><SupportingDocuments groups={supportingGroups}/></>}
       </section>
       <section className="panel">

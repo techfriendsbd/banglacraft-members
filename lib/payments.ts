@@ -1,3 +1,5 @@
+import { duesRequired, duesRequiredMessage, fullDuesGateway, membershipBalance, renewalPayable } from "./membership-dues";
+import { settlementFromToken, settlementPayable } from "./membership-dues-approval";
 import { randomBytes } from "node:crypto";
 import type { PoolClient } from "pg";
 import { appOrigin, check, checkField, checkFields, hasRole, idString, InputError, isoDate, manualTesting, mayRead, reference, requestOpen, restricted, transaction, query, type Account, type PortalRequest } from "./db";
@@ -174,17 +176,23 @@ export async function startMembershipSandbox(account:Account, value:unknown) {
   }
 }
 
-async function selectCheckout(client: PoolClient, account: Account, body: Record<string, unknown>, test = false) {
+async function selectCheckout(client: PoolClient, account: Account, body: Record<string, unknown>, test = false, settlementToken?: string) {
   const selected = Array.isArray(body.ids) ? body.ids : null;
   const cart = selected !== null;
   const ids = selected ? [...new Set(selected.map(value => idString(value).toLowerCase()))] : [idString(body.id)];
   checkField(ids.length,"ids","Select at least one application to pay for.");
   check(cart ? account.kind === "member" && account.company_id : account.kind !== "staff","Payment is unavailable for this account.",403);
   const { rows } = await client.query<PortalRequest>("select * from requests where id=any($1::uuid[]) order by id for update",[ids]);
-  check(rows.length === ids.length && rows.every(row => requestOpen(row.kind) && mayRead(account,row) &&
+  check(rows.length === ids.length && rows.every(row => (row.kind==="dues-settlement" ? !!settlementToken : requestOpen(row.kind)) && mayRead(account,row) &&
     (account.kind !== "guest" || row.kind === "membership") &&
     (cart ? row.kind === "cash-incentive" && row.company_id === account.company_id : row.kind !== "cash-incentive")),
   "Payment is unavailable for this selection.",403);
+  for (const row of rows) {
+    if (duesRequired(row.kind)) check((await membershipBalance(row.company_id,client))?.current,duesRequiredMessage,409);
+    if (row.kind==="renewal" && Array.isArray(row.data.dues) && !test) check(fullDuesGateway(),"Full-price membership checkout is unavailable. Contact the Secretariat.",503);
+    if (row.kind==="renewal") check(await renewalPayable(client,row),"This renewal balance changed. Restart the renewal or contact the Secretariat.",409);
+    if (row.kind==="dues-settlement") check(settlementToken && await settlementPayable(client,row,settlementToken),"This settlement is no longer payable.",409);
+  }
   check(rows.every(row => awaitingPayment(row) && row.amount >= (test ? 1 : 10)),"Only applications awaiting payment can be paid.",409);
   check(!test || !gatewayCertificateKinds.includes(rows[0].kind),"This service requires payment through SSLCommerz.",409);
   const { rows: [previous] } = await client.query<Payment>(`select p.* from request_payments rp join payments p on p.id=rp.id
@@ -218,12 +226,21 @@ async function updateOnlineAttempt(tran: string, previousStage: "created" | "sta
     for (const row of rows) queueRequestUpdate(client,row.request_id);
   });
 }
-export async function startPayment(account: Account, body: Record<string, unknown>) {
+export async function startSettlementCheckout(token: string) {
+  check(fullDuesGateway(),"Full-price membership checkout is unavailable. Contact the Secretariat.",503);
+  const settlement = await settlementFromToken(token);
+  check(settlement?.state==="payment","This settlement link is unavailable.",404);
+  const [account] = await query<Account>("select a.* from accounts a join requests r on r.account_id=a.id where r.id=$1",[settlement.id]);
+  check(account,"This settlement link is unavailable.",404);
+  return startPayment(account,{id:settlement.id},token);
+}
+
+export async function startPayment(account: Account, body: Record<string, unknown>, settlementToken?: string) {
   const config = gateway();
   check(config,"Online payment is currently unavailable. Try again later.",503);
   const origin = callbackOrigin();
   const attempt = await transaction(async client => {
-    const selection = await selectCheckout(client,account,body);
+    const selection = await selectCheckout(client,account,body,false,settlementToken);
     const {cart,ids,rows,previous,amount} = selection;
     const kind = rows[0].kind;
     const gatewayCertificate = gatewayCertificateKinds.includes(kind);
@@ -233,11 +250,11 @@ export async function startPayment(account: Account, body: Record<string, unknow
         check(await certificateSigningReady(row,client),"Online payment is temporarily unavailable for this service. Contact the Secretariat for an update.",503);
       }
     }
-    const scopedTest = !cart && !gatewayCertificate && scopedCardTesting();
+    const scopedTest = !settlementToken && !(kind==="renewal" && Array.isArray(rows[0].data.dues)) && !cart && !gatewayCertificate && scopedCardTesting();
     check(!scopedTest || cardTestRequest(ids[0]),"Online payment testing is unavailable for this selection.",403);
     if (!cart && previous?.stage === "started" && previous.actors.url) return { url:previous.actors.url };
     const cardChannel = scopedTest ? testCardChannel() : undefined;
-    const testAmount = liveTestCheckout() || scopedTest ? cardTestAmount(amount) : null;
+    const testAmount = !settlementToken && (liveTestCheckout() || scopedTest) ? cardTestAmount(amount) : null;
     const tran = "BC" + randomBytes(13).toString("hex");
     const payment = await createCheckout(client,account,selection,tran,testAmount);
     const product = cart ? `Cash Incentive ${reference(payment.id)}` :
@@ -280,9 +297,13 @@ async function payable(client: PoolClient, payment: Payment, rows: CoveredReques
     rows.reduce((sum,row) => sum+row.allocated,0) !== payment.amount) return false;
   if (payment.checkout_company_id && rows.some(row => row.kind !== "cash-incentive" || row.company_id !== payment.checkout_company_id)) return false;
   if (rows.some(row => row.state === cashPaymentState) && !payment.checkout_company_id) return false;
+  for (const row of rows) {
+    if (row.kind==="renewal" && !await renewalPayable(client,row)) return false;
+    if (row.kind==="dues-settlement" && (payment.channel!=="online" || !await settlementPayable(client,row))) return false;
+  }
   const gatewayCertificate = gatewayCertificateKinds.includes(rows[0].kind);
   if (gatewayCertificate && payment.channel !== "online") return false;
-  const singlePayment = gatewayCertificate || ["cash-incentive","membership","renewal"].includes(rows[0].kind);
+  const singlePayment = gatewayCertificate || ["cash-incentive","membership","renewal","dues-settlement"].includes(rows[0].kind);
   const conflict = await client.query(`select 1 from request_payments where request_id=any($1::uuid[]) and id<>$2
     and (stage='credited' or ($3 and (stage='risk review' or ($4 and stage in ('recorded','reviewed'))))) limit 1`,
   [rows.map(row => row.id),payment.id,singlePayment,payment.channel === "online"]);
@@ -345,7 +366,7 @@ export async function gatewayNotification(event: string, form: FormData) {
     where p.gateway_id=$1`,[tran]);
   if (!attempt) return { path:"/portal/payment/status",issuingIds:[] };
   const gatewayCertificate = attempt.kind && gatewayCertificateKinds.includes(attempt.kind);
-  const path = attempt.checkout_company_id ? `/portal/cart/payment/${attempt.id}` :
+  const path = attempt.kind==="dues-settlement" ? "/dues-settlement" : attempt.checkout_company_id ? `/portal/cart/payment/${attempt.id}` :
     `/portal/${attempt.guest_application ? "application" : gatewayCertificate ? "request" : "payment"}/${attempt.request_id}`;
   if ((gatewayCertificate || attempt.checkout_company_id) && !certificateGatewayAllowed()) return { path,issuingIds:[] };
   if (config && (event === "failure" || event === "cancel")) await checkFailedCheckout(config,attempt,tran);
@@ -394,7 +415,7 @@ export async function cashAction(account: Account, body: Record<string, unknown>
     }
     const { rows: [row] } = await client.query<PortalRequest>("select * from requests where id=$1 for update",[id]);
     check(row,"Request not found.",404);
-    check(!gatewayCertificateKinds.includes(row.kind),"This service requires payment through SSLCommerz.",409);
+    check(!gatewayCertificateKinds.includes(row.kind) && row.kind!=="dues-settlement","This service requires payment through SSLCommerz.",409);
     check(!restricted(account,row.kind) || stage === "approver","Cash Incentive intake is restricted.",403);
     if (action === "record") {
       check(row.state === "payment" && row.amount>0,"There is no payment due.",409);
@@ -404,6 +425,12 @@ export async function cashAction(account: Account, body: Record<string, unknown>
       const { rows } = await client.query(`select id from request_payments where request_id=$1
         and ((channel='cash' and stage in ('recorded','reviewed','credited')) or ($2 and active_online))`,[row.id,["cash-incentive","membership","renewal"].includes(row.kind)]);
       check(!rows.length,"A payment is already in progress.",409);
+      if (row.kind==="renewal") {
+        await client.query("select pg_advisory_xact_lock(hashtextextended(lower($1),41723063))",[ref]);
+        const used = await client.query(`select 1 from historical_receipts where lower(reference)=lower($1)
+          union all select 1 from membership_dues_changes where kind='receipt' and state='approved' and lower(details->>'reference')=lower($1)`,[ref]);
+        checkField(!used.rowCount,"reference","This receipt reference is already recorded.",409);
+      }
       const receipt = await client.query("insert into payments(request_id,channel,stage,amount,reference,receipt_date,actors) values($1,'cash','recorded',$2,$3,$4,$5) on conflict do nothing",
         [row.id,row.amount,ref,date,JSON.stringify({ operator:account.id })]);
       checkField(receipt.rowCount,"reference","This receipt reference is already recorded.",409);
