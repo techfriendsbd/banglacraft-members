@@ -85,6 +85,13 @@ export async function membershipDuesReport(year: number) {
   [null,firstAutomaticDuesYear,year,annualMembershipDues]);
 }
 
+export function outstandingDuesByYear() {
+  return query<{year:number|null; due:string; members:number}>(`${outstandingTerms}
+    select year,coalesce(sum(due),0) as due,count(distinct company_id)::int as members
+    from terms group by grouping sets ((year),()) order by year desc nulls first`,
+  [null,firstAutomaticDuesYear,fiscalYear(),annualMembershipDues]);
+}
+
 export type OutstandingDuesRow = {
   serial:string; company:string; status:string; years:number[]; due:string;
   request_id:string|null; renewal_stage:string|null;

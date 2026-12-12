@@ -13,7 +13,7 @@ export function Workspace({ account, section, children }: {account:Account;secti
   const member = account.kind === "member";
   const superadmin = isSuperAdmin(account);
   const routes = superadmin ? [["staff","Staff accounts","কর্মী অ্যাকাউন্ট",UsersRound],feeScheduleLink] as const : staff ? [
-    ["office","Work queue","কাজের তালিকা",LayoutDashboard],["members","Member register","সদস্য তালিকা",UsersRound],
+    ["dashboard","Dashboard","ড্যাশবোর্ড",LayoutDashboard],["office","Work queue","কাজের তালিকা",ClipboardList],["members","Member register","সদস্য তালিকা",UsersRound],
     ["reports","Reports","প্রতিবেদন",ChartNoAxesCombined],["notifications","Notifications","বিজ্ঞপ্তি",Bell],
     ...(canManageCashFees(account) ? [feeScheduleLink] : []),
     ...(account.roles.includes("admin") ? [["cash-settings","Cash Incentive settings","নগদ সহায়তার সেটিংস",Settings2] as const] : []),

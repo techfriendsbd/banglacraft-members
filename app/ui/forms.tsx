@@ -191,7 +191,7 @@ export function VerifyForm() {
     <button className="btn"><T en="Verify certificate" bn="সনদ যাচাই করুন"/></button></form></FormValidation>;
 }
 
-export function ReportFilterForm({children,dateRange=false}:{children:ReactNode;dateRange?:boolean}) {
+export function ReportFilterForm({children,dateRange=false,anchor}:{children:ReactNode;dateRange?:boolean;anchor?:string}) {
   const validation = useFormValidation(form=>{
     const data = Object.fromEntries(portalFormData(form));
     if (dateRange) {
@@ -210,7 +210,8 @@ export function ReportFilterForm({children,dateRange=false}:{children:ReactNode;
       if (await validation.submit()) {
         const search = new URLSearchParams();
         for (const [name,value] of portalFormData(form)) if (typeof value==="string") search.append(name,value);
-        window.location.search = search.toString();
+        if (anchor) window.location.assign(`${window.location.pathname}?${search}#${anchor}`);
+        else window.location.search = search.toString();
       }
     }}>{children}</form></FormValidation>;
 }

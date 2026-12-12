@@ -40,10 +40,20 @@ export async function cashIncentivePayment(account: Account, value: string) {
       and p.stage='credited' where p.id=$1 and r.company_id=$2 order by r.created_at`,[id,account.company_id]);
   return { payment,applications };
 }
-export async function officeQueue(account: Account, mode: string, page: number) {
-  const roles = account.roles.filter(role => ["operator","reviewer","approver"].includes(role));
+export function officeQueueRoles(account:Account) {
+  const roles = account.roles.filter(role=>role==="operator" || role==="reviewer" || role==="approver");
   if (hasRole(account,"admin","vendor") && !roles.includes("operator")) roles.push("operator");
-  return query(`select r.id,r.state,r.kind,r.created_at,r.updated_at,r.amount,r.year,
+  return roles;
+}
+
+type OfficeQueueRow = Pick<PortalRequest,"id"|"state"|"kind"|"created_at"|"updated_at"|"amount"|"year"> & {
+  company:string|null; payment_state:string; queue_total?:number;
+};
+
+export async function officeQueue(account: Account, mode:string, page:number, pageSize=30, includeTotal=false) {
+  const roles = officeQueueRoles(account);
+  return query<OfficeQueueRow>(`select r.id,r.state,r.kind,r.created_at,r.updated_at,r.amount,r.year,
+      ${includeTotal ? "count(*) over()::int as queue_total," : ""}
       case when r.state in ('cash-payment',$6) or ($1 and r.kind='cash-incentive') then null else coalesce(c.name,r.data->>'company') end as company,
       coalesce((select p.stage from request_payments p where p.request_id=r.id and p.stage in ('recorded','reviewed','risk review','refund due','duplicate') order by p.created_at desc limit 1),'') as payment_state
     from requests r left join companies c on c.id=r.company_id
@@ -58,7 +68,8 @@ export async function officeQueue(account: Account, mode: string, page: number) 
       or (r.state='payment' and r.kind<>all($5::text[]) and 'operator'=any($2) and (not $1 or r.kind<>'cash-incentive') and not exists
         (select 1 from request_payments p where p.request_id=r.id and (p.stage in ('recorded','reviewed','risk review')
           or (r.kind in ('cash-incentive','membership') and p.active_online))))
-    ) order by r.updated_at desc limit 30 offset $4`,[restricted(account,"cash-incentive"),roles,mode,(page-1)*30,gatewayCertificateKinds,certificatePaymentState]);
+    ) order by r.updated_at desc,r.id limit $7 offset $4`,
+    [restricted(account,"cash-incentive"),roles,mode,(page-1)*pageSize,gatewayCertificateKinds,certificatePaymentState,pageSize]);
 }
 export type RequestAuditEntry = {
   id: string; action: string; role: string; actor: string | null; created_at: Date;

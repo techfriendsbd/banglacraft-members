@@ -19,6 +19,7 @@ import { CashCart } from "../../ui/cash-cart";
 import { PublicFrame } from "../../ui/public";
 import { CorrectionNotice, dateLabel, RecordView } from "../../ui/record";
 import { Heading, Workspace } from "../../ui/workspace";
+import { BackOfficeDashboard } from "../../ui/back-office-dashboard";
 import { BackOfficeReport, ReportDirectory, ReportRequest, PrintReportButton } from "../../ui/back-office-reports";
 import { canViewReports, isReportId, reportPath } from "../../../lib/report-filters";
 import { StaffAccounts } from "../../ui/staff-accounts";
@@ -338,6 +339,7 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
     notFound();
   }
   if (screen==="home" && !id && !staff) return <Home account={account}/>;
+  if (screen==="dashboard" && !id && canViewReports(account)) return <BackOfficeDashboard account={account} search={search}/>;
   if (screen==="office" && !id && staff) return <Office account={account} search={search}/>;
   if (screen==="test-inbox" && !id && staff && account.office==="secretary" && manualTesting()) return <TestInbox/>;
   if (screen==="reports" && canViewReports(account)) {
@@ -457,7 +459,7 @@ export default async function Portal({ params,searchParams }: {params:Promise<{p
     const testCode = screen==="code" ? await manualVerificationCode(reset) : undefined;
     return <AuthPage screen={screen} reset={reset} passwordMinimum={minimumPasswordLength(account?.kind)} testCode={testCode}/>;
   }
-  if (!account) redirect(["office","members","reports","fees","history","staff","test-inbox"].includes(screen) ? "/backoffice" : "/portal/sign-in");
+  if (!account) redirect(["dashboard","office","members","reports","fees","history","staff","test-inbox"].includes(screen) ? "/backoffice" : "/portal/sign-in");
   if (account.must_change) redirect("/portal/password");
   let content;
   try { content = await getContent(account,path,search); }

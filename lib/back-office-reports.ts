@@ -32,8 +32,9 @@ export type RequestReportRow = {
   since:string; days:number; amount:number;
 };
 
+const reportStage = `case when r.state in ('${cashPaymentState}','${certificatePaymentState}') then 'payment' else r.state end`;
 const requestReportFields = `r.id,r.kind,r.state,r.amount,coalesce(c.name,r.data->>'company',r.data->>'exporter') as company,
-  m.serial as member,case when r.state in ('cash-payment','certificate-payment') then 'payment' else r.state end as stage`;
+  m.serial as member,${reportStage} as stage`;
 const requestCompany = `left join companies c on c.id=r.company_id left join memberships m on m.company_id=r.company_id`;
 const stageEntry = `left join lateral (
   select a.created_at from audit a where a.request_id=r.id
@@ -43,22 +44,33 @@ const stageEntry = `left join lateral (
 cross join lateral (
   select (coalesce(entered.created_at,case when r.state='operator' then r.submitted_at end,r.updated_at) at time zone 'Asia/Dhaka')::date as since
 ) stage_date`;
-const daysSince = `greatest(0,(now() at time zone 'Asia/Dhaka')::date-stage_date.since) as days`;
+const daysSince = `greatest(0,(now() at time zone 'Asia/Dhaka')::date-stage_date.since)`;
 
 export function pendingRequests(f:ReportFilters) {
-  return query<RequestReportRow>(`select ${requestReportFields},stage_date.since::text,${daysSince}
+  return query<RequestReportRow>(`select ${requestReportFields},stage_date.since::text,${daysSince} as days
     from requests r ${requestCompany} ${stageEntry}
     where r.state=any($2::text[]) and ($3='' or r.kind=$3)
-      and ($4='' or r.state=$4 or $4='payment' and r.state in ('cash-payment','certificate-payment'))
+      and ($4='' or ${reportStage}=$4)
       and (nullif($5,'')::date is null or stage_date.since>=nullif($5,'')::date)
       and (nullif($6,'')::date is null or stage_date.since<=nullif($6,'')::date)
-    order by array_position($2::text[],case when r.state in ('cash-payment','certificate-payment') then 'payment' else r.state end),
+    order by array_position($2::text[],${reportStage}),
       stage_date.since,r.id limit $7 offset $8`,
     [gatewayCertificateKinds,pendingStates,f.service,f.stage,f.start,f.end,...reportWindow(f)]);
 }
 
+export function pendingRequestAges() {
+  return query<{stage:string; recent:number; week:number; fortnight:number; older:number}>(`with pending as (
+    select ${reportStage} as stage,${daysSince} as age
+    from requests r ${stageEntry} where r.state=any($2::text[])
+  ) select stage,count(*) filter(where age<=2)::int as recent,
+    count(*) filter(where age between 3 and 7)::int as week,
+    count(*) filter(where age between 8 and 14)::int as fortnight,
+    count(*) filter(where age>=15)::int as older from pending group by stage`,
+  [gatewayCertificateKinds,pendingStates]);
+}
+
 export async function reportRequest(id: string) {
-  const [record] = await query<RequestReportRow>(`select ${requestReportFields},stage_date.since::text,${daysSince}
+  const [record] = await query<RequestReportRow>(`select ${requestReportFields},stage_date.since::text,${daysSince} as days
     from requests r ${requestCompany} ${stageEntry}
     where r.id=$2 and r.state<>'draft'`,[gatewayCertificateKinds,id]);
   return record;
@@ -98,8 +110,7 @@ type PaymentException = {
   member:string|null; requests:string[]; test:boolean; dues_receipt:boolean;
 };
 
-export function paymentExceptions(f:ReportFilters) {
-  return query<PaymentException>(`with exceptions as (
+const exceptions = `with exceptions as (
     select p.id,case when p.stage in ('duplicate','recorded','reviewed','risk review','refund due') then p.stage else 'uncredited' end as issue,
       p.channel,coalesce(nullif(p.reference,''),p.gateway_id,'BC-'||upper(left(p.id::text,8))) as reference,
       coalesce(p.gateway_test_amount,p.amount) as amount,
@@ -125,13 +136,22 @@ export function paymentExceptions(f:ReportFilters) {
       (d.details->>'date')::date,c.name,m.serial,'{}'::uuid[],false,true
     from membership_dues_changes d join companies c on c.id=d.company_id join memberships m on m.company_id=c.id
     where d.kind='receipt' and d.state in ('review','approval')
-  ) select id,issue,channel,reference,amount,day::text,company,member,requests,test,dues_receipt from exceptions
+  )`;
+
+export function paymentExceptions(f:ReportFilters) {
+  return query<PaymentException>(`${exceptions}
+    select id,issue,channel,reference,amount,day::text,company,member,requests,test,dues_receipt from exceptions
     where ($1='' or issue=$1) and ($2='' or channel=$2)
       and ($3='' or strpos(lower(reference),lower($3))>0)
       and (nullif($4,'')::date is null or day>=nullif($4,'')::date)
       and (nullif($5,'')::date is null or day<=nullif($5,'')::date)
     order by day,id limit $6 offset $7`,
     [f.issue,f.channel,f.q,f.start,f.end,...reportWindow(f)]);
+}
+
+export function paymentExceptionTotals() {
+  return query<{issue:string; count:number; amount:string}>(`${exceptions}
+    select issue,count(*)::int as count,coalesce(sum(amount),0) as amount from exceptions group by issue`);
 }
 
 type ServiceVolume = {
@@ -232,6 +252,11 @@ const collectionEntries = `
 const membershipPayment = "kind in ('membership','renewal')";
 const collectionTotals = `coalesce(sum(amount) filter (where not ${membershipPayment}),0) as services,
   coalesce(sum(amount) filter (where ${membershipPayment}),0) as fees,coalesce(sum(amount),0) as total`;
+
+export async function collectionPeriodTotals(start:string,end:string) {
+  const [totals] = await query<CollectionTotal>(`${collectionEntries} select ${collectionTotals} from entries`,[start,end]);
+  return totals;
+}
 
 export function monthlyCollections(f:ReportFilters) {
   return query<CollectionTotal & {month:string}>(`${collectionEntries},

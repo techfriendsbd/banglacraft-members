@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import pg from "pg";
 
-test("Back Office reports share staff access and print all filtered rows", async ({browser,request},testInfo) => {
+test("Back Office reports and dashboard share staff access and print all filtered rows", async ({browser,request},testInfo) => {
   const db = new pg.Pool({connectionString:process.env.DATABASE_URL});
   const base = testInfo.project.use.baseURL!;
   const tag = randomBytes(6).toString("hex");
@@ -80,12 +80,38 @@ test("Back Office reports share staff access and print all filtered rows", async
     expect((await request.get("/api/reports/dues")).status()).toBe(401);
     const memberContext = await signedIn(member);
     expect((await memberContext.request.get(`${report}/pending`)).status()).toBe(404);
+    expect((await memberContext.request.get("/portal/dashboard")).status()).toBe(404);
     expect((await memberContext.request.get("/api/reports/dues")).status()).toBe(403);
     await memberContext.close();
 
-    for (const person of [operator,reviewer,approver]) {
+    for (const [person,role] of [[operator,"Operator"],[reviewer,"Reviewer"],[approver,"Approver"]]) {
       const staff = await signedIn(person);
       const page = await staff.newPage();
+      await page.goto(`/portal/dashboard?${range}`);
+      await expect(page.getByRole("heading",{name:"Back Office dashboard"})).toBeVisible();
+      const queue = page.getByRole("region",{name:`${role} queue`});
+      await expect(queue.getByRole("link",{name:"Open work queue"})).toBeVisible();
+      await expect(queue.getByText("Profile update",{exact:true})).toHaveCount(person===reviewer ? 3 : 0);
+      await expect(page.getByRole("link",{name:/Reviewer, 32 waiting/})).toHaveAttribute("href","/portal/reports/pending?stage=reviewer");
+      await expect(page.getByRole("link",{name:/January 2034.*Service charges ৳700.*Membership fees ৳400/})).toBeVisible();
+      if (person===operator) {
+        await page.getByRole("button",{name:"Amount",exact:true}).click();
+        await expect(page.getByRole("list",{name:"Exceptions by amount"})).toContainText("৳6,000");
+        await page.screenshot({path:testInfo.outputPath("dashboard-desktop.png"),fullPage:true});
+        await page.setViewportSize({width:390,height:844});
+        await page.getByRole("button",{name:"Use dark mode"}).click();
+        await expect(page.locator("html")).toHaveAttribute("data-theme","dark");
+        expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(390);
+        const fromBox = (await page.getByLabel("From",{exact:true}).boundingBox())!;
+        const throughBox = (await page.getByLabel("Through",{exact:true}).boundingBox())!;
+        expect(fromBox.x+fromBox.width).toBeLessThanOrEqual(throughBox.x);
+        await page.screenshot({path:testInfo.outputPath("dashboard-mobile.png"),fullPage:true});
+        await page.getByLabel("From",{exact:true}).fill("01/12/2033");
+        await page.getByRole("button",{name:"Apply dates"}).click();
+        await expect(page).toHaveURL(/start=2033-12-01.*#trends/);
+        await expect(page.getByRole("link",{name:/December 2033.*Service charges ৳100/})).toBeVisible();
+        await page.setViewportSize({width:1280,height:720});
+      }
       await page.goto(`${report}/pending?${range}&stage=reviewer`);
       await expect(page.getByRole("heading",{name:"Pending requests and ageing"})).toBeVisible();
       await expect(page.locator("tbody tr")).toHaveCount(30);
