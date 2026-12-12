@@ -300,7 +300,7 @@ export async function BackOfficeDashboard({ account,search }: {account:Account;s
   const pending = ageRows.filter(row=>row.stage!=="corrections" && row.stage!=="payment").reduce((sum,row)=>sum+row.total,0);
   const due = dues.find(row=>row.year===null);
   const dueMembers = due?.members ?? 0;
-  const exceptions = exceptionRows.map(row=>({href:dashboardReport("payments",{issue:row.issue}),label:paymentIssues[row.issue],count:row.count,amount:Number(row.amount)}));
+  const exceptions = exceptionRows.map(row=>({issue:row.issue,href:dashboardReport("payments",{issue:row.issue}),label:paymentIssues[row.issue],count:row.count,amount:Number(row.amount)}));
   const exceptionCount = exceptions.reduce((sum,row)=>sum+row.count,0);
   const rangeLabel = dateFormat.formatRange(dateObject(period.start),dateObject(period.end));
   const stats = [

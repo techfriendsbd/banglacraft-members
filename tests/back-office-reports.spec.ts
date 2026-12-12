@@ -94,9 +94,13 @@ test("Back Office reports and dashboard share staff access and print all filtere
       await expect(queue.getByText("Profile update",{exact:true})).toHaveCount(person===reviewer ? 3 : 0);
       await expect(page.getByRole("link",{name:/Reviewer, 32 waiting/})).toHaveAttribute("href","/portal/reports/pending?stage=reviewer");
       await expect(page.getByRole("link",{name:/January 2034.*Service charges ৳700.*Membership fees ৳400/})).toBeVisible();
+      await expect(page.getByRole("img",{name:/Payment exceptions pie chart by count.*4 exceptions/})).toBeVisible();
+      const countLegend = page.getByRole("list",{name:"Exceptions by count"});
+      await expect(countLegend.getByRole("link",{name:/Duplicate payment.*25%/})).toHaveAttribute("href","/portal/reports/payments?issue=duplicate");
       if (person===operator) {
         await page.getByRole("button",{name:"Amount",exact:true}).click();
-        await expect(page.getByRole("list",{name:"Exceptions by amount"})).toContainText("৳6,000");
+        await expect(page.getByRole("img",{name:/Payment exceptions pie chart by amount.*৳11,890/})).toBeVisible();
+        await expect(page.getByRole("list",{name:"Exceptions by amount"}).getByRole("link",{name:/Cash receipt awaiting review.*৳6,000.*50.5%/})).toBeVisible();
         await page.screenshot({path:testInfo.outputPath("dashboard-desktop.png"),fullPage:true});
         await page.setViewportSize({width:390,height:844});
         await page.getByRole("button",{name:"Use dark mode"}).click();
