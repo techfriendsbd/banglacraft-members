@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Bell, ClipboardList, Files, House, Inbox, LayoutDashboard, LogOut, Receipt, Settings2, ShoppingCart, UsersRound, ChartNoAxesCombined, Banknote } from "lucide-react";
+import { Bell, Building2, ClipboardList, Files, House, Inbox, LayoutDashboard, LogOut, Receipt, Settings2, ShoppingCart, UsersRound, ChartNoAxesCombined, Banknote } from "lucide-react";
 import { isSuperAdmin, manualTesting, type Account } from "../../lib/db";
 import { canManageCashFees } from "../../lib/cash-settings";
 import { Brand, T } from "./common";
@@ -24,6 +24,7 @@ export function Workspace({ account, section, children }: {account:Account;secti
     ["requests","My requests","আমার আবেদন",ClipboardList],
     ...(member ? [
       ["cart","Cash Incentive cart","নগদ সহায়তার কার্ট",ShoppingCart] as const,
+      ["buyers","Saved buyers","সংরক্ষিত ক্রেতা",Building2] as const,
       ["certificates","Certificates","সনদসমূহ",Files] as const,
     ] : []),
     ["notifications","Notifications","বিজ্ঞপ্তি",Bell],

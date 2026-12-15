@@ -24,6 +24,12 @@ export function migrate() {
         category text, status text not null default 'unverified', paid_through integer,
         enrolled_on date
       );
+      create table if not exists cash_buyers (
+        id uuid primary key default gen_random_uuid(),
+        company_id uuid not null references memberships(company_id),
+        buyer text not null, buyer_address text not null, bank text not null, bank_address text not null
+      );
+      create index if not exists cash_buyers_by_company on cash_buyers(company_id,lower(buyer),id);
       create table if not exists accounts (
         id uuid primary key default gen_random_uuid(), username text not null unique,
         name text not null, email text, email_verified boolean not null default false,

@@ -3,12 +3,13 @@ import { creditSettlementDues } from "./membership-dues-approval";
 import type { PoolClient } from "pg";
 import { hashPassword, mail, mailConfigured, temporaryPassword, validEmail } from "./auth";
 import {
-  cashExporterDeclaration, cashFeeBand, cashInvoiceFields, cashPaymentState, certificatePaymentState, defaultTariff, defaultTariffEffective, documents, fiscalYear, forms, gatewayCertificateFees, goodsFields, legacyMembershipFields, legacyOriginFields,
+  cashBuyerFields, cashExporterDeclaration, cashFeeBand, cashInvoiceFields, cashPaymentState, certificatePaymentState, defaultTariff, defaultTariffEffective, documents, fiscalYear, forms, gatewayCertificateFees, goodsFields, legacyMembershipFields, legacyOriginFields,
   membershipExports, membershipJoiningFee, membershipProducts, nocAttachmentApplication, prepaidCertificateFees, requestSections, secretariatEmail, titles, type Field,
 } from "./catalog";
 import { hasMembershipAttachment, membershipRowHasData, type MembershipAttachment } from "./membership-validation";
 import { queueRequestUpdate } from "./request-realtime";
 import { canManageCashFees, cashDeclarationThreshold } from "./cash-settings";
+import { requestCashBuyer } from "./cash-buyers";
 import { hasCashInvoiceData, readCashInvoices, type CashInvoice } from "./cash-invoices";
 import { decimalPattern, documentError, documentLimit, documentMime, signatureLimit, validDate } from "./field-validation";
 import { feeBandValidation } from "./action-validation";
@@ -82,15 +83,20 @@ function sanitize(fields: readonly Field[], candidate: Record<string, unknown>) 
 }
 
 function requestHistory(kind:string, data:Data) {
-  const fields = kind === "membership" ? legacyMembershipFields : kind === "origin" ? legacyOriginFields : [];
-  return Object.fromEntries(fields.filter(field => Object.hasOwn(data,field.key)).map(field => [field.key,data[field.key]]));
+  const keys = kind === "membership" ? legacyMembershipFields.map(field=>field.key) :
+    kind === "origin" ? legacyOriginFields.map(field=>field.key) : kind === "cash-incentive" ? ["cashBuyerId"] : [];
+  return Object.fromEntries(keys.filter(key=>Object.hasOwn(data,key)).map(key=>[key,data[key]]));
+}
+
+function requestCandidate(value:unknown) {
+  check(value && typeof value === "object" && !Array.isArray(value), "Enter request details.");
+  return value as Record<string, unknown>;
 }
 
 function clean(kind: string, value: unknown, final: boolean, {previous,attachments}: {
   previous?:Data; attachments?:MembershipAttachment[];
 } = {}) {
-  check(value && typeof value === "object" && !Array.isArray(value), "Enter request details.");
-  const candidate = value as Record<string, unknown>;
+  const candidate = requestCandidate(value);
   const fields = requestSections(kind,candidate.nocMode).flatMap(section => section.fields);
   const legacyStaffEdit = kind === "membership" && final && !!previous && previous.officialForm !== true;
   const completeMembership = kind === "membership" && final && !legacyStaffEdit;
@@ -141,7 +147,9 @@ export async function save(account: Account, body: Record<string, unknown>) {
   check(requestOpen(kind),"This service is currently unavailable.",403);
   check((kind === "membership" && membershipApplicant(account)) ||
     (account.kind === "member" && kind !== "membership"), "This service is unavailable for this account.", 403);
-  const data = clean(kind,body.data,false);
+  const cash = kind === "cash-incentive";
+  const candidate = requestCandidate(body.data);
+  const draft = cash ? null : clean(kind,candidate,false);
   return transaction(async client => {
     let id = body.id;
     if (duesRequired(kind)) check((await membershipBalance(account.company_id,client))?.current,duesRequiredMessage,409);
@@ -152,19 +160,31 @@ export async function save(account: Account, body: Record<string, unknown>) {
       check(!existing || existing.state === "draft","Open your existing application to continue.",409);
       id = existing?.id;
     }
-    if (id) {
-      const row = await lookup(client,id);
-      check(row.kind === kind && mayRead(account,row) && ["draft","corrections"].includes(row.state), "This request cannot be edited.", 403);
-      const updated = { ...requestHistory(kind,row.data),...data };
-      await client.query("update requests set data=$2,updated_at=now() where id=$1", [row.id,updated]);
+    const row = id ? await lookup(client,id) : undefined;
+    if (row) check(row.kind === kind && mayRead(account,row) && ["draft","corrections"].includes(row.state), "This request cannot be edited.", 403);
+    let data:Data;
+    if (cash) {
+      const selection = candidate.cashBuyerId;
+      const buyer = selection !== undefined && selection !== "" ? await requestCashBuyer(client,account,selection) : undefined;
+      // Keep existing details on pre-directory drafts so members can save them as a buyer.
+      const legacy = row && !row.data.cashBuyerId ? row.data : undefined;
+      const details:Record<string,unknown> = buyer ?? legacy ?? {};
+      const buyerData = Object.fromEntries(cashBuyerFields.map(({key})=>[key,details[key]]));
+      data = clean(kind,{...candidate,...buyerData},false);
+      if (buyer) data.cashBuyerId = buyer.id;
+    } else {
+      data = { ...(row && requestHistory(kind,row.data)),...draft };
+    }
+    if (row) {
+      await client.query("update requests set data=$2,updated_at=now() where id=$1", [row.id,data]);
       await audit(client,row,account,account.kind,"Draft updated");
       return { id: row.id };
     }
-    const { rows: [row] } = await client.query<PortalRequest>(
+    const { rows: [created] } = await client.query<PortalRequest>(
       "insert into requests(kind,account_id,company_id,data,year) values($1,$2,$3,$4,$5) returning *",
       [kind,account.id,account.company_id,data,fiscalYear()]);
-    await audit(client,row,account,account.kind,"Draft created");
-    return { id: row.id };
+    await audit(client,created,account,account.kind,"Draft created");
+    return { id: created.id };
   });
 }
 export async function upload(account: Account, requestId: unknown, category: string, file: File) {
@@ -212,6 +232,8 @@ export async function submit(account: Account, body: Record<string, unknown>) {
   const row = await transaction(async client => {
     const row = await lookup(client,body.id);
     check(account.kind !== "staff" && requestOpen(row.kind) && mayRead(account,row) && ["draft","corrections"].includes(row.state), "This request cannot be submitted.", 403);
+    const cash = row.kind === "cash-incentive";
+    if (cash) await requestCashBuyer(client,account,row.data.cashBuyerId);
     const attachments = documents[row.kind]?.length ? await requestAttachments(client,row.id) : [];
     const data = clean(row.kind,row.data,true,{attachments});
     Object.assign(data,requestHistory(row.kind,row.data));
@@ -219,7 +241,6 @@ export async function submit(account: Account, body: Record<string, unknown>) {
     let amount = row.kind === "membership" ? membershipJoiningFee : prepaidFee ?? 0;
     let signature = row.signature;
     let summary = row.kind === "noc" ? {} : row.summary;
-    const cash = row.kind === "cash-incentive";
     const cashAlreadyPaid = cash && Boolean(row.summary.pricedFob);
     if (account.kind === "member") {
       const { rows: [member] } = await client.query("select m.*,c.signature,a.email from memberships m join companies c on c.id=m.company_id join accounts a on a.id=$2 where m.company_id=$1 for update of m", [row.company_id,account.id]);

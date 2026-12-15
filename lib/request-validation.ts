@@ -1,4 +1,4 @@
-import { cashInvoiceFields, goodsFields, membershipExports, membershipProducts, nocAttachmentApplication, nocBondedApplication, requestDocuments, requestSections, type Field } from "./catalog";
+import { cashBuyerFields, cashInvoiceFields, goodsFields, membershipExports, membershipProducts, nocAttachmentApplication, nocBondedApplication, requestDocuments, requestSections, type Field } from "./catalog";
 import { cashInvoiceLimit, hasCashInvoiceData, readCashInvoices, type CashInvoice } from "./cash-invoices";
 import { decimalPattern, phonePattern, validDate, validEmail, type FieldIssue } from "./field-validation";
 import { legacyMembershipRequired, membershipRowHasData, missingMembershipItems } from "./membership-validation";
@@ -28,9 +28,18 @@ export function cashInvoiceRowIssues(values:CashInvoice, row:number, required:bo
   });
 }
 
+export const selectCashBuyerMessage = "Select a buyer from your saved buyers.";
+
+export function cashBuyerFieldIssues(data:Record<string,unknown>) {
+  return cashBuyerFields.flatMap(field=>{
+    const message = fieldError(field,data[field.key],true);
+    return message ? [{name:field.key,message}] : [];
+  });
+}
+
 export function requestFieldIssues(kind:string, data:Record<string,unknown>, final:boolean, {
-  legacyMembership = false, hasAttachment,
-}: {legacyMembership?:boolean;hasAttachment?:(category:string)=>boolean} = {}) {
+  legacyMembership = false, memberCashBuyer = false, hasAttachment,
+}: {legacyMembership?:boolean;memberCashBuyer?:boolean;hasAttachment?:(category:string)=>boolean} = {}) {
   const issues:FieldIssue[] = [];
   const membership = kind==="membership";
   const completeMembership = final && membership && !legacyMembership;
@@ -38,6 +47,10 @@ export function requestFieldIssues(kind:string, data:Record<string,unknown>, fin
   const conditional = kind==="letter" && final ? purpose==="Event" ? ["representative","title","event"] :
     purpose==="Financing" ? ["business","finance"] : [] : [];
   for (const field of requestSections(kind,data.nocMode).flatMap(section=>section.fields)) {
+    if (memberCashBuyer && cashBuyerFields.includes(field)) {
+      if (field.key==="buyer" && final && !data.cashBuyerId) issues.push({name:"cashBuyerId",message:selectCashBuyerMessage});
+      continue;
+    }
     const required = final && (legacyMembership ? legacyMembershipRequired.has(field.key) : !field.optional) || conditional.includes(field.key);
     const message = fieldError(field,field.key==="nocMode" ? data.nocMode ?? nocBondedApplication : data[field.key],required);
     if (message) issues.push({name:field.key,message});

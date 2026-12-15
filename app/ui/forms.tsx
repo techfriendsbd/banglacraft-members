@@ -4,12 +4,13 @@ import { useRouter } from "next/navigation";
 import { Fragment, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { CircleAlert, Eye, EyeOff, ImageIcon, LoaderCircle, Plus, Trash2, UploadCloud } from "lucide-react";
 import {
-  annualMembershipDues, cashExporterDeclaration, cashFeeBand, cashInvoiceFields, cashInvoiceSection, goodsFields, membershipActivities, membershipActivityLabel, membershipAdmissionFee, membershipBankFields,
+  annualMembershipDues, cashBuyerFields, cashExporterDeclaration, cashFeeBand, cashInvoiceFields, cashInvoiceSection, goodsFields, membershipActivities, membershipActivityLabel, membershipAdmissionFee, membershipBankFields,
   membershipCategory, membershipClosingFields, membershipExports, membershipFirmFields, membershipOtherSociety,
   membershipJoiningFee, membershipProductionFields, membershipProductionLabel, membershipProducts, membershipRegistrationFields,
   membershipSignatureLabel, membershipStatus, moneyLabel, nocAttachmentApplication, nocBondedApplication, prepaidCertificateFees, requestDocuments, requestSections, type Field,
 } from "../../lib/catalog";
 import { cashInvoiceTotals, displayCashInvoice, parseCashInvoiceDate, readCashInvoices } from "../../lib/cash-invoices";
+import type { CashBuyer } from "../../lib/cash-buyers";
 import type { PortalRequest } from "../../lib/db";
 import { hasMembershipAttachment } from "../../lib/membership-validation";
 import { nocGoodsColumns } from "../../lib/noc-goods";
@@ -64,7 +65,7 @@ function actionValues(operation:string, data:FormData, base?:Record<string,strin
 
 export function ActionForm({ operation, base, children, label, labelBn, secondary, multipart, className, onSuccess, disabled, confirmation }: {
   operation:string; base?:Record<string,string|number|boolean>; children?:ReactNode; label:string; labelBn?:string;
-  secondary?:boolean; multipart?:boolean; className?:string; onSuccess?:()=>void; disabled?:boolean; confirmation?:string;
+  secondary?:boolean; multipart?:boolean; className?:string; onSuccess?:(result:{id?:string})=>void; disabled?:boolean; confirmation?:string;
 }) {
   const router = useRouter();
   const [pending,setPending] = useState(false);
@@ -107,7 +108,7 @@ export function ActionForm({ operation, base, children, label, labelBn, secondar
       if (result.path) router.push(result.path);
       router.refresh();
       if (operation === "fees" || operation === "historical" || operation === "member-signature") form.reset();
-      onSuccess?.();
+      onSuccess?.(result);
     } catch (failure) {
       if (!(failure instanceof SubmissionError && failure.fields.length && validation.showServerIssues(failure.fields))) {
         setError(failure instanceof Error ? failure.message : "Something went wrong.");
@@ -119,6 +120,23 @@ export function ActionForm({ operation, base, children, label, labelBn, secondar
     {children}<Notice error={error}/><button className={secondary ? "btn btn-outline" : "btn"} type="submit" disabled={pending || disabled}>{pending && <LoaderCircle size={16} className="spin" aria-hidden="true"/>}{uploadName ? `Uploading ${uploadName}…` : labelBn ? <T en={label} bn={labelBn}/> : label}</button>
   </form></FormValidation>;
 }
+
+export function CashBuyerForm({buyerId,initial = {},onSaved}: {
+  buyerId?:string;initial?:Record<string,unknown>;onSaved?:(id:string)=>void;
+}) {
+  const router = useRouter();
+  return <ActionForm operation="cash-buyer" base={buyerId ? {id:buyerId} : undefined} label="Save buyer" onSuccess={({id})=>{
+    if (onSaved && id) onSaved(id);
+    else router.push("/portal/buyers");
+  }}>
+    <div className="fields">{cashBuyerFields.map(({key,label,type})=>{
+      const props = {name:key,label,required:true,defaultValue:String(initial[key] ?? "")};
+      return type==="textarea" ? <FormField key={key} {...props} as="textarea" className="field-wide" rows={3} maxLength={4000}/> :
+        <FormField key={key} {...props} maxLength={300} autoFocus={Boolean(onSaved) && key==="buyer"}/>;
+    })}</div>
+  </ActionForm>;
+}
+
 export function TestVerificationCode({ code }: {code:string}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useId();
@@ -335,10 +353,10 @@ function MembershipFields({ initial, photo, signature }: {
   </>;
 }
 
-export function RequestForm({ renewalDues = [], kind, id, initial, assets = [], staff = false, correction = false, publicApplication = false, declarationThreshold = null, cashBands = [] }: {
+export function RequestForm({ renewalDues = [], kind, id, initial, assets = [], staff = false, correction = false, publicApplication = false, declarationThreshold = null, cashBands = [], buyers = [] }: {
   renewalDues?: DuesLine[];
   kind:string; id?:string; initial:PortalRequest["data"]; assets?:Attachment[]; staff?:boolean; correction?:boolean;
-  publicApplication?:boolean; declarationThreshold?:number|null; cashBands?:number[][];
+  publicApplication?:boolean; declarationThreshold?:number|null; cashBands?:number[][]; buyers?:CashBuyer[];
 }) {
   const router = useRouter();
   const [files,setFiles] = useState(assets);
@@ -369,6 +387,12 @@ export function RequestForm({ renewalDues = [], kind, id, initial, assets = [], 
   const joiningPayment = membership && !staff && !correction;
   const cash = kind === "cash-incentive";
   const cashDeclaration = cash && !staff;
+  const buyerDialog = useRef<HTMLDialogElement>(null);
+  const buyerHeading = useId();
+  const [addingBuyer,setAddingBuyer] = useState(false);
+  const [buyerId,setBuyerId] = useState(String(initial.cashBuyerId ?? ""));
+  const selectedBuyer = buyers.find(buyer=>buyer.id===buyerId);
+  const legacyBuyer = !initial.cashBuyerId && initial.buyer ? initial : undefined;
   const [invoices,setInvoices] = useState<CashInvoiceEntry[]>(()=>{
     const rows = cash ? readCashInvoices(initial) : [];
     return (rows.length ? rows : [{}]).map((values,id)=>({id,values:displayCashInvoice(values)}));
@@ -393,6 +417,7 @@ export function RequestForm({ renewalDues = [], kind, id, initial, assets = [], 
       data[table.key] = columns[0].map((_,index)=>Object.fromEntries(table.fields.map((field,column)=>[field.key,columns[column][index]])));
     }
     if (cash) {
+      if (cashDeclaration) data.cashBuyerId = values.get("cashBuyerId") || "";
       data.invoices = invoices.map(({values}) => Object.fromEntries(cashInvoiceFields.map(({key,type})=>{
         const value = values[key]?.trim() ?? "";
         return [key,type==="date" ? parseCashInvoiceDate(value) ?? value : value];
@@ -405,6 +430,7 @@ export function RequestForm({ renewalDues = [], kind, id, initial, assets = [], 
     const selected = new Map(documentFields.map(doc=>[doc.key,values.getAll(`file-${doc.key}`).filter((value):value is File=>value instanceof File && !!value.name)]));
     const issues = requestFieldIssues(kind,requestData(values),staff || mode==="submit",{
       legacyMembership:membership && staff && initial.officialForm!==true,
+      memberCashBuyer:cashDeclaration,
       hasAttachment:staff ? undefined : category=>hasMembershipAttachment(files,category) || !!selected.get(category)?.length,
     });
     const uploads = await Promise.all([...selected].map(([category,uploads])=>uploadFieldIssue(`file-${category}`,uploads,category)));
@@ -412,6 +438,7 @@ export function RequestForm({ renewalDues = [], kind, id, initial, assets = [], 
   });
   useEffect(validation.context.recheck,[goods,validation.context.recheck]);
   useEffect(validation.context.recheck,[invoices,validation.context.recheck]);
+  useEffect(validation.context.recheck,[selectedBuyer?.id,validation.context.recheck]);
   function useInvoiceTotals() {
     if (!invoiceTotals?.completeQuantity || !invoiceTotals.completeValue) return;
     const fields = validation.form.current?.elements;
@@ -535,13 +562,34 @@ export function RequestForm({ renewalDues = [], kind, id, initial, assets = [], 
           disabled={!invoiceTotals.completeQuantity || !invoiceTotals.completeValue}>Use invoice totals</button>
         <small className="muted">Fill exported quantity and value from the invoice rows.</small>
       </div>}
-      <div className="fields">{section.fields.map(field =>
-      field.key==="nocMode" ? <FieldInput key={field.key} field={field} initial={nocMode} onSelect={value=>{
+      <div className="fields">{section.fields.map(field => {
+      if (cashDeclaration && cashBuyerFields.includes(field)) {
+        if (field.key==="buyer") return <div key={field.key} className="field-wide">
+          <FormField label={field.label} name="cashBuyerId" as="select" required value={selectedBuyer?.id ?? ""}
+            onChange={event=>setBuyerId(event.target.value)}>
+            <option value="">{buyers.length ? "Select a saved buyer" : "No saved buyers yet"}</option>
+            {buyers.map(buyer=><option key={buyer.id} value={buyer.id}>{buyer.buyer} · {buyer.bank}</option>)}
+          </FormField>
+          <button type="button" className="text-link" onClick={()=>{
+            setAddingBuyer(true);
+            buyerDialog.current?.showModal();
+          }}>
+            <Plus size={16} aria-hidden="true"/>Add a buyer
+          </button>
+          {legacyBuyer && !selectedBuyer && <p className="muted">Select a saved buyer or add the buyer from this draft.</p>}
+        </div>;
+        const details:Record<string,unknown> | undefined = selectedBuyer ?? legacyBuyer;
+        const props = {label:field.label,name:field.key,value:String(details?.[field.key] ?? ""),readOnly:true};
+        return field.type==="textarea" ? <FormField key={field.key} {...props} as="textarea" className="field-wide" rows={3}/> :
+          <FormField key={field.key} {...props}/>;
+      }
+      return field.key==="nocMode" ? <FieldInput key={field.key} field={field} initial={nocMode} onSelect={value=>{
         setNocMode(value);
         if (value===nocAttachmentApplication) {
           setSelections(current=>Object.fromEntries(Object.entries(current).filter(([key])=>key==="request" || key==="supporting")));
         }
-      }}/> : <FieldInput key={field.key} field={field} initial={typeof initial[field.key] !== "object" ? initial[field.key] as string|boolean : undefined}/>)}</div></section>}
+      }}/> : <FieldInput key={field.key} field={field} initial={typeof initial[field.key] !== "object" ? initial[field.key] as string|boolean : undefined}/>;
+      })}</div></section>}
     </Fragment>)}
     {bondedNoc && <section className="panel"><h2>Goods lines</h2>
       {goods.map(({ key,data },index)=><fieldset className="goods-group" key={key}><legend>Goods line {index+1}</legend><div className="fields">
@@ -570,7 +618,14 @@ export function RequestForm({ renewalDues = [], kind, id, initial, assets = [], 
       <p className="muted">Your application goes to review after payment is confirmed.</p>
       {formActions}
     </section> : formActions}
-  </form></FormValidation>;
+  </form>{cashDeclaration && <dialog className="buyer-dialog" aria-labelledby={buyerHeading} ref={buyerDialog} onClose={()=>setAddingBuyer(false)}>
+    <div className="payment-row"><h2 id={buyerHeading}>Add a buyer</h2>
+      <button type="button" className="text-link" onClick={()=>buyerDialog.current?.close()}>Cancel</button></div>
+    {addingBuyer && <CashBuyerForm initial={legacyBuyer} onSaved={id=>{
+      setBuyerId(id);
+      buyerDialog.current?.close();
+    }}/>}
+  </dialog>}</FormValidation>;
 }
 
 export function AwaitIssuance() {

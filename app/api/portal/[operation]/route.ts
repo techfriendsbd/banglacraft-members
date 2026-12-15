@@ -8,6 +8,7 @@ import { appOrigin, check, checkField, InputError } from "../../../../lib/db";
 import { cashAction, confirmTestPayment, requestOfficePayment, startMembershipSandbox, startPayment, startSettlementCheckout } from "../../../../lib/payments";
 import { issueRequests } from "../../../../lib/certificates";
 import { saveCashDeclarationThreshold } from "../../../../lib/cash-settings";
+import { saveCashBuyer } from "../../../../lib/cash-buyers";
 import { editFee, markRead, save, submit, updateRequest, upload, uploadLimit } from "../../../../lib/workflow";
 import { historical, memberSignature, updateMember } from "../../../../lib/register";
 
@@ -75,6 +76,7 @@ export async function POST(request: Request, context: { params: Promise<{ operat
       return Response.json({ path });
     }
     if (operation === "read") return Response.json(await markRead(account));
+    if (operation === "cash-buyer") return Response.json(await saveCashBuyer(account,body));
     if (operation === "cash-settings") return Response.json(await saveCashDeclarationThreshold(account,body.percentage));
     if (operation==="dues-proposal") return Response.json(await proposeDuesChange(account,body));
     if (operation==="dues-decision") {

@@ -5,6 +5,7 @@ import { Bell, Building2, ClipboardList, Download, FileCheck2, HandCoins, Layers
 import { accountHome, currentAccount, duesPopupSessionKey, currentGuestAccount, manualVerificationCode, minimumPasswordLength } from "../../../lib/auth";
 import { certificateName } from "../../../lib/certificates";
 import { canManageCashFees, cashDeclarationThreshold } from "../../../lib/cash-settings";
+import { cashBuyer, cashBuyers } from "../../../lib/cash-buyers";
 import { fiscalYear, forms, gatewayCertificateFees, moneyLabel, nocAttachmentApplication, titles } from "../../../lib/catalog";
 import { hasRole, InputError, isSuperAdmin, isoDate, manualTesting, portalAccountAllowed, portalMode, query, reference, requestOpen, type Account, type PortalRequest } from "../../../lib/db";
 import { displayFormDate, parseFormDate } from "../../../lib/field-validation";
@@ -13,7 +14,7 @@ import { checkoutMethod, liveTestCheckout, membershipSandboxAvailable, sandboxPa
 import { memberRecord, members } from "../../../lib/register";
 import { cashFeeBands, feeVersions, stageFor } from "../../../lib/workflow";
 import { officeAddress, ServiceCards, Status, T } from "../../ui/common";
-import { ActionForm, AwaitIssuance, NewPasswordInput, ReportFilterForm, RequestForm, TestVerificationCode } from "../../ui/forms";
+import { ActionForm, AwaitIssuance, CashBuyerForm, NewPasswordInput, ReportFilterForm, RequestForm, TestVerificationCode } from "../../ui/forms";
 import { CheckField, FormField } from "../../ui/form-validation";
 import { CashCart } from "../../ui/cash-cart";
 import { PublicFrame } from "../../ui/public";
@@ -361,6 +362,21 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
       </section></>;
   }
   if (screen==="history" && !id && hasRole(account,"operator")) return <History/>;
+  if (screen==="buyers" && account.kind==="member" && !action) {
+    if (id) {
+      const buyer = id==="new" ? undefined : await cashBuyer(account,id);
+      return <><Link className="text-link" href="/portal/buyers">Back to saved buyers</Link>
+        <Heading title={buyer ? "Edit buyer" : "Add a buyer"}/>
+        <section className="panel"><CashBuyerForm buyerId={buyer?.id} initial={buyer}/></section></>;
+    }
+    const buyers = await cashBuyers(account);
+    return <><Heading title="Saved buyers" sub="Choose from these buyers when applying for a Cash Incentive Certificate.">
+      <Link className="btn" href="/portal/buyers/new">Add a buyer</Link></Heading>
+      <section className="panel">{buyers.length ? <div className="stack">{buyers.map(buyer=><div className="payment-row" key={buyer.id}>
+        <div><strong>{buyer.buyer}</strong><p className="muted">{buyer.bank}</p></div>
+        <Link className="btn btn-outline" aria-label={`Edit ${buyer.buyer}`} href={`/portal/buyers/${buyer.id}`}>Edit</Link>
+      </div>)}</div> : <Empty text="You have no saved buyers yet."/>}</section></>;
+  }
   if (screen==="cart" && account.kind==="member") {
     if (!id) return <Cart account={account}/>;
     if (id==="payment" && action && path.length===3) return await CartPayment({account,id:action});
@@ -407,13 +423,13 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
       if (id==="profile") Object.assign(initial,{ company:member.name,representative:account.name,email:account.email || "",phone:member.profile.phone || "",address:member.profile.address || "",title:member.profile.title || "" });
       if (id==="letter") Object.assign(initial,{ representative:account.name,title:member.profile.title || "" });
     }
-    const [threshold,cashBands] = id==="cash-incentive"
-      ? await Promise.all([cashDeclarationThreshold(),cashFeeBands()])
-      : [null,[]];
+    const [threshold,cashBands,buyers] = id==="cash-incentive"
+      ? await Promise.all([cashDeclarationThreshold(),cashFeeBands(),cashBuyers(account)])
+      : [null,[],[]];
     const fee = gatewayCertificateFees.get(id);
     return <><Heading title={titles[id]} sub={id==="enquiry" ? officeAddress : fee
       ? `Service Charge BDT ${fee}`
-      : "Complete the required fields and save your progress at any time."}/><RequestForm kind={id} initial={initial} declarationThreshold={threshold} cashBands={cashBands} renewalDues={balance?.lines}/></>;
+      : "Complete the required fields and save your progress at any time."}/><RequestForm kind={id} initial={initial} declarationThreshold={threshold} cashBands={cashBands} buyers={buyers} renewalDues={balance?.lines}/></>;
   }
   if (screen==="request" && id && (!action || action==="edit")) {
     const details = await requestDetails(account,id);
@@ -425,13 +441,13 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
       const balance = !staff && (duesRequired(row.kind) || row.kind==="renewal") ? await membershipBalance(account.company_id) : null;
       if (!staff && duesRequired(row.kind) && !balance?.current) redirect("/portal/home");
       if (row.kind==="renewal" && !staff && (!balance?.total || balance.member.status!=="active")) redirect("/portal/home");
-      const [threshold,cashBands] = row.kind==="cash-incentive" && !staff
-        ? await Promise.all([cashDeclarationThreshold(),cashFeeBands(row.summary.pricedFob ? String(row.summary.feeVersion) : undefined)])
-        : [null,[]];
+      const [threshold,cashBands,buyers] = row.kind==="cash-incentive" && !staff
+        ? await Promise.all([cashDeclarationThreshold(),cashFeeBands(row.summary.pricedFob ? String(row.summary.feeVersion) : undefined),cashBuyers(account)])
+        : [null,[],[]];
       return <><Link className="text-link" href={`/portal/request/${row.id}`}>Back to request</Link><Heading title={titles[row.kind]} sub={reference(row.id)}/>
         {!staff && <CorrectionNotice details={details}/>}
         {row.kind==="enquiry" && !staff && <p className="muted">{officeAddress}</p>}
-        <RequestForm kind={row.kind} id={row.id} initial={row.data} assets={details.assets} staff={staff} correction={row.state==="corrections"} declarationThreshold={threshold} cashBands={cashBands} renewalDues={balance?.lines}/></>;
+        <RequestForm kind={row.kind} id={row.id} initial={row.data} assets={details.assets} staff={staff} correction={row.state==="corrections"} declarationThreshold={threshold} cashBands={cashBands} buyers={buyers} renewalDues={balance?.lines}/></>;
     }
     return <RecordView details={details} account={account}/>;
   }

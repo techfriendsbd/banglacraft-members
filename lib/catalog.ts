@@ -100,9 +100,14 @@ export const cashInvoiceFields = [
 ] as const;
 export const cashInvoiceSection: Section = { title: "Invoices, shipments and EXPs", fields: [] };
 
+export const cashBuyerFields = [
+  field("buyer", "Overseas buyer"), note("buyerAddress", "Buyer address"),
+  field("bank", "Buyer's bank"), note("bankAddress", "Bank address"),
+];
+
 export const forms: Record<string, Section[]> = {
   "cash-incentive": [
-    { title: "Exporter and trading partners", fields: [field("exporter", "Exporter"), note("exporterAddress", "Exporter address"), field("buyer", "Overseas buyer"), note("buyerAddress", "Buyer address"), field("bank", "Buyer's bank"), note("bankAddress", "Bank address")] },
+    { title: "Exporter and trading partners", fields: [field("exporter", "Exporter"), note("exporterAddress", "Exporter address"), ...cashBuyerFields] },
     { title: "Buyer order", fields: [field("contract", "Contract, purchase order or LC reference"), date("contractDate", "Contract date"), money("contractValue", "Contract value (USD)")] },
     cashInvoiceSection,
     { title: "Exported goods and local inputs", fields: [note("goods", "Exported goods"), field("goodsQuantity", "Exported quantity and unit"), money("goodsValue", "Exported goods value (USD)"), note("inputs", "Local materials used"), field("inputQuantity", "Local materials quantity and unit"), money("inputValue", "Local materials value (BDT)"), note("suppliers", "Supplier names and addresses")] },

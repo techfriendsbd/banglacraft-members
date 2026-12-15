@@ -1378,9 +1378,79 @@ test("live POC renewal stays settled when full-price SSLCommerz checkout resumes
   }
 });
 
+test("Cash Incentive saved buyers are private and required before submission",async ({browser,page}) => {
+  await serviceMember(page);
+  const suffix = randomBytes(4).toString("hex");
+  const partner = {
+    buyer:`Synthetic Legacy Buyer ${suffix}`,buyerAddress:"Synthetic buyer address",
+    bank:"Synthetic Buyer Bank",bankAddress:"Synthetic bank address",
+  };
+  await api(page.request,"cash-buyer",{...partner,bankAddress:" "},400);
+  const draft = await api(page.request,"save",{kind:"cash-incentive",data:{...partner,contract:"Buyer order to retain"}});
+  const {rows:[draftRow]} = await db.query("select data from requests where id=$1",[draft.id]);
+  expect(draftRow.data).toEqual({contract:"Buyer order to retain"});
+  const missing = await api(page.request,"submit",{id:draft.id},400);
+  expect(missing.fields).toEqual([expect.objectContaining({name:"cashBuyerId"})]);
+
+  // Simulate a draft created before the saved-buyer directory.
+  await db.query("update requests set data=data||$2::jsonb where id=$1",[draft.id,partner]);
+  const other = await browser.newPage({baseURL:base});
+  const {rows:[account]} = await db.query("select must_change,email from accounts where username='0003'");
+  if (account.must_change) await member(other,"0003");
+  else await signInMember(other,"0003","UpdatedMember!12345",account.email);
+  const otherName = `Other member's buyer ${suffix}`;
+  const {id:otherBuyer} = await api(other.request,"cash-buyer",{...partner,buyer:otherName});
+  await api(page.request,"save",{id:draft.id,kind:"cash-incentive",data:{cashBuyerId:otherBuyer}},400);
+  await api(page.request,"cash-buyer",{...partner,id:otherBuyer},404);
+  expect((await page.request.get(base+`/portal/buyers/${otherBuyer}`)).status()).toBe(404);
+
+  await page.goto(`/portal/request/${draft.id}/edit`);
+  const selector = page.getByRole("combobox",{name:"Overseas buyer"});
+  await expect(selector).toHaveValue("");
+  await expect(selector.locator(`option[value="${otherBuyer}"]`)).toHaveCount(0);
+  await page.getByRole("button",{name:"Add to Cash Incentive cart"}).click();
+  await expect(page.getByText("Select a buyer from your saved buyers.",{exact:true})).toBeVisible();
+  await page.setViewportSize({width:390,height:844});
+  await page.getByRole("button",{name:"Add a buyer",exact:true}).click();
+  const dialog = page.getByRole("dialog",{name:"Add a buyer"});
+  await expect(dialog.getByLabel("Overseas buyer",{exact:true})).toHaveValue(partner.buyer);
+  await expect(dialog.getByLabel("Buyer address",{exact:true})).toHaveValue(partner.buyerAddress);
+  await expect(dialog.getByLabel("Buyer's bank",{exact:true})).toHaveValue(partner.bank);
+  await expect(dialog.getByLabel("Bank address",{exact:true})).toHaveValue(partner.bankAddress);
+  await dialog.getByRole("button",{name:"Save buyer"}).click();
+  await expect(dialog).toBeHidden();
+  await expect(selector.locator("option:checked")).toHaveText(`${partner.buyer} · ${partner.bank}`);
+  await expect(page.getByLabel("Contract, purchase order or LC reference")).toHaveValue("Buyer order to retain");
+  await expect(page.getByLabel("Bank address",{exact:true})).toHaveValue(partner.bankAddress);
+  await expect(page.getByLabel("Bank address",{exact:true})).toHaveAttribute("readonly","");
+  const cashBuyerId = await selector.inputValue();
+  await api(page.request,"save",{id:draft.id,kind:"cash-incentive",data:{cashBuyerId,bank:"Forged bank"}});
+  const {rows:[saved]} = await db.query("select data from requests where id=$1",[draft.id]);
+  expect(saved.data).toEqual({...partner,cashBuyerId});
+
+  await other.goto("/portal/buyers");
+  await expect(other.getByText(otherName,{exact:true})).toBeVisible();
+  await expect(other.getByText(partner.buyer,{exact:true})).toHaveCount(0);
+  await other.close();
+});
+
 test("Cash Incentive charges each application before routing the exact paid cart to the Operator",async ({browser,page},testInfo) => {
   const threshold = 80;
   await serviceMember(page);
+  const partner = {
+    buyer:"CONFIDENTIAL BUYER",buyerAddress:"Private buyer address",
+    bank:"CONFIDENTIAL BANK",bankAddress:"Private bank address",
+  };
+  await page.goto("/portal/buyers");
+  await expect(page.getByRole("link",{name:"Saved buyers",exact:true})).toHaveAttribute("aria-current","page");
+  await page.getByRole("link",{name:"Add a buyer",exact:true}).click();
+  await page.getByLabel("Overseas buyer",{exact:true}).fill(partner.buyer);
+  await page.getByLabel("Buyer address",{exact:true}).fill(partner.buyerAddress);
+  await page.getByLabel("Buyer's bank",{exact:true}).fill(partner.bank);
+  await page.getByLabel("Bank address",{exact:true}).fill(partner.bankAddress);
+  await page.getByRole("button",{name:"Save buyer"}).click();
+  await expect(page).toHaveURL(base+"/portal/buyers");
+  await expect(page.getByText(partner.buyer,{exact:true})).toBeVisible();
   await page.goto("/portal/new/cash-incentive");
   const {rows:[fee]} = await db.query("select id,bands from fee_versions where effective='2023-02-15' and state='published'");
   expect(fee.bands).toHaveLength(39);
@@ -1398,6 +1468,8 @@ test("Cash Incentive charges each application before routing the exact paid cart
   await db.query("update accounts set roles=array_append(roles,'admin') where staff_username='STAFF001' and not ('admin'=any(roles))");
   const operator = await browser.newPage({ baseURL:base });
   await staff(operator,"STAFF001");
+  expect((await operator.request.get(base+"/portal/buyers")).status()).toBe(404);
+  await api(operator.request,"cash-buyer",partner,403);
   const profileImage = await operator.request.post(base+"/api/portal/member-signature",{headers:{origin:base},multipart:{
     serial:"0001",file:{name:"synthetic.png",mimeType:"image/png",buffer:png},
   }});
@@ -1405,8 +1477,7 @@ test("Cash Incentive charges each application before routing the exact paid cart
   const longAddress = Array.from({length:10},(_,index)=>
     `Building ${index+1}, Sample Handicraft Export Business Park, Dhaka, Bangladesh.`).join("\n");
   const data = {
-    exporter:"Sample Loom Studio",exporterAddress:longAddress,buyer:"CONFIDENTIAL BUYER",buyerAddress:"Private buyer address",
-    bank:"CONFIDENTIAL BANK",bankAddress:"Private bank address",contract:"PO-1",contractDate:"2026-07-05",contractValue:"263.49",
+    exporter:"Sample Loom Studio",exporterAddress:longAddress,...partner,contract:"PO-1",contractDate:"2026-07-05",contractValue:"263.49",
     invoice:"INV1",invoiceDate:"2026-07-06",invoiceValue:"263.49",invoiceQuantity:"5 pcs",shipmentDate:"2026-07-07",destination:"Port",
     goods:"Woven mats",goodsQuantity:"5 pcs",goodsValue:"263.49",inputs:"Jute",inputQuantity:"10 kg",inputValue:"1200",
     suppliers:`Private supplier\n${longAddress}`,exp:"EXP-1",expDate:"2026-07-07",expValue:"263.49",proceeds:"263.49",proceedsDate:"2026-07-08",
@@ -1414,6 +1485,12 @@ test("Cash Incentive charges each application before routing the exact paid cart
   };
   const forwarding = twoPageAttachment(1100000);
   const forwardingName = "Synthetic forwarding letter.pdf";
+  const buyerPicker = page.getByRole("combobox",{name:"Overseas buyer"});
+  await buyerPicker.selectOption({label:`${partner.buyer} · ${partner.bank}`});
+  const cashBuyerId = await buyerPicker.inputValue();
+  await expect(page.getByLabel("Buyer address",{exact:true})).toHaveValue(partner.buyerAddress);
+  await expect(page.getByLabel("Buyer's bank",{exact:true})).toHaveValue(partner.bank);
+  await expect(page.getByLabel("Bank address",{exact:true})).toHaveValue(partner.bankAddress);
   await page.getByLabel("Invoice number, invoice 1",{exact:true}).fill("DRAFT-ONLY");
   await page.locator('input[name="file-forwarding"]').setInputFiles({name:forwardingName,mimeType:"application/pdf",buffer:forwarding});
   await page.route("**/api/portal/upload",async route=>{
@@ -1427,9 +1504,10 @@ test("Cash Incentive charges each application before routing the exact paid cart
   const {rows:[asset]} = await db.query<{id:string;bytes:number}>(
     "select id,octet_length(content) as bytes from assets where request_id=$1 and category='forwarding'",[id]);
   expect(asset.bytes).toBeLessThan(forwarding.length/2);
-  await api(page.request,"save",{id,kind:"cash-incentive",data});
+  await api(page.request,"save",{id,kind:"cash-incentive",data:{...data,cashBuyerId}});
   for (const category of ["order","invoice","exp","packing","lading","shipping","prc"]) await upload(page.request,id,category);
   await page.reload();
+  await expect(buyerPicker).toHaveValue(cashBuyerId);
   await expect(page.getByLabel("Invoice number, invoice 1",{exact:true})).toHaveValue("INV1");
   await expect(page.getByLabel("Shipment date, invoice 1",{exact:true})).toHaveValue("07/07/2026");
   await page.getByRole("button",{name:"Remove invoice 1",exact:true}).click();
@@ -1477,6 +1555,7 @@ test("Cash Incentive charges each application before routing the exact paid cart
   const { rows:[submitted] } = await db.query("select state,amount,summary,signature,submitted_at,submitted_data from requests where id=$1",[id]);
   expect(submitted).toMatchObject({state:"cash-payment",amount:450,summary:{pricedFob:"263.49",feeVersion:fee.id,ceiling:1000}});
   expect(submitted.submitted_at).toBeInstanceOf(Date);
+  expect(submitted.submitted_data).toMatchObject({...partner,cashBuyerId});
   expect(submitted.submitted_data.invoices.map((row:{invoice:string})=>row.invoice)).toEqual(sheetRows.map(row=>row.invoice));
   expect(submitted.submitted_data.invoices[1]).toMatchObject({invoiceDate:"2026-07-06",invoiceQuantity:"5 PCS",exp:sheetRows[0].exp,expValue:"75.50"});
   expect(submitted.submitted_data.invoices[16]).toMatchObject({destination:"Malaysia",expValue:"80"});
@@ -1505,7 +1584,7 @@ test("Cash Incentive charges each application before routing the exact paid cart
       invoice:`INV3-${index+1}`, invoiceDate:data.invoiceDate, invoiceQuantity:data.invoiceQuantity, invoiceValue:data.invoiceValue,
       shipmentDate:data.shipmentDate, destination:data.destination, exp:`EXP-3-${index+1}`, expDate:data.expDate, expValue:data.expValue,
     })) : undefined;
-    const { id:other } = await api(page.request,"save",{kind:"cash-incentive",data:{ ...data,invoice,fob,invoices }});
+    const { id:other } = await api(page.request,"save",{kind:"cash-incentive",data:{ ...data,cashBuyerId,invoice,fob,invoices }});
     for (const category of ["forwarding","order","invoice","exp","packing","lading","shipping","prc"]) await upload(page.request,other,category);
     const stale = await api(page.request,"submit",{id:other,declarationThreshold:threshold},409);
     expect(stale.error).toContain("review the current Cash Incentive declaration");
@@ -1637,6 +1716,18 @@ test("Cash Incentive charges each application before routing the exact paid cart
     .toEqual([{state:"operator",amount:450}]);
   expect((await db.query("select count(*)::int from certificates where request_id=any($1::uuid[])",[[id,second]])).rows).toEqual([{count:2}]);
 
+  await page.getByRole("link",{name:"Saved buyers",exact:true}).click();
+  await page.getByRole("link",{name:`Edit ${partner.buyer}`,exact:true}).click();
+  const newAddress = "Updated synthetic bank address";
+  await page.getByLabel("Bank address",{exact:true}).fill(newAddress);
+  await page.getByRole("button",{name:"Save buyer"}).click();
+  await expect(page).toHaveURL(base+"/portal/buyers");
+  await page.goto("/portal/new/cash-incentive");
+  await buyerPicker.selectOption(cashBuyerId);
+  await expect(page.getByLabel("Bank address",{exact:true})).toHaveValue(newAddress);
+  const {rows:[unchanged]} = await db.query("select data,submitted_data from requests where id=$1",[id]);
+  expect(unchanged.data).toMatchObject(partner);
+  expect(unchanged.submitted_data).toMatchObject(partner);
   await page.getByRole("button",{name:"Sign out",exact:true}).click();
   await expect(page).toHaveURL(base+"/");
   await operator.close(); await reviewer.close(); await president.close();
