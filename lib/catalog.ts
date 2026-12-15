@@ -160,7 +160,7 @@ export const membershipDocuments = [
   doc("bank", "One year of company bank statements", false, "এক বছরের ব্যাংক বিবরণী"),
 ];
 export const documents: Record<string, ReturnType<typeof doc>[]> = {
-  "cash-incentive": [doc("forwarding", "Forwarding letter"), doc("order", "TT, PO or LC papers"), doc("invoice", "Commercial invoice"), doc("exp", "EXP form"), doc("packing", "Packing list"), doc("lading", "Bill of lading"), doc("shipping", "Shipping bill"), doc("prc", "Proceeds Realization Certificate")],
+  "cash-incentive": [doc("forwarding", "Forwarding letter"), doc("order", "TT, PO or LC papers"), doc("invoice", "Commercial invoice"), doc("exp", "EXP form"), doc("packing", "Packing list"), doc("lading", "Bill of lading"), doc("shipping", "Shipping bill"), doc("prc", "Bank-attested original copy")],
   noc: [doc("request", "Signed request letter"), doc("invoice", "Commercial invoice"), doc("packing", "Packing list"), doc("airway", "Air waybill"), doc("supporting", "Other supporting documents", true)],
   membership: membershipDocuments,
   profile: [doc("signature", "Authorized signature image", true)],
