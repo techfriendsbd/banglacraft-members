@@ -16,7 +16,9 @@ export default async function MembershipPage() {
   const method = checkoutMethod(undefined,"membership");
   const pilotCharge = method === "sslcommerz" && liveTestCheckout() ? `৳${moneyLabel(cardTestAmount(membershipJoiningFee))}` : null;
   return <PublicFrame><div className="site-width page-body"><p className="eyebrow"><BadgeCheck size={18}/> <T en="Membership" bn="সদস্যপদ"/></p>
-    <h1><T en="Become a member" bn="সদস্য হোন"/></h1><p className="lead"><T en="Handicraft manufacturers and exporters can apply under Ordinary or Associate membership." bn="হস্তশিল্প প্রস্তুতকারক ও রপ্তানিকারকেরা সাধারণ বা সহযোগী সদস্যপদের জন্য আবেদন করতে পারেন।"/></p>
+    <h1><T en="Become a member" bn="সদস্য হোন"/></h1><p className="lead"><T
+      en="Handicraft manufacturers and exporters can apply for membership. New members start as Associate members and become Ordinary members three months after joining."
+      bn="হস্তশিল্প প্রস্তুতকারক ও রপ্তানিকারকেরা সদস্যপদের জন্য আবেদন করতে পারেন। নতুন সদস্যরা সহযোগী সদস্য হিসেবে যোগ দেন এবং যোগদানের তিন মাস পর সাধারণ সদস্য হন।"/></p>
     <div className="content-grid"><section className="panel"><h2><T en="Application checklist" bn="আবেদনের কাগজপত্র"/></h2><ul className="checklist">
       {membershipDocuments.map(doc=><li key={doc.key}><FileText size={19}/><T en={doc.hint ? `${doc.label} (${doc.hint.toLowerCase()})` : doc.label} bn={doc.bn!}/></li>)}
     </ul></section>

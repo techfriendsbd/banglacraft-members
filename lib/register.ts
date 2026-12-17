@@ -11,7 +11,8 @@ export async function members(search = "", page = 1) {
 }
 export async function memberRecord(serial: string) {
   if (!/^[0-9]{4}$/.test(serial)) return;
-  return (await query(`select m.*,c.name,c.profile,c.signature,a.name as representative,a.email,a.email_verified,a.enabled,a.id as account_id
+  return (await query(`select m.serial,m.company_id,m.category,m.status,m.paid_through,m.enrolled_on,m.ordinary_on::text,
+    c.name,c.profile,c.signature,a.name as representative,a.email,a.email_verified,a.enabled,a.id as account_id
     from memberships m join companies c on m.company_id=c.id
     left join lateral(select id,name,email,email_verified,enabled from accounts where company_id=c.id and kind='member' order by enabled desc,created_at desc limit 1)a on true where m.serial=$1`,[serial]))[0];
 }
@@ -23,9 +24,9 @@ export async function updateMember(account: Account, body: Record<string, unknow
   const phone = String(body.phone || "").trim();
   const email = String(body.email || "").trim().toLowerCase();
   const rep = String(body.representative || "").trim().slice(0,180);
-  const category = String(body.category || "").trim();
+  const requestedCategory = String(body.category || "").trim();
   const checked = body.verified === true;
-  checkFields(actionFieldIssues("member",{name,representative:rep,email,phone,category,verified:checked}));
+  checkFields(actionFieldIssues("member",{name,representative:rep,email,phone,category:requestedCategory,verified:checked}));
   const password = body.password ? newPassword(body.password) : null;
   await transaction(async client => {
     const { rows:[record] } = await client.query(`select m.*,c.name,c.profile,c.signature,a.id as account_id,a.name as representative,a.email,a.email_verified,a.enabled
@@ -33,7 +34,8 @@ export async function updateMember(account: Account, body: Record<string, unknow
     check(record,"Member record not found.",404);
     const changed = rep !== record.representative || (email || null) !== record.email || checked !== record.email_verified || password;
     check(!changed || account.office === "secretary","Only the Secretary can verify or change representative credentials.",403);
-    await client.query("update memberships set category=$2 where serial=$1",[serial,category || null]);
+    const category = record.ordinary_on ? record.category : requestedCategory || null;
+    if (!record.ordinary_on) await client.query("update memberships set category=$2 where serial=$1",[serial,category]);
     const profile = { ...record.profile,address,phone,representative:rep,email };
     await client.query("update companies set name=$2,profile=$3,signature=case when $4 then null else signature end where id=$1",[record.company_id,name,profile,rep!==record.representative]);
     if (changed) {

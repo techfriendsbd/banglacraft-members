@@ -8,6 +8,7 @@ import { POST as paymentReturn } from "../app/api/payments/[event]/route";
 import { cardTestAmount, certificatePaymentState, fiscalYear, nocBondedApplication, titles } from "../lib/catalog";
 import { hashPassword } from "../lib/auth";
 import { materializeAnnualDues, membershipBalance, reminderWindow } from "../lib/membership-dues";
+import { promoteAssociateMembers } from "../lib/membership-category";
 import { previewDuesReminders, sendDuesReminders } from "../lib/membership-dues-jobs";
 import { issue } from "../lib/certificates";
 import { isoDate, reference as cashReference, transaction, type Account, type PortalRequest } from "../lib/db";
@@ -453,7 +454,6 @@ async function fillMembership(page:Page, company:string, representative:string, 
   for (const [label,value] of Object.entries(fields)) await page.getByLabel(label).fill(value);
   await page.getByRole("radio",{name:"Proprietorship"}).check();
   await page.getByRole("checkbox",{name:"Traders"}).check();
-  await page.getByLabel("Membership category").selectOption("Ordinary");
 }
 async function code(email:string) {
   const { rows:[message] } = await db.query(`select body from dev_mail where recipient=$1
@@ -863,10 +863,14 @@ test("applicant submits membership, three cash stages, staff approvals, credenti
   await page.getByRole("link",{name:"Become a Member",exact:true}).click();
   await expect(page.getByLabel("5. Name of the person representing the firm at Banglacraft")).toBeEmpty();
   await expect(page.getByLabel("E-mail",{exact:true})).toHaveValue(email);
+  await expect(page.getByLabel("Membership category")).toHaveCount(0);
   await fillMembership(page,"Synthetic Basket Exporters","Synthetic Applicant",email);
   await page.getByRole("button",{name:"Save draft"}).click();
   await expect(page).toHaveURL(/\/edit$/);
   const id = page.url().split("/").at(-2)!;
+  const {rows:[draft]} = await db.query("select data from requests where id=$1",[id]);
+  await api(page.request,"save",{id,kind:"membership",data:{...draft.data,category:"Ordinary"}});
+  expect((await db.query("select data->>'category' as category from requests where id=$1",[id])).rows[0].category).toBeNull();
   const returning = await browser.newPage({baseURL:base});
   expect(await api(returning.request,"sign-in",{username:email,password:applicantPassword})).toEqual({path:"/portal/home"});
   await returning.goto("/portal/home");
@@ -942,7 +946,9 @@ test("applicant submits membership, three cash stages, staff approvals, credenti
   await expect.poll(async () => (await db.query("select state from requests where id=$1",[id])).rows[0].state,{timeout:20000}).toBe("issued");
   await office.reload();
   const certLink = await office.getByRole("link",{name:"Download Membership Certificate"}).getAttribute("href");
-  expect((await office.request.get(base+certLink)).headers()["content-type"]).toBe("application/pdf");
+  const certificate = await office.request.get(base+certLink);
+  expect(certificate.headers()["content-type"]).toBe("application/pdf");
+  expect(execFileSync("pdftotext",["-","-"],{input:await certificate.body(),encoding:"utf8"})).toMatch(/an\s+Associate\s+Member/);
   const cert = certLink!.split("/").at(-1)!.split("?")[0];
   await page.goto("/verify/"+cert);
   await expect(page.getByText("Synthetic Basket Exporters")).toBeVisible();
@@ -963,6 +969,7 @@ test("applicant submits membership, three cash stages, staff approvals, credenti
   await signInMember(returning,activated.username,applicantPassword,email);
   await expect(returning.getByRole("link",{name:"Services",exact:true})).toHaveAttribute("aria-current","page");
   await expect(returning.getByRole("heading",{name:"Member Services"})).toBeVisible();
+  await expect(returning.getByText(`Membership · ${activated.username} · Associate member`)).toBeVisible();
   await expect(returning.getByRole("link",{name:"Become a Member",exact:true})).toHaveCount(0);
   expect((await returning.request.get(base+"/portal/new/membership")).status()).toBe(404);
   await api(returning.request,"save",{kind:"membership",data:{}},403);
@@ -973,13 +980,31 @@ test("applicant submits membership, three cash stages, staff approvals, credenti
   const signatureResponse = await returning.request.get(`/api/files/${savedSignature.id}`);
   expect(signatureResponse.status()).toBe(200);
   expect(await signatureResponse.body()).toEqual(png);
-  await returning.close();
   const {rows:[credited]} = await db.query("select stage,channel,amount from payments where request_id=$1",[id]);
   expect(credited).toEqual({stage:"credited",channel:"cash",amount:20000});
   await office.goto("/portal/reports");
   await expect(office.getByRole("heading",{name:"Collections"})).toBeVisible();
   await expect(office.getByRole("row",{name:/^Membership application cash /})).toBeVisible();
   await office.screenshot({path:"test-results/back-office.png",fullPage:true});
+
+  const {rows:[membership]} = await db.query(`select m.company_id,m.category,m.ordinary_on::text,
+    (c.issued_on + interval '3 months')::date::text as expected_on
+    from memberships m join certificates c on c.company_id=m.company_id where c.request_id=$1`,[id]);
+  expect(membership).toMatchObject({category:"associate",ordinary_on:membership.expected_on});
+  const promotionDate = new Date(membership.ordinary_on+"T00:00:00+06:00");
+  const category = async () => (await db.query("select category from memberships where company_id=$1",[membership.company_id])).rows[0].category;
+  await promoteAssociateMembers(new Date(promotionDate.getTime()-1));
+  expect(await category()).toBe("associate");
+  await Promise.all([promoteAssociateMembers(promotionDate),promoteAssociateMembers(promotionDate)]);
+  expect(await category()).toBe("ordinary");
+  const {rows:promotions} = await db.query("select detail->>'effectiveOn' as date from audit where company_id=$1 and action='Membership changed to Ordinary'",[membership.company_id]);
+  expect(promotions).toEqual([{date:membership.ordinary_on}]);
+  expect((await db.query("select category from memberships where serial='0002'")).rows[0].category).toBe("associate");
+  await returning.goto("/portal/home");
+  await expect(returning.getByText(`Membership · ${activated.username} · Ordinary member`)).toBeVisible();
+  await returning.close();
+  await office.goto(`/portal/members/${activated.username}`);
+  await expect(office.getByRole("heading",{name:"Company record"}).locator("..").getByText("Ordinary",{exact:true})).toBeVisible();
   await office.close();
 });
 
@@ -2405,13 +2430,13 @@ test("existing guest applications can be resumed, submitted and approved", async
   await expect(page).toHaveURL(base+"/membership");
   await api(page.request,"application-save",{data:{}},401);
   await expect(page.getByRole("link",{name:"Resume existing application"})).toHaveCount(0);
-  await legacyGuest(page);
+  await legacyGuest(page,{category:"Ordinary"});
   await page.goto("/membership");
   await page.getByRole("link",{name:"Resume existing application"}).click();
   await expect(page.getByRole("heading",{name:"Membership application"})).toBeVisible();
   const email = `public-applicant-${Date.now()}@example.test`;
   await fillMembership(page,"Synthetic Craft Workshop","Synthetic Public Applicant",email);
-  await page.getByLabel("Membership category").selectOption("Associate");
+  await expect(page.getByLabel("Membership category")).toHaveCount(0);
   await page.getByRole("radio",{name:"Limited Company"}).check();
   await page.getByRole("checkbox",{name:"Manufacturer"}).check();
   await page.getByRole("checkbox",{name:"Exporter"}).check();
@@ -2548,6 +2573,9 @@ test("existing guest applications can be resumed, submitted and approved", async
     await office.getByLabel(/Approval of the President/).fill("Approved by the synthetic president.");
     await office.getByRole("button",{name:"Approve",exact:true}).click();
     await expect.poll(async() => (await db.query("select state from requests where id=$1",[id])).rows[0].state,{timeout:15000}).toBe("issued");
+    const {rows:[enrolled]} = await db.query(`select m.category,r.data->>'category' as original_category
+      from requests r join memberships m on m.company_id=r.company_id where r.id=$1`,[id]);
+    expect(enrolled).toEqual({category:"associate",original_category:"Ordinary"});
     await expect.poll(async() => (await db.query("select count(*)::int as total from dev_mail where recipient=$1",[email])).rows[0].total).toBe(1);
     await office.reload();
     const officeFields = office.getByRole("heading",{name:"For office use only"}).locator("..");

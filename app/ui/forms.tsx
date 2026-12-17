@@ -5,7 +5,7 @@ import { Fragment, useEffect, useId, useRef, useState, type FormEvent, type Reac
 import { CircleAlert, Eye, EyeOff, ImageIcon, LoaderCircle, Plus, Trash2, UploadCloud } from "lucide-react";
 import {
   annualMembershipDues, cashBuyerFields, cashExporterDeclaration, cashFeeBand, cashInvoiceFields, cashInvoiceSection, goodsFields, membershipActivities, membershipActivityLabel, membershipAdmissionFee, membershipBankFields,
-  membershipCategory, membershipClosingFields, membershipExports, membershipFirmFields, membershipOtherSociety,
+  membershipClosingFields, membershipExports, membershipFirmFields, membershipOtherSociety,
   membershipJoiningFee, membershipProductionFields, membershipProductionLabel, membershipProducts, membershipRegistrationFields,
   membershipSignatureLabel, membershipStatus, moneyLabel, nocAttachmentApplication, nocBondedApplication, prepaidCertificateFees, requestDocuments, requestSections, type Field,
 } from "../../lib/catalog";
@@ -346,9 +346,6 @@ function MembershipFields({ initial, photo, signature }: {
         {signature}
         {membershipClosingFields.slice(1).map(field=>input(field))}
       </div>
-    </section>
-    <section className="panel membership-panel">
-      <div className="fields">{input(membershipCategory)}</div>
     </section>
   </>;
 }

@@ -98,11 +98,12 @@ async function Home({ account }: {account:Account}) {
     const application = await openMembershipApplication(account.id);
     const editable = application && ["draft","corrections"].includes(application.state);
     return <><Heading title="Membership application" sub="Complete your application and track its progress here."/>
-      <div className="welcome"><div><h2>{application ? "Your membership application" : "Apply to join Banglacraft"}</h2><p>Ordinary and Associate membership each require a total joining payment of ৳20,000.</p></div>
+      <div className="welcome"><div><h2>{application ? "Your membership application" : "Apply to join Banglacraft"}</h2><p>The total joining payment is ৳20,000.</p></div>
       <Link className="btn" href="/portal/new/membership">{application ? editable ? "Continue application" : "View application" : "Become a Member"}</Link></div>
       <section className="panel"><h2>Recent activity</h2><RequestList rows={rows.slice(0,5)}/></section></>;
   }
   const member = account.company_id ? await memberRecord(account.username) : null;
+  const membershipCategory = member?.ordinary_on && (member.category==="ordinary" ? "Ordinary member" : "Associate member");
   const balance = await membershipBalance(account.company_id);
   const paid = balance?.current;
   const [pending] = balance?.member.status==="active" ? await query<{id:string}>(
@@ -113,12 +114,13 @@ async function Home({ account }: {account:Account}) {
     <DuesReminder lines={balance.lines} year={balance.year} upcoming={balance.upcoming}
       renewalHref={renewalHref} unverified={!balance.reconciled} sessionKey={await duesPopupSessionKey()}/>;
   if (portalMode()==="cash-incentive") return <><Heading title="Cash Incentive" sub={member?.name || account.name}/>{popup}
+    {membershipCategory && <p>{membershipCategory}</p>}
     <div className="welcome"><div><h2>Cash Incentive Certificate</h2><p>{paid ? "Add applications to the cart and pay their charges together before review." : "Contact the Secretariat to bring your membership dues up to date before applying."}</p></div>
       {paid && <Link className="btn" href="/portal/cart">View Cash Incentive cart</Link>}{renewalHref && <Link className="btn" href={renewalHref}>Review membership dues</Link>}</div>
     <Link className="btn btn-outline" href="/portal/new/profile"><Building2 size={18}/>Update profile or authorized signature</Link>
     <section className="panel"><h2>Recent requests</h2><RequestList rows={rows.filter(row=>requestOpen(row.kind)).slice(0,5)}/></section></>;
   return <><Heading title="Member Services" sub={member?.name || account.name}/>{popup}
-    <div className="welcome"><div><p className="eyebrow"><ShieldCheck size={17}/> Membership · {account.username}</p><h2>{paid ? "Your annual dues are current" : "Manage your annual dues"}</h2>
+    <div className="welcome"><div><p className="eyebrow"><ShieldCheck size={17}/> Membership · {account.username}{membershipCategory && ` · ${membershipCategory}`}</p><h2>{paid ? "Your annual dues are current" : "Manage your annual dues"}</h2>
     <p>Confirmed balance ৳{moneyLabel(balance?.total ?? 0)}</p></div>
     <Link className="btn" href={renewalHref || "/portal/certificates"}>{renewalHref ? "Review membership dues" : "View certificates"}</Link></div>
     {balance && balance.lines.length>0 && <section className="panel"><h2>Outstanding dues by term</h2><DuesBreakdown lines={balance.lines}/></section>}
@@ -179,18 +181,22 @@ async function MemberProfile({ serial,account }: {serial:string;account:Account}
   ]);
   const edit = hasRole(account,"operator","admin","vendor");
   const secretary = account.office==="secretary";
+  const managedCategory = row.ordinary_on && <div className="field"><span>Category</span>
+    <strong>{row.category==="ordinary" ? "Ordinary" : "Associate"}</strong>
+    {row.category==="associate" && <small className="muted">Ordinary from {dateLabel(row.ordinary_on)}</small>}
+  </div>;
   return <><Link href="/portal/members" className="text-link">Member register</Link><Heading title={row.name} sub={`Member ${row.serial}`}><Status value={row.status}/></Heading>
     <section className="panel"><h2>Company record</h2>
     {edit ? <ActionForm operation="member" base={{serial}} label="Save member record"><div className="fields">
       <Input name="name" label="Company name" initial={row.name}/>
-      <FormField as="select" label="Category" name="category" defaultValue={row.category || ""}><option value="">Unverified</option><option value="ordinary">Ordinary</option><option value="associate">Associate</option></FormField>
+      {managedCategory || <FormField as="select" label="Category" name="category" defaultValue={row.category || ""}><option value="">Unverified</option><option value="ordinary">Ordinary</option><option value="associate">Associate</option></FormField>}
       <Input name="address" label="Registered address" initial={row.profile.address} required={false}/><Input name="phone" label="Phone" initial={row.profile.phone} type="tel" required={false}/>
       {secretary ? <><Input name="representative" label="Representative" initial={row.representative}/><Input name="email" label="Registered email" initial={row.email || ""} type="email" required={false}/>
       <Input name="password" label="New temporary password" type="password" autoComplete="new-password" required={false}/>
       <CheckField name="verified" defaultChecked={row.email_verified}>Registered address verified with the representative</CheckField></> :
       <><input type="hidden" name="representative" value={row.representative}/><input type="hidden" name="email" value={row.email || ""}/>{row.email_verified && <input type="hidden" name="verified" value="on"/>}
       <p>{row.representative} · {row.email || "Email unavailable"}</p></>}
-    </div></ActionForm> : <p>{row.representative} · {row.email || "Email unavailable"} · {row.category || "Category unverified"}</p>}
+    </div></ActionForm> : <><p>{row.representative} · {row.email || "Email unavailable"}{!managedCategory && ` · ${row.category || "Category unverified"}`}</p>{managedCategory}</>}
     </section>
     {balance && <MembershipDuesAdmin account={account} serial={serial} balance={balance}/>}
     {edit && <section className="panel"><h2>Authorized signature</h2>{row.signature && <p><a className="text-link" href={`/api/files/${row.signature}`}>Download current signature</a></p>}

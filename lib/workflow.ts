@@ -576,7 +576,7 @@ export async function creditRequest(client: PoolClient, paymentId: string, row: 
   await notice(client,row,"Payment has been verified.");
   return state === "issuing";
 }
-export async function createMember(client: PoolClient, row: PortalRequest) {
+export async function createMember(client: PoolClient, row: PortalRequest, enrolledOn: string) {
   const { rows: [existing] } = await client.query("select company_id from requests where id=$1",[row.id]);
   if (existing.company_id) return { companyId: existing.company_id };
   const { rows: [account] } = await client.query<Pick<Account,"kind" | "email" | "email_verified" | "enabled"> & {password:string | null}>(
@@ -592,10 +592,13 @@ export async function createMember(client: PoolClient, row: PortalRequest) {
     where request_id=$1 and category='signature' and company_id is null
       and mime in ('image/jpeg','image/png') and octet_length(content) between 1 and $2
     order by created_at desc,id desc limit 1`,[row.id,signatureLimit-1]);
+  const profile = { ...row.data };
+  delete profile.category;
   const { rows: [company] } = await client.query("insert into companies(name,profile,signature) values($1,$2,$3) returning id",
-    [get(row.data,"company"),row.data,signature?.id ?? null]);
-  await client.query("insert into memberships(serial,company_id,category,status,paid_through,enrolled_on) values($1,$2,$3,'active',$4,$5)",
-    [serial,company.id,get(row.data,"category").toLowerCase(),row.year,isoDate()]);
+    [get(row.data,"company"),profile,signature?.id ?? null]);
+  await client.query(`insert into memberships(serial,company_id,category,status,paid_through,enrolled_on,ordinary_on)
+    values($1,$2,'associate','active',$3,$4::date,($4::date + interval '3 months')::date)`,
+    [serial,company.id,row.year,enrolledOn]);
   const password = account.kind === "guest" ? temporaryPassword() : undefined;
   await client.query(`update accounts set username=$2,kind='member',company_id=$3,
     name=coalesce(nullif($4,''),name),password=coalesce($5,password),must_change=$6 where id=$1`,

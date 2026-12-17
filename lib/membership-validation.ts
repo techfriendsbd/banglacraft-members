@@ -2,7 +2,7 @@ import { membershipActivities, membershipDocuments, membershipExports, membershi
 import type { FieldIssue } from "./field-validation";
 
 export type MembershipAttachment = { category:string; mime:string };
-export const legacyMembershipRequired = new Set(["company","category","address","tin","representative","title","email","phone"]);
+export const legacyMembershipRequired = new Set(["company","address","tin","representative","title","email","phone"]);
 
 const hasText = (value:unknown) => typeof value === "string" && value.trim() !== "";
 

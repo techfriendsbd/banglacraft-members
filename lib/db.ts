@@ -24,6 +24,7 @@ export function migrate() {
         category text, status text not null default 'unverified', paid_through integer,
         enrolled_on date
       );
+      alter table memberships add column if not exists ordinary_on date;
       create table if not exists cash_buyers (
         id uuid primary key default gen_random_uuid(),
         company_id uuid not null references memberships(company_id),

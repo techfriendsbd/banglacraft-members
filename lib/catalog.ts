@@ -70,7 +70,6 @@ export const membershipClosingFields = [
   note("recommendation", "(a) Recommendation by a Banglacraft office bearer or EC member", true),
 ];
 export const membershipSignatureLabel = "18. Signature of applicant";
-export const membershipCategory = choice("category", "Membership category", ["Ordinary", "Associate"]);
 export const membershipAdmissionFee = 15000;
 export const annualMembershipDues = 5000;
 export const membershipJoiningFee = membershipAdmissionFee + annualMembershipDues;
@@ -78,7 +77,7 @@ export const secretariatEmail = "info@banglacraft.org";
 export const officePaymentMessageLimit = 2000;
 export const legacyMembershipFields = [
   note("business", "Business activities", true), field("licence", "Trade licence number", "text", true),
-  field("limited", "Limited company", "checkbox", true),
+  field("limited", "Limited company", "checkbox", true), field("category", "Original category selection", "text", true),
 ];
 export const legacyOriginFields = [
   field("declarationPlace", "Place of declaration"), field("references", "Document references"),
@@ -138,7 +137,6 @@ export const forms: Record<string, Section[]> = {
     { title: "Registration and banking", fields: [membershipStatus, membershipOtherSociety, ...membershipRegistrationFields, ...membershipActivities, ...membershipBankFields] },
     { title: "Production and exports", fields: membershipProductionFields },
     { title: "Applicant’s signature and recommendation", fields: membershipClosingFields },
-    { title: "Membership category", fields: [membershipCategory] },
   ],
   profile: [{ title: "Company profile", fields: [field("company", "Company name"), note("address", "Registered address"), field("representative", "Signing representative"), field("title", "Designation"), field("email", "Registered email", "email"), field("phone", "Phone number", "tel")] }],
   enquiry: [{ title: "Enquiry", fields: [field("name", "Name"), field("email", "Reply email", "email"), field("subject", "Subject"), note("message", "Message")] }],

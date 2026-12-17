@@ -195,12 +195,12 @@ export async function issue(id: string) {
       check(row.amount > 0 && paid.rowCount,"Online payment must be verified before issuing the document.",409);
     }
     const isMember = row.kind === "membership" || row.kind === "renewal";
-    const activation = row.kind === "membership" ? await createMember(client,row) : null;
+    const issued = isoDate();
+    const activation = row.kind === "membership" ? await createMember(client,row,issued) : null;
     const companyId = row.company_id || activation?.companyId;
     const { rows: [company] } = await client.query("select c.*,m.serial,m.category from companies c join memberships m on m.company_id=c.id where c.id=$1",[companyId]);
     check(company,"Membership record unavailable.",409);
     const key = randomUUID();
-    const issued = isoDate();
     const pdf = await render(await markup(row,company,key,issued,false,client),row.kind);
     await client.query("insert into certificates(id,request_id,company_id,kind,company_name,serial,issued_on,expires_on,document) values($1,$2,$3,$4,$5,$6,$7,$8,$9)",
       [key,row.id,company.id,row.kind,company.name,company.serial,issued,isMember ? `${row.year}-06-30` : null,pdf]);

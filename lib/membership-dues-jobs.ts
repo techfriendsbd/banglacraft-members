@@ -1,6 +1,7 @@
 import { mail, mailConfigured } from "./auth";
 import { fiscalYear, moneyLabel } from "./catalog";
 import { appOrigin, isoDate, query, transaction } from "./db";
+import { promoteAssociateMembers } from "./membership-category";
 import { duesTerm, firstAutomaticDuesYear, materializeAnnualDues, membershipBalance, reminderWindow } from "./membership-dues";
 
 type Recipient = {id:string;email:string;company_id:string;serial:string;name:string};
@@ -69,30 +70,35 @@ export async function sendDuesReminders(now: Date) {
   }
 }
 
-export function startDuesJobs() {
-  const runtime = globalThis as typeof globalThis & { banglacraftDuesTimer?: ReturnType<typeof setInterval> };
-  if (runtime.banglacraftDuesTimer) return;
-  let billed = "", reminded = "", running = false;
+export function startMembershipJobs() {
+  const runtime = globalThis as typeof globalThis & { banglacraftMembershipTimer?: ReturnType<typeof setInterval> };
+  if (runtime.banglacraftMembershipTimer) return;
+  const duesAutomation = process.env.MEMBERSHIP_DUES_AUTOMATION==="1";
+  let promoted = "", billed = "", reminded = "", running = false;
   async function tick() {
     if (running) return;
     const now = new Date(), date = isoDate(now);
     const hour = Number(new Intl.DateTimeFormat("en-GB",{timeZone:"Asia/Dhaka",hour:"2-digit",hourCycle:"h23"}).format(now));
     running = true;
     try {
-      if (billed!==date) {
+      if (promoted!==date) {
+        await promoteAssociateMembers(now);
+        promoted = date;
+      }
+      if (duesAutomation && billed!==date) {
         await billDues(now);
         billed = date;
       }
-      if (reminded!==date && hour>=9 && reminderWindow(now) && mailConfigured()) {
+      if (duesAutomation && reminded!==date && hour>=9 && reminderWindow(now) && mailConfigured()) {
         await sendDuesReminders(now);
         reminded = date;
       }
     } catch (error) {
-      console.error("Membership dues automation could not finish",error);
+      console.error("Membership automation could not finish",error);
     } finally {
       running = false;
     }
   }
-  runtime.banglacraftDuesTimer = setInterval(()=>void tick(),15*60_000).unref();
+  runtime.banglacraftMembershipTimer = setInterval(()=>void tick(),15*60_000).unref();
   void tick();
 }
