@@ -29,11 +29,8 @@ const styles = `
   .exporter img{display:block;width:43mm;height:10mm;margin:0 0 0 auto;object-fit:contain;object-position:right bottom}
   .statement{margin:0;text-align:justify;orphans:2;widows:2}
   footer{margin-top:auto;padding-top:4mm;break-inside:avoid}
-  .signers{display:grid;grid-template-columns:1fr 24mm 1fr;align-items:end;gap:4mm;text-align:center}
-  .officer{justify-self:start;width:48mm;font-weight:700}
-  .officer:last-child{justify-self:end}
-  .officer img{display:block;width:100%;height:13mm;object-fit:contain;object-position:center bottom}
-  .seal{width:100%;height:16mm;object-fit:contain}
+  .signers{display:flex;justify-content:space-between;align-items:end;gap:4mm}
+  .signers img{display:block;width:60mm;height:20mm;object-fit:contain;object-position:center bottom}
   .notice{margin:3mm 0 0;padding-top:2mm;border-top:1px solid #777;text-align:center;font-size:8.5pt}
   .cash-certificate.paginated{display:block;min-height:0}
   .cash-table-title{margin:2mm 0 1mm;font-size:10pt;break-after:avoid}
@@ -47,10 +44,10 @@ const styles = `
 `;
 
 export function cashIncentiveCertificateHtml({
-  row,reference,date,signatureDate,office,logo,exporterSignature,secretary,president,seal,notice,preview,
+  row,reference,date,signatureDate,office,logo,exporterSignature,secretary,president,notice,
 }: {
   row:PortalRequest; reference:string; date:string; signatureDate:string; office:string; logo:string; exporterSignature:string;
-  secretary?:string; president?:string; seal?:string; notice?:string; preview:boolean;
+  secretary?:string; president?:string; notice?:string;
 }) {
   const data = row.data;
   const paginated = Array.isArray(data.invoices);
@@ -76,9 +73,9 @@ export function cashIncentiveCertificateHtml({
   const declaration = row.submitted_data?.cashExporterDeclaration ||
     "রপ্তানিকারকের ঘোষণা। উপরে প্রদত্ত তথ্য এবং স্থানীয় উপকরণ ও সরবরাহকারীর বিবরণ সঠিক।";
   const officer = (role:string,signatureUrl?:string) =>
-    `<div class="officer">${signatureUrl ? `<img src="${signatureUrl}" alt="${role}">` : ""}${role}<br>বাংলাক্রাফট</div>`;
-  const footer = `<footer>${preview ? "" : `<div class="signers">${officer("সচিব",secretary)}
-      <div>${seal ? `<img class="seal" src="${seal}" alt="Banglacraft seal">` : ""}</div>${officer("সভাপতি",president)}</div>`}
+    signatureUrl ? `<img src="${signatureUrl}" alt="${role}">` : "";
+  const footer = `<footer>${secretary || president ? `<div class="signers">${officer("সচিবের স্বাক্ষরিত সিল",secretary)}
+      ${officer("সভাপতির স্বাক্ষরিত সিল",president)}</div>` : ""}
       <p class="notice">কোন প্রকার ঘষামাজা, কাটাছেঁড়া, বা সংশোধন করা হইলে এই প্রত্যয়নপত্র বাতিল বলিয়া গণ্য হইবে।</p>
     </footer>`;
 

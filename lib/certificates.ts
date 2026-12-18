@@ -29,8 +29,6 @@ async function signers(row: PortalRequest, {preview = false,client,includeBytes 
 } = {}) {
   if (preview) return {};
   const versions = await certificateSignatureVersions(row.id,client,includeBytes);
-  const seal = testing() ? undefined : await artwork("OFFICIAL_SEAL");
-  check(testing() || seal,"The official Banglacraft seal is required before issuance.",503);
   if (versions.length) {
     const steps = row.kind==="renewal" ? ["renewal"] : needsTwoSigners(row.kind) ? ["reviewer","approver"] : ["approver"];
     check(versions.length === (needsTwoSigners(row.kind) ? 2 : 1) &&
@@ -39,12 +37,11 @@ async function signers(row: PortalRequest, {preview = false,client,includeBytes 
       "The recorded certificate signatures are incomplete. Contact the Secretariat.",503);
     const images = Object.fromEntries(versions.map(version=>[version.office,
       version.content ? dataUrl(version.mime,version.content) : undefined]));
-    return { secretary:images.secretary,president:images.president,seal,
-      signerName: versions.length === 1 ? versions[0].name : undefined };
+    return { secretary:images.secretary,president:images.president };
   }
   const kind = row.kind;
   // Officers record their signatures after payment for these services.
-  if ([cashPaymentState,certificatePaymentState].includes(row.state) && await uploadedSigningActive(client)) return {seal};
+  if ([cashPaymentState,certificatePaymentState].includes(row.state) && await uploadedSigningActive(client)) return {};
   // Approvals and renewals already pending at activation keep their configured signers.
   if (testing()) return {};
   const names = kind === "noc" ? process.env.NOC_SIGNERS || "secretary" : kind === "membership" || kind === "renewal" || kind === "cash-incentive" ? "both" :
@@ -53,8 +50,8 @@ async function signers(row: PortalRequest, {preview = false,client,includeBytes 
   check(names && designations.includes(names), "The signing designation has not been configured.",503);
   const secretary = names !== "president" ? await artwork("SECRETARY_SIGNATURE") : undefined;
   const president = names !== "secretary" ? await artwork("PRESIDENT_SIGNATURE") : undefined;
-  check((secretary || names === "president") && (president || names === "secretary"),"The required signature images must be configured before issuance.",503);
-  return { secretary,president,seal };
+  check((secretary || names === "president") && (president || names === "secretary"),"The required signed-seal images must be configured before issuance.",503);
+  return { secretary,president };
 }
 export async function certificateSigningProblem(row: PortalRequest, client?: PoolClient) {
   try {
@@ -71,7 +68,7 @@ header{display:flex;justify-content:space-between;align-items:center;gap:16px;pa
 header img{width:66px;height:66px;object-fit:contain}header strong{display:block;font:700 26pt Georgia,serif;color:#17392e}
 h1{text-align:center;font:700 20pt Georgia,serif;margin:12px 0}.meta{display:flex;justify-content:space-between;gap:12px}
 table{border-collapse:collapse;width:100%;table-layout:fixed}td,th{padding:5px 7px;border:1px solid #bac7bd;text-align:left;vertical-align:top;overflow-wrap:anywhere}th{background:#f1f4ed;width:36%}
-.sign{display:flex;justify-content:space-between;margin-top:16px;align-items:end;gap:12px}.sign img{display:block;max-width:110px;height:43px;object-fit:contain}
+.sign img{display:block;width:56mm;height:22mm;object-fit:contain;object-position:left bottom}
 .prose{white-space:pre-wrap;overflow-wrap:anywhere}
 .watermark{border:1px solid #a24a30;background:#fff3e7;text-align:center;color:#813319;font-weight:bold;padding:5px;margin:5px 0}
 .origin .origin-top{display:flex;align-items:end;justify-content:space-between;margin:10px 0;padding-bottom:8px;border-bottom:2px solid #254838}
@@ -84,7 +81,7 @@ table{border-collapse:collapse;width:100%;table-layout:fixed}td,th{padding:5px 7
 `;
 const office = "Fare Diya Complex (3rd Floor), 11/8/E, Free School Street, Panthapath, Dhaka-1205";
 async function markup(row: PortalRequest, company: { name:string; serial:string; profile:Record<string,string>; category:string }, certId:string, issue:string, preview = false, client?: PoolClient) {
-  const { secretary,president,seal,signerName } = await signers(row,{preview,client,includeBytes:true});
+  const { secretary,president } = await signers(row,{preview,client,includeBytes:true});
   if (row.kind === "cash-incentive") {
     const statement = "select mime,content from assets where id=$1";
     const [asset] = client ? (await client.query<{ mime:string; content:Buffer }>(statement,[row.signature])).rows : await query<{ mime:string; content:Buffer }>(statement,[row.signature]);
@@ -93,15 +90,15 @@ async function markup(row: PortalRequest, company: { name:string; serial:string;
     return cashIncentiveCertificateHtml({
       row,reference:String(row.summary.reference || reference(row.id)),date:issue,office,logo,
       signatureDate:isoDate(row.submitted_at || row.created_at),exporterSignature:dataUrl(asset.mime,asset.content),
-      secretary,president,seal,notice:preview ? "REVIEW COPY" : testing() ? "SYNTHETIC TEST DOCUMENT" : undefined,preview,
+      secretary,president,notice:preview ? "REVIEW COPY" : testing() ? "SYNTHETIC TEST DOCUMENT" : undefined,
     });
   }
   const item = row.data;
   const pick = (...keys: string[]) => keys.map(key => String(item[key] ?? "")).filter(Boolean).join(" · ");
   const pair = (key: string, value: unknown) => `<tr><th>${escape(key)}</th><td>${escape(value)}</td></tr>`;
   const table = (rows: string[]) => "<table>"+rows.join("")+"</table>";
-  const testPlaceholders = testing() && !secretary && !president;
-  const signing = `<div class="sign">${secretary || testPlaceholders ? `<span>${img(secretary,"Secretary’s signature")}Secretary</span>` : ""}${img(seal,"Banglacraft seal")}${president || (testPlaceholders && row.kind!=="noc") ? `<span>${img(president,"President’s signature")}President</span>` : ""}</div>`;
+  const signature = president || secretary;
+  const signatureLabel = president ? "President’s signed seal" : "Secretary’s signed seal";
   const logo = dataUrl("image/png",await readFile("public/brand/logo.png"));
   const header = `<header><div><strong>BANGLACRAFT</strong><small>Bangladesh Handicrafts Manufacturers and Exporters Association<br>${office}</small></div>${img(logo,"Banglacraft")}</header>`;
   const watermark = testing() || preview ? `<div class="watermark">${preview ? "REVIEW COPY" : "SYNTHETIC TEST DOCUMENT"}</div>` : "";
@@ -111,7 +108,7 @@ async function markup(row: PortalRequest, company: { name:string; serial:string;
     return membershipCertificateHtml({
       company:company.name,address:company.profile.address,representative:company.profile.representative,
       category:company.category,serial:company.serial,issuedOn:issue,expiresOn:`${row.year}-06-30`,
-      logo,qr,secretary,president,seal,watermark:testing() ? "SYNTHETIC TEST DOCUMENT" : undefined,
+      logo,qr,secretary,president,watermark:testing() ? "SYNTHETIC TEST DOCUMENT" : undefined,
     });
   } else if (row.kind === "origin") {
     const cell = (label:string, value:string) => `<div class="origin-cell"><b>${escape(label)}</b>${escape(value)}</div>`;
@@ -131,13 +128,13 @@ async function markup(row: PortalRequest, company: { name:string; serial:string;
       ${grid(cell("6. Origin criterion and HS code",pick("origin","hs")),cell("7. Gross weight or other quantity",[pick("weight"),line("Net weight","netWeight"),line("Quantity","quantity")].filter(Boolean).join("\n")),
               cell("8. Invoice number and date",pick("invoice","invoiceDate")))}
       <div class="origin-row">${cell("9. Certification",`Banglacraft certifies, on the basis of the checks carried out, that the exporter’s declaration is correct. ${company.name}${company.profile.address || item.exporterAddress ? ` (${company.profile.address || item.exporterAddress})` : ""} is an active member of Banglacraft. Membership ID ${company.serial}.`)}
-        <div class="origin-cell"><b>Authorized signature and seal</b>${signing}</div></div><footer>${office}</footer></main>`;
+        <div class="origin-cell"><b>Authorized signature and seal</b><div class="sign">${img(signature,signatureLabel)}</div></div></div><footer>${office}</footer></main>`;
   } else {
     const documentLogo = dataUrl("image/webp",await readFile("public/brand/cash-certificate-logo.webp"));
     const letter = {
       reference:String(row.summary.reference || reference(row.id)),date:issue,recipient:String(item.recipient || ""),
       company:company.name,serial:company.serial,prose:String(row.summary.prose || ""),office,logo:documentLogo,
-      signature:president || secretary,signerName,signerRole:president ? "President" : "Secretary",seal,
+      signature,signatureLabel,
       notice:preview ? "REVIEW COPY" : testing() ? "SYNTHETIC TEST DOCUMENT" : undefined,
     };
     if (row.kind === "letter") return letterCertificateHtml(letter);

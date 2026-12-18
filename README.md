@@ -10,7 +10,7 @@ docker compose up --detach --build --wait
 
 The development site is available at `http://127.0.0.1:3000`. Set `DEV_PORT` to use a different local port. Changes under `app/` are picked up by the development server.
 
-`fixtures/development/` contains fictional member and staff records and a clearly marked sample seal. Staff fixture roles are separated by `|`. The `office` field identifies the Secretary and President independently of their role assignments. The Word register exporter writes a private staging CSV outside the application workspace:
+`fixtures/development/` contains fictional member and staff records and sample signing artwork. Staff fixture roles are separated by `|`. The `office` field identifies the Secretary and President independently of their role assignments. The Word register exporter writes a private staging CSV outside the application workspace:
 
 ```sh
 python3 scripts/prepare-member-register.py /private/member-register.docx /private/member-register.csv
@@ -52,16 +52,16 @@ Members enter their four-digit ID or verified email address and password, then e
 | `SSL_MEMBERSHIP_SANDBOX_REQUEST` | Optional UUID of one unpaid public application for a hosted two-digit sandbox card checkout. Set `SSL_TEST_STORE` and `SSL_TEST_PASSWORD` while leaving `SSL_MODE` unset. The application's browser session displays the verified test result and review stages. Test verification is stored separately from the payment ledger. |
 | `SSL_TEST_STORE`, `SSL_TEST_PASSWORD` | Testbox credentials. |
 | `SSL_LIVE_STORE`, `SSL_LIVE_PASSWORD` | Live credentials. |
-| `SECRETARY_SIGNATURE`, `PRESIDENT_SIGNATURE`, `OFFICIAL_SEAL` | Absolute paths under `/run/banglacraft` to the approved JPEG or PNG files. The container reads them from the VPS's private directory. |
-| `LETTER_SIGNERS` | Set to the sole approved signatory, `secretary` or `president`. Letter of Certification checkout requires the configured signature and official seal to be readable. |
-| `ORIGIN_SIGNERS` | Set to `secretary`, or `president` when the Secretary is absent. Certificate of Origin checkout requires that single signature and the official seal. |
-| `NOC_SIGNERS` | Defaults to `secretary`. Set to `president` when the Secretary is absent. NOC checkout requires that single signature and the official seal. |
+| `SECRETARY_SIGNATURE`, `PRESIDENT_SIGNATURE` | Absolute paths under `/run/banglacraft` to the approved JPEG or PNG signed-seal images. Include the officer’s signature, seal, designation, and organization name in each image. |
+| `LETTER_SIGNERS` | Set to the sole configured signatory, `secretary` or `president`. |
+| `ORIGIN_SIGNERS` | Set to `secretary`, or `president` when the Secretary is absent. |
+| `NOC_SIGNERS` | Defaults to `secretary`. Set to `president` when the Secretary is absent. |
 | `OLLAMA_URL`, `OLLAMA_MODEL` | Optional internal Ollama endpoint for assisted letter drafting. The default model name is `qwen2.5:3b`. |
 | `NOC_OLLAMA_URL`, `NOC_OLLAMA_TEXT_MODEL` | Private Ollama endpoint and text model for drafting NOCs from local PDF extraction and English/Bangla OCR. The default model is `qwen3:4b-instruct`. |
 
 Give the private signing directory and files read access for the container’s `node` group (GID 1000). Keep the configuration file readable only by the deployment administrator.
 
-A Super Admin can set the Secretary and President designations and upload their JPEG or PNG signatures under **Staff accounts**. When both officers are ready, choose **Activate uploaded signatures** on the staff list. The Secretary needs Reviewer access, the President needs Approver access, and the official seal must be configured. Keep the configured signature files available until approvals pending at activation have issued.
+A Super Admin can set the Secretary and President designations and upload their signed-seal images under **Staff accounts**. When both officers are ready, choose **Activate uploaded signatures** on the staff list. The Secretary needs Reviewer access and the President needs Approver access. Keep the configured signed-seal images available while approvals pending at activation are being issued.
 
 Start the private NOC drafting service with `docker compose -f deploy/compose.ollama.yaml up -d` on the portal host after the portal network exists. Pull the model with `docker compose -f deploy/compose.ollama.yaml exec ollama ollama pull qwen3:4b-instruct` and set `NOC_OLLAMA_URL=http://ollama:11434` in the portal runtime. Back Office generates an editable draft from the signed application and attachments. Staff review the draft before approval and payment.
 
@@ -88,7 +88,7 @@ When a membership certificate is issued, the applicant’s uploaded signature be
 
 The published February 15, 2023 tariff contains 39 bands. In **Fee schedule**, Super Admin, Admin, Vendor, and the Secretary can create or edit drafts. A Secretary with Approver access publishes fee versions. An Admin can set a domestic-material percentage under **Cash Incentive settings** when an approved percentage is available. Members otherwise use the standard exporter declaration. The portal records the declaration text with the submission.
 
-For a Cash Incentive release, configure `SSL_MODE=live-test` for the POC or `SSL_MODE=live` at handover. Supply the live store credentials, the production mail sender, and the Secretary and President signatures and official seal. Confirm SSLCommerz approves the portal and its configured callback origin, then register the matching IPN URL. Enable verified member accounts with confirmed membership status and dues, and provision staff for intake, review, and approval. Set `PORTAL_CASH_INCENTIVE=1` and recreate the app container when those inputs are ready.
+For a Cash Incentive release, configure `SSL_MODE=live-test` for the POC or `SSL_MODE=live` at handover. Supply the live store credentials, the production mail sender, and the Secretary’s and President’s signed-seal images. Confirm SSLCommerz approves the portal and its configured callback origin, then register the matching IPN URL. Enable verified member accounts with confirmed membership status and dues, and provision staff for intake, review, and approval. Set `PORTAL_CASH_INCENTIVE=1` and recreate the app container when those inputs are ready.
 
 The public Banglacraft logo and handicraft photographs are from the association's public home page. The interface follows the accessibility and responsive interaction guidance from [UI/UX Pro Max](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill).
 

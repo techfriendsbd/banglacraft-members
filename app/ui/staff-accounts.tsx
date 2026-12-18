@@ -52,8 +52,8 @@ export async function StaffAccounts({ account,target }: {account:Account;target?
           <FormField label="Designation" name="office" as="select" defaultValue={person?.office || ""}>
             <option value="">Other staff</option><option value="secretary">Secretary</option><option value="president">President</option>
           </FormField>
-          <FormField label={<>Signature <small>{person?.has_signature ? "Upload a replacement to change the current signature." :
-            "Required for Reviewers, Approvers, and signing officers. JPEG or PNG under 5 MB."}</small></>}
+          <FormField label={<>Signature <small>{!person?.has_signature && "Required for Reviewers, Approvers, and signing officers. "}
+            Upload the officer’s signed seal with their designation and organization name. JPEG or PNG under 5 MB.</small></>}
             name="signature" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png"/>
           <FormField label={<>Temporary password {!creating && <small>Leave blank to retain the existing password</small>}</>}
             type="password" name="password" minLength={8} maxLength={128} autoComplete="new-password" required={creating}/>

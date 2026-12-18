@@ -15,7 +15,6 @@ type MembershipCertificate = {
   qr: string;
   secretary?: string;
   president?: string;
-  seal?: string;
   watermark?: string;
 };
 
@@ -97,12 +96,8 @@ const styles = `
   .company{text-transform:uppercase}
   .address-line{border-bottom:.55pt dashed #718276;text-align:center}
   .issue-part{padding:0 .5em;border-bottom:.55pt dashed #718276;white-space:nowrap}
-  .signatures{display:grid;grid-template-columns:1fr 1fr 1fr;align-items:end;text-align:center;padding:0 5mm}
-  .signatures>div{display:grid;grid-template-rows:20mm 5mm;align-items:end;justify-items:center;gap:1mm;font-size:10pt;font-weight:700}
-  .signatures img{max-width:47mm;max-height:18mm;object-fit:contain;mix-blend-mode:multiply}
-  .signatures .office-seal img{max-width:21mm;max-height:21mm}
-  .signature-title{width:39mm;border-top:.65pt solid #294332;padding-top:1mm}
-  .office-seal .signature-title{border:0}
+  .signatures{display:grid;grid-template-columns:1fr 1fr;align-items:end;justify-items:center;padding:0 5mm}
+  .signatures img{width:64mm;height:27mm;object-fit:contain;object-position:center bottom;mix-blend-mode:multiply}
   .test-notice{color:#a13b2d;text-align:center;font-size:9pt;font-weight:700;position:absolute;top:77mm;left:28mm;right:28mm}
 `;
 
@@ -112,7 +107,7 @@ export function membershipCertificateHtml(details: MembershipCertificate) {
   const expires = certificateDate(details.expiresOn);
   const category = (details.category || "").trim().replace(/^\S/u,character=>character.toUpperCase());
   const signing = (uri: string | undefined, label: string) =>
-    uri ? `<img src="${text(uri)}" alt="${label}">` : "<span></span>";
+    uri ? `<img src="${text(uri)}" alt="${label}">` : "";
   return `<!doctype html><html lang="en"><meta charset="utf-8"><title>Membership Certificate</title><style>${styles}</style><body>
   <main class="certificate">
     ${frame}<img class="brand-watermark" alt="" src="${text(details.logo)}">
@@ -135,9 +130,8 @@ export function membershipCertificateHtml(details: MembershipCertificate) {
       <p>This Membership Certificate shall remain valid through <strong>${expires.day} ${expires.month} ${expires.year}</strong>, issued under the Common Seal of the Association this <b class="entry issue-part">${issue.day}</b> day of <b class="entry issue-part">${issue.month} ${issue.year}</b>.</p>
     </section>
     <footer class="signatures">
-      <div class="office-seal">${signing(details.seal,"Banglacraft seal")}<span class="signature-title">Seal of Issuing Office</span></div>
-      <div>${signing(details.secretary,"Secretary signature")}<span class="signature-title">Secretary</span></div>
-      <div>${signing(details.president,"President signature")}<span class="signature-title">President</span></div>
+      <div>${signing(details.secretary,"Secretary’s signed seal")}</div>
+      <div>${signing(details.president,"President’s signed seal")}</div>
     </footer>
   </main></body></html>`;
 }

@@ -1767,7 +1767,6 @@ async function verifyCashIncentiveCheckout(page:Page,selected:string[],pending:s
   const config = {
     PORTAL_TEST:"0", PORTAL_OPEN:"1", SSL_MODE:"live-test", SSL_LIVE_STORE:"synthetic", SSL_LIVE_PASSWORD:"synthetic", SSL_TEST_REQUESTS:"",
     SECRETARY_SIGNATURE:"fixtures/development/letter-secretary-sample.png", PRESIDENT_SIGNATURE:"fixtures/development/letter-president-sample.png",
-    OFFICIAL_SEAL:"fixtures/development/letter-seal-sample.png",
   };
   const previousConfig = Object.keys(config).map(key => [key,process.env[key]] as const);
   Object.assign(process.env,config);
@@ -2125,8 +2124,7 @@ async function verifyPrepaidCertificateCheckout(page:Page,office:Page,id:string,
   await db.query("update companies set profile=profile||'{\"phone\":\"01712345678\"}'::jsonb where id=$1",[account.company_id]);
   const config = { PORTAL_TEST:"0",PORTAL_OPEN:"1",SSL_MODE:"live-test",SSL_LIVE_STORE:"synthetic",
     SSL_LIVE_PASSWORD:"synthetic",SSL_TEST_REQUESTS:"",SMTP_URL:"",LETTER_SIGNERS:"secretary",ORIGIN_SIGNERS:"both",NOC_SIGNERS:"both",
-    SECRETARY_SIGNATURE:"fixtures/development/letter-secretary-sample.png",
-    PRESIDENT_SIGNATURE:"fixtures/development/letter-president-sample.png",OFFICIAL_SEAL:"" };
+    SECRETARY_SIGNATURE:"",PRESIDENT_SIGNATURE:"fixtures/development/letter-president-sample.png" };
   const previousConfig = Object.keys(config).map(key => [key,process.env[key]] as const);
   Object.assign(process.env,config);
   let tran = "";
@@ -2152,7 +2150,7 @@ async function verifyPrepaidCertificateCheckout(page:Page,office:Page,id:string,
   });
   try {
     await expect(startPayment(account,{id})).rejects.toMatchObject({status:503});
-    process.env.OFFICIAL_SEAL = "fixtures/development/letter-seal-sample.png";
+    process.env.SECRETARY_SIGNATURE = "fixtures/development/letter-secretary-sample.png";
     if (kind !== "letter") {
       await expect(startPayment(account,{id})).rejects.toMatchObject({status:503});
       process.env[kind==="origin" ? "ORIGIN_SIGNERS" : "NOC_SIGNERS"] = "president";
@@ -2254,8 +2252,7 @@ async function verifyCertificateCheckout(page:Page,office:Page,id:string,kind:"l
   await db.query("update companies set profile=profile||'{\"phone\":\"01712345678\"}'::jsonb where id=$1",[account.company_id]);
   const config = { PORTAL_TEST:"0",PORTAL_OPEN:"1",SSL_MODE:"live-test",SSL_LIVE_STORE:"synthetic",
     SSL_LIVE_PASSWORD:"synthetic",SSL_TEST_REQUESTS:"",SMTP_URL:"",LETTER_SIGNERS:"secretary",ORIGIN_SIGNERS:"both",NOC_SIGNERS:"both",
-    SECRETARY_SIGNATURE:"fixtures/development/letter-secretary-sample.png",
-    PRESIDENT_SIGNATURE:"fixtures/development/letter-president-sample.png",OFFICIAL_SEAL:"" };
+    SECRETARY_SIGNATURE:"",PRESIDENT_SIGNATURE:"fixtures/development/letter-president-sample.png" };
   const previousConfig = Object.keys(config).map(key => [key,process.env[key]] as const);
   Object.assign(process.env,config);
   let tran = "";
@@ -2281,7 +2278,7 @@ async function verifyCertificateCheckout(page:Page,office:Page,id:string,kind:"l
   });
   try {
     await expect(startPayment(account,{id})).rejects.toMatchObject({status:503});
-    process.env.OFFICIAL_SEAL = "fixtures/development/letter-seal-sample.png";
+    process.env.SECRETARY_SIGNATURE = "fixtures/development/letter-secretary-sample.png";
     if (kind !== "letter") {
       await expect(startPayment(account,{id})).rejects.toMatchObject({status:503});
       process.env[kind==="origin" ? "ORIGIN_SIGNERS" : "NOC_SIGNERS"] = "president";

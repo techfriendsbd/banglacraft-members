@@ -21,10 +21,7 @@ const styles = `
   .prose{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;text-align:justify;orphans:2;widows:2}
   footer{margin-top:10mm;break-inside:avoid}
   .closing p{margin:0 0 2.5mm}
-  .signature{display:flex;justify-content:space-between;align-items:end;gap:6mm;margin-top:8mm;line-height:1.4}
-  .signature img{display:block;object-fit:contain}
-  .officer img{width:36mm;height:13mm;object-position:left bottom}
-  .seal{width:16mm;height:16mm}
+  .signature{display:block;width:58mm;height:23mm;margin-top:8mm;object-fit:contain;object-position:left bottom}
   .noc{font-size:11pt;line-height:1.4}
   .noc .meta{margin-top:6mm}
   .noc h1{margin-top:9mm;margin-bottom:5mm}
@@ -40,10 +37,10 @@ const styles = `
 `;
 
 export function letterCertificateHtml({
-  reference,date,recipient,company,serial,prose,office,logo,signature,signerName,signerRole,seal,notice,nocDetails,
+  reference,date,recipient,company,serial,prose,office,logo,signature,signatureLabel,notice,nocDetails,
 }: {
   reference:string; date:string; recipient:string; company:string; serial:string; prose:string;
-  office:string; logo:string; signature?:string; signerName?:string; signerRole:string; seal?:string; notice?:string; nocDetails?:{purpose:string;shipmentHtml?:string};
+  office:string; logo:string; signature?:string; signatureLabel:string; notice?:string; nocDetails?:{purpose:string;shipmentHtml?:string};
 }) {
   const printDate = date.split("-").reverse().join("/");
   const title = nocDetails ? "No Objection Certificate" : "Letter of Certification";
@@ -65,11 +62,7 @@ export function letterCertificateHtml({
     <p class="prose">${escape(prose)}</p>
     <footer>
       <div class="closing"><p>Thanks &amp; Regards</p><p>Sincerely Yours</p></div>
-      <div class="signature"><div class="officer">
-        ${signature ? `<img src="${signature}" alt="${escape(signerRole)}’s signature">` : ""}
-        ${signerName ? `<div>(${escape(signerName)})</div>` : ""}
-        <div>${escape(signerRole)}</div><div>${association} (BANGLACRAFT)</div>
-      </div>${seal ? `<img class="seal" src="${seal}" alt="Banglacraft seal">` : ""}</div>
+      ${signature ? `<img class="signature" src="${signature}" alt="${escape(signatureLabel)}">` : ""}
     </footer>
   </main></body></html>`;
 }
