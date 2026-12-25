@@ -16,3 +16,5 @@
 /public/vendor/pdfjs/
 /public/vendor/qpdf/
 /deploy/cloudflare/.wrangler/
+
+/.migration/

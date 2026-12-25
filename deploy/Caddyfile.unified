@@ -1,0 +1,31 @@
+banglacraft.org {
+	tls {
+		issuer acme https://acme-v02.api.letsencrypt.org/directory
+	}
+	# Older Rish checkouts still use these callback URLs.
+	@rish_sslcommerz path /rish/api/payments/sslcommerz/ipn /rish/api/payments/sslcommerz/success/* /rish/api/payments/sslcommerz/fail/* /rish/api/payments/sslcommerz/cancel/*
+	handle @rish_sslcommerz {
+		uri strip_prefix /rish
+		reverse_proxy rish-router:8080
+	}
+	handle /ws/membership-status/* {
+		reverse_proxy websocket:3001
+	}
+	handle {
+		reverse_proxy app:3000
+	}
+}
+
+rish.bd {
+	reverse_proxy rish-router:8080
+}
+
+members.banglacraft.org, www.banglacraft.org {
+	# Gateways can still send POSTs to the previous host during the transition.
+	handle /api/payments/* {
+		reverse_proxy app:3000
+	}
+	handle {
+		redir https://banglacraft.org{uri} 308
+	}
+}

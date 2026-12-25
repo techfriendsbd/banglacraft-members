@@ -19,6 +19,7 @@ ENV NODE_ENV=production HOSTNAME=0.0.0.0 PORT=3000
 COPY --from=build --chown=node:node /app/.next/standalone ./
 COPY --from=build --chown=node:node /app/.next/static ./.next/static
 COPY --from=build --chown=node:node /app/public ./public
+COPY --from=build --chown=node:node /app/scripts/import-public.mjs ./scripts/import-public.mjs
 COPY --from=build --chown=node:node /app/scripts/portal-data.mjs ./scripts/portal-data.mjs
 COPY --from=build --chown=node:node /app/scripts/membership-websocket.mjs ./scripts/membership-websocket.mjs
 COPY --from=build --chown=node:node /app/lib/membership-events.mjs ./lib/membership-events.mjs

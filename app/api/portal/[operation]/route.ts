@@ -1,3 +1,4 @@
+import { saveStory } from "../../../../lib/news";
 import { cancelRenewal } from "../../../../lib/membership-dues";
 import { decideDuesChange, proposeDuesChange, sendSettlementLink } from "../../../../lib/membership-dues-approval";
 import { activateStaffSignatures, saveStaffAccount } from "../../../../lib/staff";
@@ -19,10 +20,15 @@ export async function POST(request: Request, context: { params: Promise<{ operat
     const ip = request.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() || "local";
     const uploading = operation === "upload" || operation === "application-upload";
     const staffUpload = operation === "staff-accounts" && request.headers.get("content-type")?.startsWith("multipart/form-data");
-    const maxBytes = uploading || ["historical","member-signature"].includes(operation) ? uploadLimit+256*1024 :
+    const maxBytes = operation==="news" ? 8*1024*1024+256*1024 :
+      uploading || ["historical","member-signature"].includes(operation) ? uploadLimit+256*1024 :
       staffUpload ? signatureLimit+256*1024 : 160000;
     const length = Number(request.headers.get("content-length"));
     check(length > 0 && length <= maxBytes,"This submission exceeds the allowed size.",413);
+    if (operation==="news") {
+      const account = await requireAccount();
+      return Response.json(await saveStory(account,await request.formData()));
+    }
     if (uploading) {
       const account = await (operation === "application-upload" ? requireGuestAccount() : requireAccount());
       const form = await request.formData();

@@ -16,6 +16,11 @@ export default async function MembershipPage() {
   const method = checkoutMethod(undefined,"membership");
   const pilotCharge = method === "sslcommerz" && liveTestCheckout() ? `৳${moneyLabel(cardTestAmount(membershipJoiningFee))}` : null;
   return <PublicFrame><div className="site-width page-body"><p className="eyebrow"><BadgeCheck size={18}/> <T en="Membership" bn="সদস্যপদ"/></p>
+    <nav className="tabs" aria-label="Membership">
+      <Link href="/association/members-benefit"><T en="Member benefits" bn="সদস্যদের সুবিধা"/></Link>
+      <Link href="/association/all-member-list"><T en="Member directory" bn="সদস্য তালিকা"/></Link>
+      <Link href="/association/exporter-list"><T en="Exporter directory" bn="রপ্তানিকারক তালিকা"/></Link>
+    </nav>
     <h1><T en="Become a member" bn="সদস্য হোন"/></h1><p className="lead"><T
       en="Handicraft manufacturers and exporters can apply for membership. New members start as Associate members and become Ordinary members three months after joining."
       bn="হস্তশিল্প প্রস্তুতকারক ও রপ্তানিকারকেরা সদস্যপদের জন্য আবেদন করতে পারেন। নতুন সদস্যরা সহযোগী সদস্য হিসেবে যোগ দেন এবং যোগদানের তিন মাস পর সাধারণ সদস্য হন।"/></p>

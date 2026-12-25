@@ -12,7 +12,7 @@ import "@fontsource/noto-sans-bengali/bengali-600.css";
 import "./styles.css";
 
 export const metadata: Metadata = {
-  title:{ default:"Banglacraft Member Portal",template:"%s · Banglacraft" },
+  title:{ default:"Banglacraft · Bangladesh Handicrafts Manufacturers and Exporters Association",template:"%s · Banglacraft" },
   description:"Membership and export certification services from the Bangladesh Handicrafts Manufacturers and Exporters Association.",
   icons:{ icon:"/brand/logo.png" },
 };

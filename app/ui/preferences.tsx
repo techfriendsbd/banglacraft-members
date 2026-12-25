@@ -29,7 +29,12 @@ export function PublicNavigation() {
   const [shown,setShown] = useState(false);
   return <><button className="icon-button nav-toggle" type="button" disabled={!ready} aria-label={shown ? "Close navigation" : "Open navigation"} aria-expanded={shown} aria-controls="public-nav" onClick={() => setShown(!shown)}>{shown ? <X/> : <Menu/>}</button>
     <nav className={shown ? "public-nav shown" : "public-nav"} id="public-nav" aria-label="Main navigation" onClick={() => setShown(false)}>
-      <Link href="/#services"><T en="Services" bn="সেবাসমূহ"/></Link><Link href="/membership"><T en="Membership" bn="সদস্যপদ"/></Link>
-      <Link href="/verify"><T en="Verify certificate" bn="সনদ যাচাই"/></Link>
+      <Link href="/association/about"><T en="About" bn="পরিচিতি"/></Link>
+      <Link href="/membership"><T en="Membership" bn="সদস্যপদ"/></Link>
+      <Link href="/association/services"><T en="Services" bn="সেবাসমূহ"/></Link>
+      <Link href="/association/craft-sector"><T en="Craft sector" bn="হস্তশিল্প খাত"/></Link>
+      <Link href="/news-events"><T en="News & Events" bn="সংবাদ ও অনুষ্ঠান"/></Link>
+      <Link href="/association/contact-us"><T en="Contact" bn="যোগাযোগ"/></Link>
+      <a href="https://rish.bd/" referrerPolicy="no-referrer"><T en="Shop" bn="দোকান"/></a>
     </nav></>;
 }

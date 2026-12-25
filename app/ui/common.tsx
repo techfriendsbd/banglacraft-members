@@ -34,8 +34,9 @@ export function T({ en,bn }: {en:string;bn:string}) {
 }
 export function Footer({ showApplicationLink }: {showApplicationLink:boolean}) {
   return <footer className="site-footer" id="contact"><div className="site-width footer-inner">
-    <div><Brand/><p>Bangladesh Handicrafts Manufacturers<br/>and Exporters Association</p></div>
+    <div><Brand caption="Est. 1979"/><p>Bangladesh Handicrafts Manufacturers<br/>and Exporters Association</p>
+      <Link href="/backoffice"><T en="Back Office" bn="অফিস"/></Link></div>
     <div><h2><T en="Portal" bn="পোর্টাল"/></h2><Link href="/#services">Member services</Link>{showApplicationLink && <Link href="/membership">Become a member</Link>}<Link href="/verify">Verify a certificate</Link></div>
     <div><h2><T en="Secretariat" bn="সচিবালয়"/></h2><p className="inline"><MapPin size={17}/>{officeAddress}</p><a className="inline" href="mailto:info@banglacraft.org"><Mail size={17}/>info@banglacraft.org</a></div>
-  </div><div className="site-width footer-bottom"><span>© {new Date().getUTCFullYear()} Banglacraft</span><a href="https://banglacraft.org/">Banglacraft association <ArrowUpRight size={14}/></a></div></footer>;
+  </div><div className="site-width footer-bottom"><span>© {new Date().getUTCFullYear()} Banglacraft</span><Link href="/association/services"><T en="Export promotion, fairs and training" bn="রপ্তানি, মেলা ও প্রশিক্ষণ"/><ArrowUpRight size={14}/></Link></div></footer>;
 }

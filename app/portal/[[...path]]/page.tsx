@@ -1,3 +1,4 @@
+import { NewsDesk } from "../../ui/news-desk";
 import { LiveRequestStatus } from "../../ui/live-request-status";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
@@ -348,6 +349,7 @@ async function getContent(account:Account,path:string[],search:SearchParams) {
   if (screen==="home" && !id && !staff) return <Home account={account}/>;
   if (screen==="dashboard" && !id && canViewReports(account)) return <BackOfficeDashboard account={account} search={search}/>;
   if (screen==="office" && !id && staff) return <Office account={account} search={search}/>;
+  if (screen==="news" && !action && hasRole(account,"admin")) return <NewsDesk id={id}/>;
   if (screen==="test-inbox" && !id && staff && account.office==="secretary" && manualTesting()) return <TestInbox/>;
   if (screen==="reports" && canViewReports(account)) {
     if (!id) return <Reports search={search}/>;
@@ -481,7 +483,7 @@ export default async function Portal({ params,searchParams }: {params:Promise<{p
     const testCode = screen==="code" ? await manualVerificationCode(reset) : undefined;
     return <AuthPage screen={screen} reset={reset} passwordMinimum={minimumPasswordLength(account?.kind)} testCode={testCode}/>;
   }
-  if (!account) redirect(["dashboard","office","members","reports","fees","history","staff","test-inbox"].includes(screen) ? "/backoffice" : "/portal/sign-in");
+  if (!account) redirect(["dashboard","office","members","reports","fees","history","staff","test-inbox","news"].includes(screen) ? "/backoffice" : "/portal/sign-in");
   if (account.must_change) redirect("/portal/password");
   let content;
   try { content = await getContent(account,path,search); }

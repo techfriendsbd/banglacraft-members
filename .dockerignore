@@ -15,3 +15,5 @@ deploy/.portal.env
 deploy/private
 playwright-report
 public/vendor/pdfjs
+
+/.migration/

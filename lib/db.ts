@@ -18,6 +18,18 @@ export function migrate() {
         id uuid primary key default gen_random_uuid(), name text not null,
         profile jsonb not null default '{}', signature uuid
       );
+      create table if not exists public_resources (
+        id text primary key, legacy_path text unique, mime text not null, data bytea not null
+      );
+      create table if not exists news (
+        id text primary key, legacy_path text unique, title text not null, body text not null,
+        day date not null, event_date date, venue text not null default '',
+        published boolean not null default false, deleted boolean not null default false,
+        images text[] not null default '{}', links jsonb not null default '[]',
+        photo bytea, photo_mime text, photo_alt text not null default '',
+        revision integer not null default 1, updated_by uuid
+      );
+      create index if not exists news_public_date on news(day desc, id desc) where published and not deleted;
       create table if not exists memberships (
         serial text primary key check (serial ~ '^[0-9]{4}$'),
         company_id uuid not null unique references companies(id),
