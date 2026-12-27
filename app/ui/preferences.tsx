@@ -1,5 +1,5 @@
 "use client";
-import { Menu, Moon, Sun, X } from "lucide-react";
+import { Menu, Moon, ShoppingBag, Sun, X } from "lucide-react";
 import Link from "next/link";
 import { useState, useSyncExternalStore } from "react";
 import { T } from "./common";
@@ -35,6 +35,8 @@ export function PublicNavigation() {
       <Link href="/association/craft-sector"><T en="Craft sector" bn="হস্তশিল্প খাত"/></Link>
       <Link href="/news-events"><T en="News & Events" bn="সংবাদ ও অনুষ্ঠান"/></Link>
       <Link href="/association/contact-us"><T en="Contact" bn="যোগাযোগ"/></Link>
-      <a href="https://rish.bd/" referrerPolicy="no-referrer"><T en="Shop" bn="দোকান"/></a>
+      <a href="https://rish.bd/" referrerPolicy="no-referrer" className="btn btn-small">
+        <ShoppingBag size={16} aria-hidden="true"/><T en="Shop" bn="দোকান"/>
+      </a>
     </nav></>;
 }
