@@ -2,55 +2,91 @@
   {
     "section": "slider",
     "file": "slider-1.webp",
-    "title": "",
-    "bangla": "",
-    "alt": "4th International Jute and Handicrafts Fair, 25–29 April 2024",
-    "href": "",
-    "contain": true
+    "title": "Sea Grass",
+    "bangla": "সমুদ্রঘাস",
+    "alt": "Woven side table with a glass top",
+    "href": "/product-category/sea-grass/",
+    "contain": false
   },
   {
     "section": "slider",
     "file": "slider-2.webp",
-    "title": "Meeting with Commerce Minister",
-    "bangla": "বাণিজ্যমন্ত্রীর সঙ্গে সাক্ষাৎ",
-    "alt": "Meeting with Commerce Minister",
-    "href": "",
+    "title": "Rattan",
+    "bangla": "বেত",
+    "alt": "Two round woven baskets",
+    "href": "/product-category/rattan/",
     "contain": false
   },
   {
     "section": "slider",
     "file": "slider-3.webp",
-    "title": "Meeting with FBCCI President",
-    "bangla": "এফবিসিসিআই সভাপতির সঙ্গে সাক্ষাৎ",
-    "alt": "Meeting with FBCCI President",
-    "href": "",
+    "title": "Terracotta",
+    "bangla": "পোড়ামাটি",
+    "alt": "Terracotta water jug",
+    "href": "/product-category/terracotta/",
     "contain": false
   },
   {
     "section": "slider",
     "file": "slider-4.webp",
-    "title": "Use handicrafts save environment",
-    "bangla": "হস্তশিল্প ব্যবহার করুন, পরিবেশ বাঁচান",
-    "alt": "Use handicrafts save environment",
-    "href": "",
+    "title": "Jute",
+    "bangla": "পাট",
+    "alt": "Jute shoulder bag",
+    "href": "/product-category/jute/",
     "contain": false
   },
   {
     "section": "slider",
     "file": "slider-5.webp",
-    "title": "Hands that create zero carbon products",
-    "bangla": "শূন্য কার্বন নিঃসরণে পণ্য তৈরির কারিগর",
-    "alt": "Hands that create zero carbon products",
-    "href": "",
+    "title": "Brass",
+    "bangla": "পিতল",
+    "alt": "Brass mug with a lid",
+    "href": "/product-category/brass/",
     "contain": false
   },
   {
     "section": "slider",
     "file": "slider-6.webp",
-    "title": "Meeting with Industry Minister",
-    "bangla": "শিল্পমন্ত্রীর সঙ্গে সাক্ষাৎ",
-    "alt": "Meeting with Industry Minister",
-    "href": "",
+    "title": "Kans Grass",
+    "bangla": "কাশফুল",
+    "alt": "Three nested woven baskets",
+    "href": "/product-category/kans-grass/",
+    "contain": false
+  },
+  {
+    "section": "slider",
+    "file": "slider-7.webp",
+    "title": "Water Hyacinth",
+    "bangla": "কচুরিপানা",
+    "alt": "Woven flower and matching holders",
+    "href": "/product-category/water-hyacinth/",
+    "contain": false
+  },
+  {
+    "section": "slider",
+    "file": "slider-8.webp",
+    "title": "Date Leaf",
+    "bangla": "খেজুরপাতা",
+    "alt": "Woven basket with a fabric lining",
+    "href": "/product-category/date-leaf/",
+    "contain": false
+  },
+  {
+    "section": "slider",
+    "file": "slider-9.webp",
+    "title": "Leather",
+    "bangla": "চামড়া",
+    "alt": "Three leather wallets",
+    "href": "/product-category/leather/",
+    "contain": false
+  },
+  {
+    "section": "slider",
+    "file": "slider-10.webp",
+    "title": "Palm Fiber",
+    "bangla": "তালগাছের আঁশ",
+    "alt": "Round woven tray",
+    "href": "/product-category/palm-fiber/",
     "contain": false
   },
   {

@@ -18,7 +18,9 @@ export function migrate() {
     await tx.execute(sql`select pg_advisory_xact_lock(41723061)`);
     // Seed once, including when an operator later removes every entry.
     const existing = await tx.execute<{present:boolean}>(sql`select to_regclass('homepage') is not null as present`);
-    if (!existing.rows[0].present) {
+    const firstInstall = !existing.rows[0].present;
+    let seed = homepage;
+    if (firstInstall) {
       await tx.execute(sql`
         create table homepage (
           id uuid primary key default gen_random_uuid(),
@@ -31,11 +33,22 @@ export function migrate() {
           unique (section,position) deferrable initially deferred
         )
       `);
-      for (const [position,item] of homepage.entries()) {
-        const photo = await readFile(join(process.cwd(),"content/homepage",item.file));
-        await tx.execute(sql`insert into homepage(section,position,title,bangla,alt,href,contain,photo,mime)
-          values (${item.section},${position},${item.title},${item.bangla},${item.alt},${item.href},${item.contain},${photo},'image/webp')`);
-      }
+    } else {
+      // Replace only the untouched six-slide set from release 6e75d66.
+      await tx.execute(sql`select pg_advisory_xact_lock(41723064)`);
+      const previous = await tx.execute(sql`
+        delete from homepage where section='slider' and (
+          select count(*)=6 and bool_and(revision=1 and updated_by is null)
+            and bool_or(alt='4th International Jute and Handicrafts Fair, 25–29 April 2024')
+          from homepage where section='slider'
+        ) returning id
+      `);
+      seed = previous.rows.length ? homepage.filter(item=>item.section==="slider") : [];
+    }
+    for (const [position,item] of seed.entries()) {
+      const photo = await readFile(join(process.cwd(),"content/homepage",item.file));
+      await tx.execute(sql`insert into homepage(section,position,title,bangla,alt,href,contain,photo,mime)
+        values (${item.section},${position},${item.title},${item.bangla},${item.alt},${item.href},${item.contain},${photo},'image/webp')`);
     }
     await tx.execute(sql`
       create table if not exists companies (
