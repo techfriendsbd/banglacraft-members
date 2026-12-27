@@ -1,4 +1,7 @@
 import { publishRequestUpdates, takeRequestUpdates } from "./request-realtime";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import homepage from "../content/homepage.json";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { sql } from "drizzle-orm";
 import { Pool, type PoolClient, type QueryResultRow } from "pg";
@@ -13,6 +16,27 @@ let ready: Promise<void> | undefined;
 export function migrate() {
   return ready ??= db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(41723061)`);
+    // Seed once, including when an operator later removes every entry.
+    const existing = await tx.execute<{present:boolean}>(sql`select to_regclass('homepage') is not null as present`);
+    if (!existing.rows[0].present) {
+      await tx.execute(sql`
+        create table homepage (
+          id uuid primary key default gen_random_uuid(),
+          section text not null check (section in ('slider','members','partners')),
+          position integer not null,
+          title text not null, bangla text not null, alt text not null, href text not null,
+          contain boolean not null, visible boolean not null default true,
+          photo bytea not null, mime text not null,
+          revision integer not null default 1, updated_by uuid,
+          unique (section,position) deferrable initially deferred
+        )
+      `);
+      for (const [position,item] of homepage.entries()) {
+        const photo = await readFile(join(process.cwd(),"content/homepage",item.file));
+        await tx.execute(sql`insert into homepage(section,position,title,bangla,alt,href,contain,photo,mime)
+          values (${item.section},${position},${item.title},${item.bangla},${item.alt},${item.href},${item.contain},${photo},'image/webp')`);
+      }
+    }
     await tx.execute(sql`
       create table if not exists companies (
         id uuid primary key default gen_random_uuid(), name text not null,

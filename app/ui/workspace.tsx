@@ -18,7 +18,10 @@ export function Workspace({ account, section, children }: {account:Account;secti
     ...(canManageCashFees(account) ? [feeScheduleLink] : []),
     ...(account.roles.includes("admin") ? [["news","News & Events","সংবাদ ও অনুষ্ঠান",Files] as const] : []),
     ...(account.roles.includes("admin") ? [["cash-settings","Cash Incentive settings","নগদ সহায়তার সেটিংস",Settings2] as const] : []),
-    ...(account.roles.includes("operator") ? [["history","Historical records","পুরোনো রেকর্ড",Receipt] as const] : []),
+    ...(account.roles.includes("operator") ? [
+      ["homepage","Homepage","প্রচ্ছদ",House] as const,
+      ["history","Historical records","পুরোনো রেকর্ড",Receipt] as const,
+    ] : []),
     ...(manualTesting() && account.office==="secretary" ? [["test-inbox","Test email inbox","পরীক্ষার ইমেইল",Inbox] as const] : []),
   ] as const : [
     ["home",member ? "Services" : "Overview",member ? "সেবাসমূহ" : "সংক্ষিপ্ত বিবরণ",House],

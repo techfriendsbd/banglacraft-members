@@ -4,6 +4,7 @@ import { sections } from "./app/ui/sections";
 
 const config: NextConfig = {
   output: "standalone",
+  outputFileTracingIncludes: { "/*": ["./content/homepage/*.webp"] },
   agentRules: false,
   devIndicators: false,
   allowedDevOrigins: ["127.0.0.1", "edge"],
