@@ -47,7 +47,6 @@ function Reading({slug}:{slug:string}) {
   if (slug==="team") return <div className="people">{rows.filter((_,i)=>i%2===0).map((person,i)=>
     <div key={i}><img src={"/api/resources/team"+i} alt=""/><div><h2>{person.text}</h2><p>{rows[2*i+1].text}</p></div></div>)}</div>;
   return <>
-    {slug==="presidents-message" && <img className="portrait" src="/api/resources/presidents-message0" alt="Belal Hossain"/>}
     {rows.map((row,i)=>{
       if (row.kind==="heading") return <h2 key={i}>{row.text}</h2>;
       return <p className={row.kind==="li"?"reading-list":undefined} key={i}>
@@ -72,6 +71,7 @@ export default async function AssociationPage({params}:Props) {
       </Link>)}
     </nav>
     <article className="reading" lang={languageOf(pages[active]?.[0]?.text||"")}>
+      {active==="presidents-message" && <img className="portrait" src="/api/resources/presidents-message0" alt="Belal Hossain"/>}
       <h1><T en={en} bn={bn}/></h1>
       <Reading slug={active}/>
     </article>
